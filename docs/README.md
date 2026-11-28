@@ -1,13 +1,25 @@
 # SurfCore 文档
 
+SurfCore 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。
+
+> **文档政策**：`docs/` 只保留**当前有效**的说明。过时、错误、已被取代的内容直接删除，不归档、不建历史目录。
+> 模块级文档（bridge 拆分后的模块说明）等重构完成后再按新结构重写；重构期间不维护半成品文档。
+
+## 按任务找文档
+
 | 要做的事 | 从这里开始 |
 | --- | --- |
-| 安装这个 fork、配置账号和群 | [安装指南](guides/INSTALL.md) · [SnowLuma 排障](guides/SNOWLUMA_TROUBLESHOOT.md) |
-| 读懂一条消息的收发过程 | [架构与消息流](guides/ARCHITECTURE.md) |
-| 核对私聊、群聊和本机工具的权限 | [能力边界](guides/BOUNDARIES.md) · [安全说明](../SECURITY.md) |
-| 查角色、记忆或语音的实现背景 | [角色](guides/CHARACTER_PERSONA.md) · [记忆卡](guides/MEMORY_CARD.md) · [向量记忆](guides/VECTOR_MEMORY.md) · [语音](guides/SUBSYSTEM-VOICE.md) |
-| 查测试和故障记录 | [控制台离线测试](guides/CONSOLE-UI-TESTING.md) · [案例目录](cases/) |
+| 安装、配置账号/群、连 SnowLuma | [安装指南](guides/INSTALL.md) · [DSH 端安装](guides/DSH_SETUP.md) · [SnowLuma 排错](guides/SNOWLUMA_TROUBLESHOOT.md) |
+| 让 DSH 自己装 | [交给 DSH 的安装说明](guides/AGENT-INSTALL-PROMPT.md) |
+| 读懂一条消息怎么收发 | [架构与消息流](guides/ARCHITECTURE.md) |
+| 核对私聊 / 群聊 / 本机工具权限 | [能力边界](guides/BOUNDARIES.md) · [安全基线](guides/SECURITY_BASELINE.md) · [权限清单](guides/PERMISSIONS.md) · [SECURITY.md](../SECURITY.md) |
+| 角色、记忆、语音、目的机制 | [角色人格](guides/CHARACTER_PERSONA.md) · [记忆卡](guides/MEMORY_CARD.md) · [向量记忆](guides/VECTOR_MEMORY.md) · [Embedding 包](guides/EMBEDDING_PACKS.md) · [语音子系统](guides/SUBSYSTEM-VOICE.md) · [目的机制](guides/PURPOSE_OUTREACH.md) · [对话收尾](guides/CONVERSATION_CLOSURE.md) · [自我身份](guides/CROSS_PLATFORM_IDENTITY.md) |
+| 控制台、账单、Token | [控制台离线测试](guides/CONSOLE-UI-TESTING.md) · [Token 看板](guides/TOKEN_USAGE_CONSOLE.md) · [账单文件](guides/BILLING.md) |
+| 维护代码 | [数据与配置](guides/DATA-AND-CONFIG.md) · [工具面与 preset](guides/AGENT-TOOLS-AND-PRESETS.md) · [版本管理](guides/VERSIONS.md) · [报错规范](guides/ERROR-REPORTING.md) · [已知坑](PITFALLS.md) · [目录地图](FOLDER_MAP.md) |
+| 查最近的修复记录 | [案例目录](cases/) |
 
-## 历史资料
+## 写文档的规矩
 
-[ROADMAP](ROADMAP.md)、[HANDOFF](HANDOFF.md)、[PITFALLS](PITFALLS.md) 和[历次交接](handoffs/)记录上游时期的决策与故障。旧模块详解中的行号、模式名和测试结果对应写作当时的版本。旧[发布流程](RELEASE.md)针对上游的 dev/main 分支；本次审阅的 fork 基线是 master 的 `87a32ec`。
+1. 行为变了就改对应 guide；只写当前代码怎么做，不写“以前怎么做过”。
+2. 修 bug / 加功能写一份 `docs/cases/YYYY-MM-DD-<slug>.md`（模板见 [`cases/_TEMPLATE.md`](cases/_TEMPLATE.md)），并在 [`cases/README.md`](cases/README.md) 登记。
+3. 发现文档过时就**直接改或删**；不要保留“历史档案”章节。

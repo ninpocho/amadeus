@@ -24,7 +24,7 @@
 
 三条必须记住的边界：
 
-1. **语音引擎不是仓库依赖**。不装也能聊天、能发表情、能发语音库里已有的音频（只需本机有 `ffprobe`/`ffmpeg`）；只是不能「现场合成」（`src/voice-packs.js:1-7`、`docs/VOICE-PACKS.md:3-4`）。
+1. **语音引擎不是仓库依赖**。不装也能聊天、能发表情、能发语音库里已有的音频（只需本机有 `ffprobe`/`ffmpeg`）；只是不能「现场合成」（`src/voice-packs.js:1-7`）。
 2. **QQ 侧没有「自动发语音」**。除了操作者手动试发，语音只能由模型主动调用工具产生（`dsh/agent-presets/qq-chat-v2/agent.cordis.yml:41`）。
 3. **「发出去了」只能由回执证明**。桥接会在发完后用 `get_msg` 回读 `record` 段，返回 `verified=true` 才算落地；模型被明确告知不许假装发过（`src/bridge.js:2286-2315`、`src/mcp-snowluma-safe.js:1195`）。
 
@@ -193,7 +193,7 @@ const vp = createVoicePacks(cfg);   // src/bridge.js:6459
 
 ### 2.6 安装的边界（与文档不一致的地方）
 
-- **没有 sha256 校验**：`fetchToLocal()` 从头到尾没有任何哈希比对（`src/voice-packs.js:134-176`），`docs/VOICE-PACKS.md:128` 写的「安装源支持 sha256 校验（manifest 里可选）」在当前代码里**不存在**。
+- **没有 sha256 校验**：`fetchToLocal()` 从头到尾没有任何哈希比对（`src/voice-packs.js:134-176`），当前代码里不存在“安装源支持 sha256 校验”。
 - **没有断点续传**：HTTP 下载用 `fs.createWriteStream` 一次性写到临时文件（`:142-148`），中断就重来。
 - **依赖系统 `tar`**：zip 解压直接 `spawn('tar', ['-xf', …])`（`:151`、`:171`），Windows 10+ 自带 bsdtar 才行。
 - **「确认后再装」两边不一致**：控制台有 `confirm()`（显示名称/体积/端口，`public/console.html:5306-5310`）；插件设置页没有二次确认，点按钮即装（`plugins/surfcore/lib/client.js:3020-3031`、`:3057`）。
@@ -462,7 +462,7 @@ voice.enabled 检查（仅这里，底层不查）          src/bridge.js:2323
 - **每条入站消息**（含纯图片、纯表情、只引用不附文）都会先记 `voiceLastSpeaker`，再记「是不是主人」并更新 `voiceOwnerAt`。
 - 所以别人发表情/转发**不会**冲掉主人的授权；主人只要开过口，窗口就续上。
 - 相反，「最后一条消息必须是主人」这种旧判定已被放弃（注释 `:1915-1917`）。
-- ⚠️ `docs/VOICE-PACKS.md:164-166` 说判定依据是 `voiceLastSpeaker`，但代码实际用的是 `voiceOwnerAt`；`voiceLastSpeaker` 只写不读（见 §10.6 #4）。
+- 判定实际用 `voiceOwnerAt`；`voiceLastSpeaker` 只写不读（见 §10.6 #4）。
 
 ### 6.3 「一条主人消息最多换一条语音」
 
@@ -496,7 +496,7 @@ voice.enabled 检查（仅这里，底层不查）          src/bridge.js:2323
 ### 6.6 文档与代码的窗口长度不一致
 
 - 代码：`const WINDOW = 10 * 60 * 1000`（`src/bridge.js:1938`）。
-- 文档/UI：`docs/VOICE-PACKS.md:158` 写 10 分钟，但同文件 `:171` 与 `plugins/surfcore/lib/client.js:3108` 写「5 分钟内」。
+- 文档/UI：`plugins/surfcore/lib/client.js:3108` 写「5 分钟内」，与代码的 10 分钟不一致。
 
 以代码为准：**10 分钟**。这两处文案应改（本文只记录，不改代码）。
 
@@ -687,7 +687,7 @@ voice.enabled 检查（仅这里，底层不查）          src/bridge.js:2323
 |---|---|---|
 | `[server] host/port/token` | 监听地址/端口/鉴权 | `token=""` = 不鉴权（只 bind 回环） |
 | `[engine] primary/fallbacks` | 主引擎与兜底 | 本地 `gsv`→`piper`；云端 `cloud`→`piper` |
-| `[engine] cloud_app_id/cloud_access_key/cloud_resource` | 火山凭据与资源 | `resource` 必须是 `seed-icl-2.0`，否则 403/55000000（`<语音工程>/packages/voice-cloud/README.md:40`、`:50`）；**新装时安装流程会清空前两项**（`stripCloudCredentials()`/`ensurePackConfig()`），用户必须自己填，重装保留已填的（PITFALLS #79） |
+| `[engine] cloud_app_id/cloud_access_key/cloud_resource` | 火山凭据与资源 | `resource` 必须是 `seed-icl-2.0`，否则 403/55000000（`<语音工程>/packages/voice-cloud/README.md:40`、`:50`）；**新装时安装流程会清空前两项**（`stripCloudCredentials()`/`ensurePackConfig()`），用户必须自己填，重装保留已填的（见 PITFALLS.md） |
 | `[voice] default` / `[voice.characters]` | 默认音色与角色映射 | `xiaoyu` 在两个包里指向不同音色 |
 | `[limits] max_chars` | 单次文本上限 | 默认 2000；QQ 侧另有 120 字限制 |
 | `[cache] max_mb` | 服务端缓存上限 | 本地 1024 / 云端 512 |
@@ -788,9 +788,9 @@ voice.enabled 检查（仅这里，底层不查）          src/bridge.js:2323
 | 3 | `trigger.groups` 解析但从不使用 | 配了没效果 | `src/bridge.js:1971` |
 | 4 | `voiceLastSpeaker` 只写不读 | 死状态（判定实际用 `voiceOwnerAt`） | `src/bridge.js:1911`、`:13504` |
 | 5 | 合成超时被映射成 400 而非 502 | 模型误判为参数错误 | `src/bridge.js:6702`、`src/voice-tts.js:83-87` |
-| 6 | 文档写「sha256 校验」但代码没有 | 安装完整性无保证 | `docs/VOICE-PACKS.md:128` vs `src/voice-packs.js:134-176` |
-| 7 | 文档/UI 写「5 分钟」，代码是 10 分钟 | 用户预期错位 | `docs/VOICE-PACKS.md:171`、`plugins/surfcore/lib/client.js:3108` vs `src/bridge.js:1938` |
-| 8 | 文档暗示「两个包可同时跑」（指 UI 操作） | `activate()` 会停另一个 | `docs/VOICE-PACKS.md:13` vs `src/voice-packs.js:345-348` |
+| 6 | 文档写「sha256 校验」但代码没有 | 安装完整性无保证 | `src/voice-packs.js:134-176` |
+| 7 | 文档/UI 写「5 分钟」，代码是 10 分钟 | 用户预期错位 | `plugins/surfcore/lib/client.js:3108` vs `src/bridge.js:1938` |
+| 8 | 文档暗示「两个包可同时跑」（指 UI 操作） | `activate()` 会停另一个 | `src/voice-packs.js:345-348` |
 | 9 | MCP 注册用原始配置、桥接用合并默认 | 可能出现「工具在但 403」 | `src/mcp-snowluma-safe.js:1192` vs `src/bridge.js:1067-1082` |
 | 10 | ffmpeg 优先级与注释相反 | 显式配置可能被环境变量压过 | `src/voice-core.js:332-351` vs `src/bridge.js:1965` |
 | 11 | `voicePacks.dir` 相对 cwd，`voice.dir` 相对仓库根 | 从别的目录启动桥接时安装目录会变 | `src/voice-packs.js:74` vs `src/bridge.js:1957` |
@@ -823,7 +823,7 @@ node scripts/send-voice.mjs send "某文件.mp3" group:<群号> --dry-run
 4. ⚠️ **Windows 目录链接（junction）作为安装目录的卸载语义未验证**。本机 `state/voice-packs/voice-local` 是链接；`fsp.rm(dir,{recursive:true})` 在 junction 上是删链接还是删目标，取决于 Node 版本与平台行为，没有实测。
 5. ⚠️ **安装进度不可见**的结论来自「路由每请求 new 实例」的静态阅读（`src/bridge.js:6459`），没有在前端实测确认「永远不显示失败」；如果有别的缓存/单例机制，结论需要修正。
 6. ⚠️ **`who=list` 的 `ReferenceError` 是静态判断**（`src/bridge.js:1946-1949` 引用了作用域内不存在的 `last`）。没有构造请求实测，但按 JS 语义会抛。
-7. ⚠️ **成本数字未核实**。「3 小时直播 ≈135 万字符/月」来自 `<语音工程>/packages/voice-cloud/README.md:9` 与 `docs/VOICE-PACKS.md:78`，没有对账单验证；面板里的费用只是 `按月字数/1000*单价` 的估算（`src/voice-packs.js:450`）。
+7. ⚠️ **成本数字未核实**。「3 小时直播 ≈135 万字符/月」来自 `<语音工程>/packages/voice-cloud/README.md:9`，没有对账单验证；面板里的费用只是 `按月字数/1000*单价` 的估算（`src/voice-packs.js:450`）。
 8. ⚠️ **试音台的入口**：`<语音工程>` 里没有仓库根的 `static/index.html`（该路径不存在）；「试音台」是 `voxd/static/index.html`（由 `/` 提供，`voxd/api.py:515-518`），另有 `/audition/` 挂载试听样本（`voxd/api.py:507-510`）。本文没有打开浏览器验证页面功能。
 9. ⚠️ **两个 MCP 工具的注册默认值**没有在真机 DSH 会话里确认「配置缺省时到底出现几个语音工具」；只能从代码推断（`src/mcp-snowluma-safe.js:1192`）。
 10. ⚠️ **语音引擎的严格音色失败行为**（`strict:true` 会 503 而非退 piper）来自包内 README 与 voice.json，没有实际拔掉 gsv 验证。

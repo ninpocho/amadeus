@@ -159,7 +159,7 @@ node scripts\fetch-models.mjs      # 下载模型并校验
 
 ## 8. 升级
 
-按[当前 fork 的源码更新说明](FORCE_UPDATE_PROMPT.md)更新。
+从 `master` 拉取最新代码，重跑 `npm install` 与 `node scripts/setup-dsh.mjs`，然后重启 DSH。已有 `config.json` 与 `state/` 保留不动。
 
 ## 9. 出错怎么办
 
