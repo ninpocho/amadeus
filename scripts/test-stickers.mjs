@@ -124,7 +124,11 @@ console.log('## sticker-lib 纯函数');
 
 console.log('## 配置文件');
 {
-  const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+  // CI checkouts do not include the ignored local config.json.
+  const configFile = fs.existsSync(path.join(ROOT, 'config.json'))
+    ? path.join(ROOT, 'config.json')
+    : path.join(ROOT, 'config.example.json');
+  const cfg = JSON.parse(fs.readFileSync(configFile, 'utf8'));
   const tools = cfg.socialV2?.tools ?? {};
   ok(tools.listStickers === true, 'config listStickers=true');
   ok(tools.getStickerImage === true, 'config getStickerImage=true');

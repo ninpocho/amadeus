@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+// The suite asserts local-day behavior in the project's home timezone.
+// Keep it deterministic when the runner (for example GitHub Actions) uses UTC.
+process.env.TZ ||= 'Asia/Shanghai';
 const tests = [
   'test-audit-bridge.mjs', 'test-audit-protocol.mjs', 'test-audit-protocol-helpers.mjs',
   'test-audit-security.mjs', 'test-audit-security-mcp.mjs',

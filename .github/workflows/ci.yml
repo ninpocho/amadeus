@@ -19,6 +19,11 @@ jobs:
     name: Windows verify
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      # The audit suite asserts local-day behavior in the project's home timezone.
+      # Windows runners default to UTC, which makes those checks fail for a reason
+      # unrelated to the code under test.
+      TZ: Asia/Shanghai
 
     steps:
       - name: Checkout
