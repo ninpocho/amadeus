@@ -563,7 +563,7 @@ function presetStatus(name) {
   // （路径已经写在服务端日志里，排查时看日志即可）。
   return {
     preset: name,
-    label: name === PRESET_NAMES.v1 ? '一代仿真（reserved）' : '二代仿真（reserved2）',
+    label: name === PRESET_NAMES.v1 ? '文本预设' : '群聊工具预设',
     sourceFile: path.relative(ROOT, presetSourceYaml(name)),
     installed: fs.existsSync(installedPresetYaml(name)),
     requiresRestart: true,
@@ -1224,12 +1224,6 @@ function loadState() {
   if (loaded && loaded.sessions && typeof loaded.sessions === 'object') state = loaded;
   else state = { sessions: {} };
   if (!state.sessionPolicies || typeof state.sessionPolicies !== 'object' || Array.isArray(state.sessionPolicies)) state.sessionPolicies = {};
-  // 策略签名在磁盘上一直是 JSON 字符串（见 sessionPolicy()），isCurrentSession 用严格相等比较它。
-  // 万一文件被手工改成数组形态，比较会永远不相等 → 所有会话被判「权限变了」而退役重建、上下文全丢。
-  // 这里只把数组归一化成同一个字符串，其余形态原样保留（读不懂的就不动，别自作主张）。
-  for (const [key, value] of Object.entries(state.sessionPolicies)) {
-    if (Array.isArray(value)) state.sessionPolicies[key] = JSON.stringify(value);
-  }
 }
 function saveState() {
   // 统一走原子写：固定 `.tmp` 名 + 无 mode 的手写版本会在外部进程（杀软/备份）
@@ -3048,14 +3042,6 @@ async function main() {
     return channelOfKey(key, cfg.ownerQQ);
   }
 
-  // 会话指纹和旧提示词模板使用历史模式值。
-  function legacyConversationMode(key) {
-    const channel = conversationChannel(key);
-    if (channel === 'owner-private') return 'closed-agent';
-    if (channel === 'group') return 'reserved2';
-    return 'chat'; // drop：任何"仅限两种通道"的入口都会拒绝
-  }
-
   /** 把「这个会话要什么 DSH 权限」写进插件队列（见 plugins/surfcore/lib/session-permission-queue.js）。 */
   function queueSessionPermission(sessionId, preset) {
     try {
@@ -3071,7 +3057,7 @@ async function main() {
     }
   }
   // DSH 侧真实的 preset 清单与默认 preset：旧版本这里是硬编码的 'router-standard'，
-  // 但 DSH 0.1.5 已不存在该 preset，硬编码会让 closed-agent 模式永远挂不上 preset。
+  // 但 DSH 0.1.5 已不存在该 preset，硬编码会让 owner-private 模式永远挂不上 preset。
   let dshPresetIds = [];        // 当前 DSH 可用的 preset id 列表（agentPresets/list）
   let dshDefaultPreset = '';    // DSH settings `agent-presets.default`，取不到时用列表里的 isDefault
   const queued = new Map(); // key -> { promptText }[]
@@ -3232,7 +3218,7 @@ async function main() {
 
   function sessionPolicy(key) {
     const mode = conversationChannel(key);
-    return JSON.stringify([legacyConversationMode(key), channelPreset(mode, cfg) ?? '']);
+    return JSON.stringify([mode, channelPreset(mode, cfg) ?? '']);
   }
 
   function isCurrentSession(key, sessionId) {
@@ -3339,15 +3325,7 @@ async function main() {
   }
 
   function reconcileSessionPolicies() {
-    // DSH preset 清单未知时**绝不能**做退役判定。
-    //
-    // 为什么：`sessionPolicy()` 包含 `modePreset()` 的结果，而 `modePreset()` 依赖
-    // `dshPresetIds`（来自 DSH 的 `agentPresets/list`）。启动瞬间或一次瞬时失败时
-    // 这个清单可能是空的，`resolvePresetName(strict)` 于是返回 ''，算出来的策略就变成
-    // `["reserved2","",null]` —— 与已存的 `["reserved2","qq-chat-v2",null]` 不等，
-    // 于是**所有** QQ 会话在这一个 tick 里被集体退役：DSH 会话被停掉归档、agentToken 轮换、
-    // 映射删除，每个群的上下文全丢，日志里只有一句「会话权限已变化」。
-    // 一次网络抖动换来全体失忆，代价完全不成比例。清单为空时宁可不判定，等下一轮。
+    // 等 DSH 给出预设清单，再比较完整指纹。
     if (dshPresetIds.length === 0) return;
     for (const [key, sessionId] of Object.entries(state.sessions)) {
       if (!isCurrentSession(key, sessionId)) retireSession(key);
@@ -7377,7 +7355,7 @@ async function main() {
           const keyMatch = /^(group|private):(\d+)$/.exec(key);
           if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
           if (!id) { sendJson({ ok: false, error: 'id 不能为空' }, 400); return; }
-          // 2026-11-27：closed-agent（主人私聊）也允许读合并转发；群聊需要会话令牌。
+          // 2026-11-27：owner-private（主人私聊）也允许读合并转发；群聊需要会话令牌。
           if (conversationChannel(key) === 'drop') {
             sendJson({ ok: false, error: '合并转发查看仅对群聊和主人私聊开放' }, 403);
             return;
@@ -9020,13 +8998,13 @@ async function main() {
       fs.mkdirSync(dir, { recursive: true });
       let sessionId;
       let lastError = null;
-      // 用**这个会话**的模式（主人私聊可能被单独放权到 closed-agent），不是进程全局。
+      // 用**这个会话**的模式（主人私聊可能被单独放权到 owner-private），不是进程全局。
       const mode = conversationChannel(key);
       const preset = channelPreset(mode, cfg);
       // 主人私聊以外的通道（群聊等受限来源）必须 fail-closed：
       // 拿不到 qq-chat* 就拒绝建会话，绝不让 DSH 用默认 preset（standard）顶上——那会把
       // bash/文件读写等本地工具暴露给 QQ 群里的任何人（见 RULES.md「无本地工具」）。
-      // closed-agent 仅 owner 私聊、本来就用完整工具面，回退不构成提权。
+      // owner-private 仅 owner 私聊、本来就用完整工具面，回退不构成提权。
       const strictPreset = mode !== 'owner-private';
       if (strictPreset && !preset) {
         const wanted = mode === 'group' ? (cfg.socialV2?.agentPreset || cfg.agentPreset) : cfg.agentPreset;
@@ -9035,7 +9013,7 @@ async function main() {
       // 归组：所有 QQ 会话挂到同一个 workspace（幂等创建），GUI 里不再散落「未分组」
       // 创建顺序有安全含义：
       //   1) workspace + agentPreset —— 正常路径；
-      //   2) workspace 无 preset     —— 仅 closed-agent 允许的降级（那里本就是完整工具面）；
+      //   2) workspace 无 preset     —— 仅 owner-private 允许的降级（那里本就是完整工具面）；
       //      群聊模式绝不走这一步：DSH 会给「无 preset 会话」套上默认 preset（standard）。
       for (const withPreset of strictPreset ? [true] : [true, false]) {
         try {
@@ -9082,7 +9060,7 @@ async function main() {
     });
   }
 
-  // ── 仿真群友社交引擎（仿真模式，内部标识 reserved） ────────────────────────
+  // ── 群聊运行状态 ────────────────────────
   const randInt = (min, max) => {
     if (min > max) [min, max] = [max, min];
     return Math.floor(min + Math.random() * (max - min + 1));
@@ -10435,7 +10413,7 @@ async function main() {
     const owner = purposeOwnerId();
     if (!owner) return { ok: false, reason: 'no-owner', error: '未配置管理员 QQ（ownerQQ）' };
     if (cfg.purpose?.enabled === false && !preview && !force) return { ok: false, reason: 'disabled' };
-    // 2026-11-27：通道化后，目的机制不再依赖"reserved2 模式"，只看这个会话是否被允许。
+    // 目的机制按目标会话校验准入。
     if (!isSessionAllowed(`private:${owner}`)) return { ok: false, reason: 'mode', error: '主人私聊不在允许范围' };
     if (!allowed('private', Number(owner), cfg)) {
       return { ok: false, reason: 'owner-not-allowed', error: `管理员 ${owner} 不在 allow.private 白名单` };
@@ -10556,7 +10534,7 @@ async function main() {
     const prompt = buildPurposePrompt({
       now,
       config: cfg.purpose,
-      mode: legacyConversationMode(`private:${owner}`),
+      channel: conversationChannel(`private:${owner}`),
       ownerUin: owner,
       ownerName: String(adminIdentity()?.displayName || '').trim() || '主人',
       token,
@@ -10905,7 +10883,7 @@ async function main() {
     // 群聊的发送工具要会话令牌（wake prompt 里本来也会带），这里补上。
     const greetingToken = conversationChannel(key) === 'group' ? (getSocialV2State(key)?.agentToken ?? '') : '';
     const promptText = buildMorningGreetingPrompt({
-      who, uin, time: timeText, theme, mode: legacyConversationMode(key), catchUp, token: greetingToken,
+      who, uin, time: timeText, theme, channel: conversationChannel(key), catchUp, token: greetingToken,
     });
     if (!(await probeOneBotSendable())) {
       log('[早安] OneBot 暂不可发送，10 分钟后重试（不写 lastMorningOk）');
@@ -10958,7 +10936,7 @@ async function main() {
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (!isSessionAllowed(key)) throw new Error(`当前模式不允许会话 ${key}`);
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
-    // and no reserved2 prompt leaking into an ordinary chat after a mode switch.
+    // Recheck the channel before delivery.
     function wakeBlocked(checkSource = true) {
       if (!opts.wakeReason) return false;
       if (conversationChannel(key) !== 'group' || socialV2.paused || cfg.socialV2?.enabled === false) return true;
@@ -11381,7 +11359,7 @@ async function main() {
   }
 
   /**
-   * 「你现在能动手」——只给 closed-agent（主人私聊放权）的会话。
+   * 「你现在能动手」——只给 owner-private（主人私聊放权）的会话。
    *
    * 为什么需要：她的会话 cwd 是工作区，工具面是完整的，但"本地到底有什么能力"
    * 每次都要她自己摸一遍（2026-11-27 她花了一轮探索才发现 Python 缺 PDF 库）。
@@ -13260,8 +13238,6 @@ async function main() {
     }
 
     // 群聊：唤醒调度
-    // 用**本会话**的模式：主人私聊可以被单独切成 closed-agent（完整工具），
-    // 群聊继续走仿真调度，互不影响。
     if (conversationChannel(key) === 'group') {
       const sender = displayName;
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, mediaList, senderId, forwardIds);

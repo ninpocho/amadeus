@@ -2,7 +2,7 @@
 // 防止以后有人在不知情的情况下改回去。
 //
 // 覆盖（对应体检报告里的编号）：
-//   R1  无令牌智能体调用：closed-agent 的发送/状态探测必须可用；v2 面必须仍然拒绝
+//   R1  无令牌智能体调用：owner-private 的发送/状态探测必须可用；v2 面必须仍然拒绝
 //   R2  分条发送失败时 st/now 越界（ReferenceError）→ 额度不回滚 / 报错不可读
 //   R3  唤醒限频命中时不得直接丢弃（timeout 会留下无定时器的静默态）
 //   R4  繁忙期间暂存的 timeout/replyCheck 不得因「未读被标读」被丢弃
@@ -17,7 +17,7 @@
 //   R13 表情备注截断不切开代理对
 //   R14 token 账本：被淘汰采样被新基线覆盖后不得重复计费
 //   R15 /api/send/* 失败路径的 st/now 越界（与 R2 同型，残留在这条旧发送工具真正走的端点）
-//   R16 reserved2 消息落库不得丢 kind/emojiId/summary/subType（表情 CDN 兜底与标签全靠它）
+//   R16 群聊消息落库不得丢 kind/emojiId/summary/subType（表情 CDN 兜底与标签全靠它）
 //   R17 wait 先看积压：已到达消息立即返回；群聊按条数/字符有界批量并折叠
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -68,23 +68,23 @@ async function withServer(h, run) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// ── R1. 无令牌智能体调用（closed-agent 的发送面） ────────────────────────────
-await test('R1 无令牌智能体调用：closed-agent 可发送/探测，v2 面仍拒绝', async () => {
+// ── R1. 无令牌智能体调用（owner-private 的发送面） ────────────────────────────
+await test('R1 无令牌智能体调用：owner-private 可发送/探测，v2 面仍拒绝', async () => {
   const h = await bridgeHarness();
   try {
     await withServer(h, async (port) => {
-      // 状态探测（legacyReadToolAllowed 走这条），必须回最小对象且不含管理字段
+      // 智能体状态探测，必须回最小对象且不含管理字段
       const status = await call(port, '/api/status', { headers: { 'x-agent-call': '1' } });
       assert.equal(status.status, 200, '不带会话令牌的状态探测必须放行');
       assert.equal(status.json.ownerQQ, undefined, '智能体视图不得暴露 ownerQQ');
       assert.equal(status.json.allowGroups, undefined, '智能体视图不得暴露白名单');
       assert.equal(status.json.mode, undefined, '通道化后不再暴露进程级模式');
 
-      // closed-agent 的私聊发送（管理员私聊）必须可用
+      // owner-private 的私聊发送（管理员私聊）必须可用
       const sent = await call(port, '/api/send/private', {
         method: 'POST', headers: { 'x-agent-call': '1' }, body: { userId: '123', message: '你好' }
       });
-      assert.equal(sent.status, 200, `closed-agent 无令牌发送应放行，实际 ${sent.status} ${sent.body}`);
+      assert.equal(sent.status, 200, `owner-private 无令牌发送应放行，实际 ${sent.status} ${sent.body}`);
       assert.equal(sent.json?.sent, 1, '应当真的发出一条');
       assert.ok(h.calls.http.some((c) => String(c.url).endsWith('/send_private_msg')), '发送应走 OneBot send_private_msg');
 
@@ -446,7 +446,7 @@ await test('R15 /api/send/* 失败路径不抛作用域错误，并回滚发送�
     }
   });
   try {
-    // closed-agent = 管理员私聊通道：这条路径不需要会话令牌（正是旧工具的使用方式）。
+    // owner-private = 管理员私聊通道：这条路径不需要会话令牌（正是旧工具的使用方式）。
     const st = h.getSocialV2State('private:123');
     const before = st.sendTimes.length;
     await withServer(h, async (port) => {
@@ -462,7 +462,7 @@ await test('R15 /api/send/* 失败路径不抛作用域错误，并回滚发送�
   } finally { await h.close(); }
 });
 
-// ── R16. reserved2 存储层不得丢表情识别字段 ─────────────────────────────────
+// ── R16. 群聊存储层不得丢表情识别字段 ─────────────────────────────────
 // appendSocialV2Message 是 v2 唯一的消息落库入口；qq_get_message_images 又从这里的
 // media 取字段（findMessageMedia → fetchOneBotImage）。它只留 kind/file/url/faceId、
 // 并把 kind 拍平成 image ⇒ emojiId/subType 丢失后 isSticker 判定为假：

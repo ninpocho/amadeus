@@ -32,7 +32,7 @@ const tests = [
   // 自我识别 + 来源判断：转发聊天记录不能被说成别处的内容；桥接落的
   // self-identity.json 能被插件读到。
   'test-self-identity.mjs',
-  // 早安问候：08:00 重启丢枪的补发/重试逻辑 + reserved2 必须真调发送工具的提示词。
+  // 早安问候：08:00 重启丢枪的补发/重试逻辑 + 群聊必须真调发送工具的提示词。
   'test-greeting.mjs',
   // QQ 文本发送审计、单次补发与批次结果。
   'test-qq-send.mjs',
@@ -97,7 +97,7 @@ const tests = [
   // 体检修复回归：无令牌智能体调用面、send-burst 失败回滚、唤醒限频重试、
   // 定时器类暂存唤醒补发、collector 生命周期、ownerQQ 覆盖语义、预设名校验、
   // wake triggers 白名单、memory-update 边界、wait 租约归一化、md/黑话/表情/账本；
-  // 本轮新增：/api/send/* 失败路径的作用域错误（R15）、reserved2 落库丢表情识别字段（R16）。
+  // 本轮新增：/api/send/* 失败路径的作用域错误（R15）、群聊落库丢表情识别字段（R16）。
   'test-audit-regressions.mjs',
   // 表情语义层：编号分配、情绪识别、本地注意力编码、语境匹配、注入文本；
   // 以及表情库/工具面接线（编号可当 stickerId、收藏时带 emotion/content）。

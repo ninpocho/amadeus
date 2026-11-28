@@ -200,7 +200,7 @@ test('提示词：素材/候选/发送工具/备忘格式/隐私与索取边界'
     { kind: 'ask', text: '想跟主人说你想玩养鱼游戏' },
   ];
   const prompt = buildPurposePrompt({
-    now, config: c, mode: 'reserved2', ownerUin: owner, ownerName: '主人', token: 'tok-123',
+    now, config: c, channel: 'group', ownerUin: owner, ownerName: '主人', token: 'tok-123',
     contextBlocks: ['【当前角色】小咪'], materials, candidates,
     selected: candidates[0], pending: [{ text: '周末想出去玩', kind: 'share' }], history: [], stats: {},
   });
@@ -216,11 +216,11 @@ test('提示词：素材/候选/发送工具/备忘格式/隐私与索取边界'
   assert.ok(prompt.includes('群友 QQ 号'));
   assert.ok(prompt.includes('周末想出去玩'));
   // chat 模式不应该教她调发送工具
-  const chatPrompt = buildPurposePrompt({ now, config: c, mode: 'chat', ownerUin: owner, materials, candidates, selected: candidates[0] });
+  const chatPrompt = buildPurposePrompt({ now, config: c, channel: 'owner-private', ownerUin: owner, materials, candidates, selected: candidates[0] });
   assert.equal(chatPrompt.includes('qq_send_private_message'), false);
   // 超长时截断，但保留尾部指令
   const long = buildPurposePrompt({
-    now, config: normalizePurposeConfig({ promptMaxChars: 4000 }), mode: 'reserved2', ownerUin: owner, token: 't',
+    now, config: normalizePurposeConfig({ promptMaxChars: 4000 }), channel: 'group', ownerUin: owner, token: 't',
     materials: Array.from({ length: 80 }, (_, i) => ({ source: 'qq', kind: 'member', at: now - i * 60000, text: `第${i}条素材，` + '很长的内容'.repeat(20) })),
     candidates: [{ kind: 'share', text: '随便说说' }], selected: { kind: 'share', text: '随便说说' },
   });

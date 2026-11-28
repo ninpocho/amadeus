@@ -50,7 +50,22 @@ await test('preset recovery delivers a queued group prompt exactly once to its o
   assert.deepEqual(h.calls.prompts.map(prompt => prompt.sessionId), [sessionId]);
   assert.match(h.calls.prompts[0].content[0].text, /preset recovery fixture/);
 });
-// 2026-11-27 通道化：QQ 只有 owner-private / group 两种，模式不再可切换，本用例已失效。
+await test('old group policy retires once and the replacement policy is reusable', async (h) => {
+  const key = 'group:456';
+  const old = h.state.sessions[key];
+  const replacement = await h.ensureSession(key);
+  assert.notEqual(replacement, old);
+  assert.ok(h.calls.archived.includes(old));
+  assert.deepEqual(JSON.parse(h.state.sessionPolicies[key]), ['group', 'qq-chat-v2']);
+  const restarted = await bridgeHarness({ savedState: JSON.parse(JSON.stringify(h.state)) });
+  try {
+    assert.equal(await restarted.ensureSession(key), replacement);
+    assert.equal(restarted.calls.created.length, 0);
+  } finally { await restarted.close(); }
+}, { savedState: {
+  sessions: { 'group:456': 'old-group' },
+  sessionPolicies: { 'group:456': JSON.stringify(['reserved2', 'qq-chat-v2']) },
+} });
 await test('queued send rechecks allowlist at actual transport time', async (h) => {
   const sending = h.sendToQQ('group:456', 'fixture');
   h.cfg.allow.groups = [];
@@ -491,7 +506,7 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
   finally { await new Promise((resolve) => server.close(resolve)); await h.close(); }
 }
 
-await test('fish guard blocks reserved2 sends when the group is overfished', async (h) => {
+await test('fish guard blocks 群聊 sends when the group is overfished', async (h) => {
   h.cfg.fishGuard = {
     ...h.cfg.fishGuard, enabled: true, maxFish: 3, maxConsecutiveFish: 99,
     maxFishMessages: 99, maxFishRatio: 1, minSample: 100, cooldownMs: 60_000, blockSends: true,

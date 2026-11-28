@@ -4,8 +4,8 @@
  * 2026-10-23 用户反馈「早上八点的问候没成功」。查日志：
  *   · 08:00:00 桥接正好重启，启动时 `next.setHours(08:00)` 已经 <= now ⇒ 直接排到**明天**，
  *     今天这一枪彻底丢了（没有补发）；
- *   · 就算排上了，reserved2 模式下模型的纯文本**不会自动发到 QQ**（见 deliverPromptNow：
- *     `command.text` 只在非 reserved2 时自动转发），而旧提示词写的是「直接输出要发的话」
+ *   · 就算排上了，群聊模式下模型的纯文本**不会自动发到 QQ**（见 deliverPromptNow：
+ *     `command.text` 只在非群聊时自动转发），而旧提示词写的是「直接输出要发的话」
  *     ⇒ 她输出了，但永远发不出去。
  *
  * 所以拆出纯逻辑：什么时候该发（含补发/重试） + 让模型怎么发。桥接只负责定时器和投递。
@@ -83,7 +83,7 @@ export function pickGreetingTheme(random = Math.random, themes = GREETING_THEMES
  * 早安提示词。
  *
  * 关键区别（这就是 08:00 问候静默失败的第二个原因）：
- *   · reserved2：纯文本**不会**自动发出去，必须让她真的调发送工具；
+ *   · 群聊：纯文本**不会**自动发出去，必须让她真的调发送工具；
  *   · 其它模式（chat）：桥接会把本回合的文本自动转发，只要她直接输出。
  * 另外补发时要说明「这是补发的」，免得她以为现在是早上八点。
  */
@@ -92,7 +92,7 @@ export function buildMorningGreetingPrompt({
   uin = '',
   time = '08:00',
   theme = '',
-  mode = 'chat',
+  channel = 'owner-private',
   catchUp = false,
   token = '',
 } = {}) {
@@ -105,11 +105,11 @@ export function buildMorningGreetingPrompt({
     '要求：用你自己（人格卡）的口吻，1~2 句，短、可爱；换着花样，别每天都用同一句；'
     + `可以顺带提一句「${theme || '今天的小事'}」这类小事。`,
   );
-  if (String(mode) === 'reserved2') {
+  if (channel === 'group') {
     lines.push(
       `发送方式：必须真的用工具发出去 —— 调用 qq_send_private_message，参数 userId 填 ${uin}、`
       + `${token ? `token 填 ${token}、` : ''}message 填你要说的那句话，然后再结束回合。`
-      + 'reserved2 模式下你的纯文本不会自动发到 QQ，只输出文字等于没发；不带 token 会被拒绝。',
+      + '群聊模式下你的纯文本不会自动发到 QQ，只输出文字等于没发；不带 token 会被拒绝。',
     );
     lines.push('不要 @ 任何人、不要解释、不要提「定时任务」或「补发」，发完就收尾。');
   } else {

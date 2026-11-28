@@ -179,7 +179,7 @@ check('bridge.js 含 preset 清单/默认 preset 解析', bridgeSrc.includes('re
 // 旧实现会在 preset 不在 DSH 清单里时静默回退到 DSH 默认 preset（standard，含 bash/
 // 文件读写），把本地工具暴露给 QQ 群 —— 与 RULES.md「无本地工具」的承诺直接矛盾。
 check('preset 解析带 strict 开关', /resolvePresetName\(name, \{ strict = false \} = \{\}\)/.test(bridgeCode));
-check('非 closed-agent 模式以 strict 解析 preset', /resolvePresetName\(wanted, \{ strict: true \}\)/.test(bridgeCode));
+check('非 owner-private 模式以 strict 解析 preset', /resolvePresetName\(wanted, \{ strict: true \}\)/.test(bridgeCode));
 check('群聊模式缺少 preset 时拒绝建会话（fail-closed）', /strictPreset && !preset/.test(bridgeCode));
 check('群聊模式不再重试「无 preset」建会话', /strictPreset \? \[true\] : \[true, false\]/.test(bridgeCode));
 
@@ -240,7 +240,7 @@ check('agentPresets/list 含 qq-chat 与 qq-chat-v2', presetIds.includes('qq-cha
 // 留空时依赖的正是它，所以这里断言「注册表已装载」+「standard 预设存在」这两件可观测的事。
 const registryNs = st.value?.namespaces?.find((n) => n.ns === 'agent-preset-registry');
 check('preset 注册表命名空间已装载', registryNs !== undefined, st.value?.namespaces?.map((n) => n.ns).filter((n) => n.includes('preset')).join(', '));
-check('closed-agent 兜底所需的 standard 预设可用', presetIds.includes('standard'), presetIds.join(', '));
+check('owner-private 兜底所需的 standard 预设可用', presetIds.includes('standard'), presetIds.join(', '));
 
 // ── 5a. qq-mode 命名空间（0.2.0 删除了 ctx.settings.register()）──────────────
 // 0.2.0 里命名空间**不再需要注册**：它由 profile 里 id 恰好等于命名空间名的 loader

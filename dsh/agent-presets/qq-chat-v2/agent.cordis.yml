@@ -1,4 +1,4 @@
-# The `qq-chat-v2` agent preset: 二代仿真模式（reserved2）专用。
+# The `qq-chat-v2` agent preset: 群聊专用。
 # 与 qq-chat 的核心区别：
 # - 文本输出不会自动转发到 QQ，所有发言必须通过发送工具。
 # - 群聊唤醒由桥接的群参与策略管理。

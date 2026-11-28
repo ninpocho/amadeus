@@ -22,7 +22,7 @@
 | 1 | 审批 AI 工具调用 | 仅 `isOwner`；消费与回执双重检查 | `bridge.js` 消费点 + `handlePendingAnswer` | `approval.answer` | 待补程序断言 |
 | 2 | 回答 AI 提问 | 普通提问任何人；`[仅主人]` 提问仅主人（标记只收窄） | `question-answers.js` + 消费点 | `question.answer` | `test-question-answers` |
 | 3 | 聊天 `/role` 切换角色 | 仅 `isOwner`（桥接直接执行，不过模型） | 入站管理命令分支 | `role.switch` | 待补程序断言 |
-| 4 | 主人私聊通道（owner-private） | 仅 owner 私聊 | `modeAllowed` | `closed-agent.access` | 待补程序断言 |
+| 4 | 主人私聊通道（owner-private） | 仅 owner 私聊 | `modeAllowed` | `owner-private.access` | 待补程序断言 |
 | 5 | 语音触发 | owner（或配置的成员名单） | `voiceTriggerBlock` | `voice.trigger` | 待补程序断言 |
 | 6 | 鱼群保护 bypass | 仅 `isOwner` | `evaluateConversationFishGuard` | `fish.bypass` | 待补程序断言 |
 | 7 | 记忆卡容量告警 | 只私聊 `ownerQQ` | `/api/memory-card/notify` | `memory.alert` | 待补程序断言 |

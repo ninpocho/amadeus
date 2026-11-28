@@ -1098,7 +1098,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("role.maxInjectChars", "人格注入上限（字符）", "1000~20000；默认 6000", "number", { min: 1000, max: 20000 }),
         F("mustReplyKeywords", "必须回复关键词", "逗号分隔；记忆卡入库时算「在叫她」", "list"),
       ]},
-      { group: "二代仿真（reserved2）", note: "工具化收发 + 自主潜水", fields: [
+      { group: "群聊工具预设", note: "工具化收发 + 自主潜水", fields: [
         F("socialV2.enabled", "启用二代仿真", "", "switch"),
         F("socialV2.autoReplyCheckMs", "自动回复检查间隔（ms）", "", "number"),
         F("socialV2.agentPreset", "二代 preset", "默认 qq-chat-v2"),
@@ -1215,19 +1215,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.media.maxPixels", "单张最大像素", "", "number"),
         F("socialV2.media.maxCount", "单条最多图片", "", "number", { min: 1 }),
       ]},
-      { group: "群聊（chat 模式）", note: "只影响 chat 一代逐条回复；reserved2 的发言/唤醒在「二代仿真」「鱼群保护」「Token 防爆破」", fields: [
-        F("chat.contextMessages", "群聊上下文条数", "默认 10；0=关闭", "number", { min: 0, max: 100 }),
-        F("chat.groupContextMessages", "按群覆盖上下文", "JSON：{\"群号\": 条数}", "json"),
-        F("chat.addressFilter.enabled", "别人之间说话时过滤（chat 模式）", "只影响 chat 逐条回复；reserved2 不用这个判定", "switch"),
-        F("chat.addressFilter.silenceWhenAddressedToOther", "别人互相说话时沉默概率（chat 模式）", "0.4=40% 沉默、60% 插话；日志里的“不插话”可能来自这里，只在 chat 生效", "number", { min: 0, max: 1, step: 0.01 }),
-        F("chat.presence.enabled", "群聊生物钟（chat 模式）", "只影响 chat 模式逐条回复；reserved2 用唤醒/鱼群/Token 判定，不用这个", "switch"),
-        F("chat.presence.onlineShare", "每小时在线/看群占比（chat 模式）", "0.4=40% 在线、60% 不看群；只影响 chat；0=一直离线，1=一直在线", "number", { min: 0, max: 1, step: 0.01 }),
-        F("chat.presence.offlineMinMs", "最短离线（ms，chat 模式）", "", "number"),
-        F("chat.presence.wakeWindowMs", "被叫醒后在线窗口（ms，chat 模式）", "", "number"),
-        F("chat.proactive.enabled", "群聊主动搭话", "", "switch"),
-        F("chat.proactive.minIntervalMs", "最小间隔（ms）", "", "number"),
-        F("chat.proactive.minMessages", "最少消息数", "", "number", { min: 1 }),
-      ]},
       { group: "黑话学习", fields: [
         F("slang.enabled", "启用黑话学习", "", "switch"),
         F("slang.extractMinMessages", "触发提取的最少消息", "", "number", { min: 1 }),
@@ -1264,11 +1251,11 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
 
     const QQ_ADV_CATEGORIES = [
       { title: "接入与身份", members: ["连接与身份", "SnowLuma", "控制台", "安全通知"] },
-      { title: "人格与提示", members: ["人格与注入", "一代仿真（reserved）", "二代仿真（reserved2）"] },
+      { title: "人格与提示", members: ["人格与注入", "文本预设", "群聊工具预设"] },
       { title: "群与安全", members: ["群管理", "鱼群判定关键词（QQ）", "鱼群保护（QQ）", "Token 防爆破"] },
       { title: "唤醒与收尾", members: ["唤醒调度", "二代 · 唤醒调度", "对话收尾", "二代 · 对话收尾判断", "二代 · 上线补历史消息"] },
       { title: "发送与上下文", members: ["二代 · 发送与节奏", "二代 · 等待与上下文", "二代 · 主动与反馈"] },
-      { title: "群聊与学习", members: ["群聊（chat 模式）", "黑话学习", "联网搜索"] },
+      { title: "群聊与学习", members: ["黑话学习", "联网搜索"] },
       { title: "工具与媒体", members: ["工具面", "二代 · 工具开关", "表情包", "图片能力", "语音"] },
       { title: "其他", members: null },
     ];
@@ -2550,7 +2537,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
           h(Btn, { kind: "qbw-btn2", onClick: load, disabled: !!busy }, "刷新状态")),
         error ? h("div", { className: "qbw-err", style: { marginTop: "6px" } }, error) : null,
         status?.availability ? h("div", { className: "qbw-hint", style: { marginTop: "4px" } },
-          `QQ ${status.availability.qq?.running ? "桥接在跑" : "桥接没在跑"}${status.availability.qq?.mode ? `（模式 ${status.availability.qq.mode}）` : ""}。`) : null,
+          `QQ ${status.availability.qq?.running ? "桥接在跑" : "桥接没在跑"}。`) : null,
         status ? h("div", { className: "qbw-hint", style: { marginTop: "6px" } },
           `今天 ${st.countToday ?? 0}/${dailyMax || "不限"} · 上次：${outcomeText}${st.lastRunAt ? `（${at(st.lastRunAt)}）` : ""} · 下次：${at(st.nextFireAt)}`,
           st.lastPurpose ? h("div", null, `上次的目的：${st.lastPurpose}`) : null,

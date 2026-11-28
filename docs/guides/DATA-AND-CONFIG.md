@@ -112,7 +112,7 @@
 
 - 原本属于 `social.mustReplyKeywords`（必须回的词）的键**上移到 `config.json` 顶层**：`mustReplyKeywords`（字符串数组）。
 - 一代 `chat` 专属的 `recentChat`、群聊生物钟 `presence`、地址过滤 `addressFilter`、主动搭话 `checkProactiveAt` 一并删除。
-- 群聊行为现在只有「白名单群通道」（内部标签 `reserved2`，见 §1.10）。
+- 群聊行为现在只有「白名单群通道」（见 §1.10）。
 
 ### 1.10 二代仿真（`socialV2`）
 

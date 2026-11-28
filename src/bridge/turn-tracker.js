@@ -62,7 +62,7 @@ export function createTurnTracker(createCollector, isSendTool, log) {
             return true;
         if (!state.leaseReported) {
             state.leaseReported = true;
-            log(`[reserved2] 回合判忙租约已过期（${sessionId}），继续接收迟到的回复`);
+            log(`[回合] 回合判忙租约已过期（${sessionId}），继续接收迟到的回复`);
         }
         return false;
     }

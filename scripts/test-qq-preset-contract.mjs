@@ -1,4 +1,4 @@
-// reserved2 提示词与插件边界的静态契约；不调用模型，不向 QQ 发送消息。
+// 群聊提示词与插件边界的静态契约；不调用模型，不向 QQ 发送消息。
 // 这些检查只能防止关键协议/能力被误删，不能证明聊天质量无损。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ const preset = yaml.load(fs.readFileSync(
 const persona = preset.find((row) => row.id === 'persona');
 const prefix = persona?.config?.prefix ?? '';
 
-test('reserved2 YAML resolves to the expected persona and template variables', () => {
+test('群聊 YAML resolves to the expected persona and template variables', () => {
   assert.equal(persona?.name, '@deepseek-ai/dsh-persona');
   // 2026-11-26 用户定：人格底座不得自报模型/厂商。
   // 原来这里是 assert.match(prefix, /\{\{model\}\}/)，对应 "You are a coding agent powered by
@@ -102,4 +102,4 @@ test('autonomy limits stay described', () => {
   ]) assert.ok(prefix.includes(text), `missing rule: ${text}`);
 });
 
-console.log(`reserved2 persona prefix: ${prefix.length} characters (not a model-token estimate)`);
+console.log(`群聊 persona prefix: ${prefix.length} characters (not a model-token estimate)`);

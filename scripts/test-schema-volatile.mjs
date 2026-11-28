@@ -5,12 +5,12 @@ import { settingFromDshNamespace, unwrapSchemaValue } from '../src/schema-values
 
 assert.equal(unwrapSchemaValue('chat'), 'chat');
 assert.equal(unwrapSchemaValue(undefined), undefined);
-assert.equal(unwrapSchemaValue({ get: () => 'reserved2' }), 'reserved2');
+assert.equal(unwrapSchemaValue({ get: () => 'group' }), 'group');
 assert.equal(unwrapSchemaValue({ get: () => { throw new Error('bad'); } }).get instanceof Function, true);
 
 const ns = {
   user: { mode: { get: () => 'chat' } },
-  value: { mode: 'reserved2', ownerQQ: { get: () => '12345' } },
+  value: { mode: 'group', ownerQQ: { get: () => '12345' } },
 };
 assert.equal(settingFromDshNamespace(ns, 'mode'), 'chat', 'user 层优先且要拆包');
 assert.equal(settingFromDshNamespace(ns, 'ownerQQ'), '12345');

@@ -21,7 +21,7 @@ function seedChat(h, key = 'private:123') {
   h.appendSocialV2Message(key, '主人', '诶～原来弥叭也会脸红的呀', '诶～原来弥叭也会脸红的呀', false, true, 'm1');
   h.appendSocialV2Message(key, '主人', '那咱们扯平啦，谁都不许先低头', '那咱们扯平啦，谁都不许先低头', false, true, 'm2');
   const st = h.getSocialV2State(key);
-  // 模拟她刚发完「嗯嗯」：reserved2 的工具发送会记进 sentTexts / recentMessages，
+  // 模拟她刚发完「嗯嗯」：群聊的工具发送会记进 sentTexts / recentMessages，
   // 这里直接补一条 isSelf 的最近消息，等价于「我最后一句是收尾」。
   st.recentMessages.push({
     seq: 0, messageId: null, sender: '弥', userId: null,

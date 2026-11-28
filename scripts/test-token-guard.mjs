@@ -144,7 +144,7 @@ const mcp = fs.readFileSync(new URL('../src/mcp-snowluma-safe.js', import.meta.u
 assert.ok(mcp.includes('一次最多 8 条'), 'MCP 发送工具描述没有写一次最多 8 条');
 assert.ok(mcp.includes('不要拆成 10 条'), 'MCP 发送工具描述没有覆盖长文拆 10 条');
 const preset = fs.readFileSync(new URL('../dsh/agent-presets/qq-chat-v2/agent.cordis.yml', import.meta.url), 'utf8');
-assert.ok(preset.includes('5000 字长文不要逐条搬运'), 'reserved2 preset 没有覆盖长文/拆 10 条');
+assert.ok(preset.includes('5000 字长文不要逐条搬运'), '群聊 preset 没有覆盖长文/拆 10 条');
 const client = fs.readFileSync(new URL('../plugins/surfcore/lib/client.js', import.meta.url), 'utf8');
 assert.ok(client.includes('function TokenTab'), '设置页缺少 Token 额度页');
 assert.ok(client.includes('Token 额度'), '设置页缺少 Token 额度标签');

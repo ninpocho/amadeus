@@ -2414,7 +2414,6 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
     return {
       qq: {
         running: Boolean(bridge?.running),
-        mode: bridge?.mode || bridge?.status?.mode || null,
         ok: bridge?.ok !== false,
         error: bridge?.error || '',
       },

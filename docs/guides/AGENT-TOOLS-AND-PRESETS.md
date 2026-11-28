@@ -44,9 +44,6 @@
 | 工具 | 作用 | 开关 |
 | --- | --- | --- |
 | `qq_status` | 查机器人登录状态与账号信息 | —（常驻） |
-| `qq_list_groups` | 列出机器人所在的全部群 | — |
-| `qq_get_group_members` | 群成员列表（号/昵称/群名片） | — |
-| `qq_get_group_history` | 群最近消息历史（可按 messageSeq 往前翻） | — |
 | `qq_get_active_members` | 最近活跃成员（判断话题参与者） | `getActiveMembers` |
 | `qq_get_self_image` | 看自己的 Q 版形象（DeepSeek 小鲸鱼） | `getSelfImage` |
 | `qq_list_voices` | 语音库清单（名字/时长/大小） | `sendVoice` |
@@ -165,7 +162,7 @@
 
 | | `qq-chat`（order 10） | `qq-chat-v2`（order 11） |
 | --- | --- | --- |
-| 用在哪 | 黑话学习会话 / 机器模式（`socialV2.engine.mode=machine`） | 白名单群通道（内部标签 `reserved2`） |
+| 用在哪 | 黑话学习会话 / 机器模式（`socialV2.engine.mode=machine`） | 白名单群通道 |
 | 文本输出 | **就是消息**（桥接直接发） | **只是思考**，发言必须调工具 |
 | 分条 | 按空格分句 | 用 `qq_send_message` 的数组 |
 | 唤醒 | 桥接按概率/关键词唤醒 | 主人点名、普通成员点名和群参与概率 |

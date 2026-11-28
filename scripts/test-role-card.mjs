@@ -52,10 +52,10 @@ test('注入文本里不再残留模式标记', () => {
   assert.match(selectRoleText(CARD, 'v2'), /## 三、发言方式\n/);
 });
 
-test('多种标记写法都认（[v1] / （reserved2） / 2 代）', () => {
+test('多种标记写法都认（[v1] / （v2） / 2 代）', () => {
   const card = [
     '## A [v1]', '- a',
-    '## B （reserved2）', '- b',
+    '## B （v2）', '- b',
     '## C 〔2 代〕', '- c',
     '## D [一代]', '- d',
   ].join('\n');

@@ -22,9 +22,9 @@ await test('#22 settingFromDshNamespace：user 层优先、value 回退', async 
   const h = await bridgeHarness();
   try {
     const f = h.settingFromDshNamespace;
-    assert.equal(f({ value: { mode: 'reserved2' }, user: { mode: 'chat' } }, 'mode'), 'chat', 'user 层必须优先');
-    assert.equal(f({ value: { mode: 'reserved2' }, user: {} }, 'mode'), 'reserved2', 'user 为空时回退 value');
-    assert.equal(f({ value: { mode: 'reserved2' } }, 'mode'), 'reserved2', '没有 user 键时回退 value');
+    assert.equal(f({ value: { mode: 'group' }, user: { mode: 'chat' } }, 'mode'), 'chat', 'user 层必须优先');
+    assert.equal(f({ value: { mode: 'group' }, user: {} }, 'mode'), 'group', 'user 为空时回退 value');
+    assert.equal(f({ value: { mode: 'group' } }, 'mode'), 'group', '没有 user 键时回退 value');
     assert.equal(f({ user: { ownerQQ: '' }, value: { ownerQQ: '123' } }, 'ownerQQ'), '', '空串也是显式值');
     assert.equal(f(undefined, 'mode'), undefined);
     assert.equal(f({ value: null }, 'mode'), undefined);

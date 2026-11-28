@@ -141,7 +141,6 @@ export function mapStatusPayload(data = {}, { port = consolePort(), pid } = {}) 
     // （见 lib/index.js 的 allReady）。以前这里漏了这个字段，于是判据恒为 undefined，
     // 弹窗永远等满 180 秒再误报「DSH 还没连上」。
     dshReady: payload.dshReady === true,
-    mode: payload.mode ?? null,
     dsh: payload.dsh ?? null,
     snowluma: payload.snowluma ?? null,
     // 今日唤醒额度：设置页用它判断「今天还能不能叫醒它」。
@@ -151,7 +150,6 @@ export function mapStatusPayload(data = {}, { port = consolePort(), pid } = {}) 
     closure: payload.closure ?? null,
     activityTail: typeof payload.activity === 'string' ? payload.activity.split('\n').slice(-8).join('\n') : '',
     raw: {
-      mode: payload.mode ?? null,
       socialV2Paused: payload.socialV2Paused ?? null,
       allowGroups: payload.allowGroups ?? null,
       allowPrivate: payload.allowPrivate ?? null,
