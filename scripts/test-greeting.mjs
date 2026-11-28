@@ -4,7 +4,7 @@
  * 两个真实失败点，都必须有断言钉住：
  *   1. **错过就丢**：桥接正好在 08:00:00 重启 → 启动时 `08:00 <= now` 直接排到明天；
  *      现在要求：在补发窗口（3 小时）内要补发，DSH 离线/投递失败要 10 分钟后重试；
- *   2. **reserved2 只输出文字等于没发**：那个模式下纯文本不会自动转发，
+ *   2. **群聊只输出文字等于没发**：那个模式下纯文本不会自动转发，
  *      提示词必须让她真的调 qq_send_private_message。
  *
  * 纯函数测试，不连 DSH / QQ。
@@ -82,26 +82,26 @@ test('主题轮换：随机 0 取第一条，1 也能正常取', () => {
   assert.equal(pickGreetingTheme(() => 0.5), '天气冷不冷');
 });
 
-test('reserved2 提示词必须要求真调发送工具（只输出文字等于没发）', () => {
+test('群聊提示词必须要求真调发送工具（只输出文字等于没发）', () => {
   const prompt = buildMorningGreetingPrompt({
-    who: '测试对象', uin: '3362299430', time: '08:00', theme: '赖床', mode: 'reserved2',
+    who: '测试对象', uin: '3362299430', time: '08:00', theme: '赖床', channel: 'group',
     token: 'abc123token',
   });
   assert.match(prompt, /qq_send_private_message/);
   assert.match(prompt, /3362299430/);
-  assert.match(prompt, /token 填 abc123token/, 'reserved2 的发送工具要带会话令牌');
+  assert.match(prompt, /token 填 abc123token/, '群聊的发送工具要带会话令牌');
   assert.match(prompt, /纯文本不会自动发到 QQ/);
   assert.match(prompt, /1~2 句/);
 });
 
 test('chat 模式提示词：直接输出即可', () => {
-  const prompt = buildMorningGreetingPrompt({ who: '测试对象', uin: '123456', time: '08:00', theme: '阳光', mode: 'chat' });
+  const prompt = buildMorningGreetingPrompt({ who: '测试对象', uin: '123456', time: '08:00', theme: '阳光', channel: 'owner-private' });
   assert.match(prompt, /直接输出要发的话/);
   assert.ok(!prompt.includes('qq_send_private_message'), 'chat 模式不需要让她调工具');
 });
 
 test('补发提示词要说明这是补发，且不让她以为现在是八点', () => {
-  const prompt = buildMorningGreetingPrompt({ who: '测试对象', uin: '123456', time: '08:00', theme: '阳光', mode: 'reserved2', catchUp: true });
+  const prompt = buildMorningGreetingPrompt({ who: '测试对象', uin: '123456', time: '08:00', theme: '阳光', channel: 'group', catchUp: true });
   assert.match(prompt, /补发/);
   assert.match(prompt, /原定 08:00/);
 });

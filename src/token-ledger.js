@@ -126,10 +126,6 @@ export function createTokenLedger({
   const externals = [];
   /**
    * sessionId -> 该会话的采样键集合。
-   *
-   * 为什么需要它：会话滚动（见 session-rollover.js）每回合结束都要问一次
-   * "这条会话已经用了多少 token"。没有索引就只能遍历全部采样（上限 maxLines 条），
-   * 而这种情况发生在每一条 QQ 消息的回合尾部，属于热路径。
    */
   const samplesBySession = new Map();
   let evictedDirty = false;
@@ -472,7 +468,7 @@ export function createTokenLedger({
       model: record.model, provider: record.provider, buckets
     });
     // 实时摄入也要进「会话 → 采样键」索引：sessionTotal() 靠它按会话求和，
-    // 只在 applyRecord 里维护的话，live 采样的会话会一直读到 0（会话滚动就永远不触发）。
+    // 只在 applyRecord 里维护的话，live 采样的会话会一直读到 0。
     let ownSamples = samplesBySession.get(sessionId);
     if (!ownSamples) {
       ownSamples = new Set();
@@ -850,9 +846,6 @@ export function createTokenLedger({
   /**
    * 某条会话自己的累计 token（基线 + 基线之后的采样）。
    *
-   * 会话滚动用它判断"这条是不是该换了"：换会话的唯一意义是别再重发历史，
-   * 所以依据必须是**这条会话从建立起花掉的全部 token**，而不是今天所有会话的总量。
-   *
    * 口径与 sessionView 一致：投影基线本身是权威累计（含桥接启动前的历史），
    * `seq <= 基线 seq` 的采样已经包含在基线里，再相加就是重复计费。
    */
@@ -871,48 +864,6 @@ export function createTokenLedger({
       }
     }
     return total;
-  }
-
-  /**
-   * 某条会话最近一轮实际带入模型的上下文大小（input token）。
-   *
-   * 与 sessionTotal() 的区别：
-   * - sessionTotal 是「这条会话历史累计计费量」，每轮把上下文重发一次都叠加；
-   * - contextTokens 只看最后一次 assistant usage 的 input 桶（cacheMiss/Hit/Write），
-   *   也就是模型这一轮真正看到的上下文，不含 output。
-   *
-   * 会话滚动应该用这个值，而不是累计计费量；否则一条正常长会话两轮就能到几百万。
-   * 没有采样（例如 DSH 尚未上报 usage）时返回 0，由调用方决定是否只按轮数/阈值判断。
-   */
-  function sessionContextTokens(sessionId) {
-    const sid = String(sessionId ?? '');
-    if (!sid) return 0;
-    const own = samplesBySession.get(sid);
-    if (!own || !own.size) return 0;
-    let latest = null;
-    const rank = (s) => [
-      Number.isFinite(Number(s.seq)) && Number(s.seq) >= 0 ? Number(s.seq) : -1,
-      Number(s.t) || 0,
-      Number(s.turn) || 0,
-      Number(s.step) || 0,
-      Number(s.retry) || 0
-    ];
-    for (const sk of own) {
-      const sample = samples.get(sk);
-      if (!sample) continue;
-      if (!latest) { latest = sample; continue; }
-      const a = rank(sample);
-      const b = rank(latest);
-      for (let i = 0; i < a.length; i += 1) {
-        if (a[i] > b[i]) { latest = sample; break; }
-        if (a[i] < b[i]) break;
-      }
-    }
-    if (!latest) return 0;
-    const b = latest.buckets || {};
-    return Math.max(0, Number(b.cacheMiss) || 0)
-      + Math.max(0, Number(b.cacheHit) || 0)
-      + Math.max(0, Number(b.cacheWrite) || 0);
   }
 
   /**
@@ -1180,7 +1131,6 @@ export function createTokenLedger({
     dailyUsage,
     conversation,
     sessionTotal,
-    sessionContextTokens,
     series,
     recent,
     stats,

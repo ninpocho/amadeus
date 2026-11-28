@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
 import http from 'node:http';
+import { createPromptQueue } from '../src/bridge/prompt-queue.js';
+
+{
+  const first = Promise.withResolvers();
+  const started = [];
+  const queue = createPromptQueue(async (key, text) => {
+    started.push(text);
+    return text === 'A1' ? first.promise : text;
+  });
+  const a1 = queue.enqueue('A', 'A1');
+  const a2 = queue.enqueue('A', 'A2');
+  assert.equal(await queue.enqueue('B', 'B1'), 'B1');
+  assert.deepEqual(started, ['A1', 'B1']);
+  first.reject(new Error('submission failed'));
+  await assert.rejects(a1, /submission failed/);
+  assert.equal(await a2, 'A2');
+  assert.deepEqual(started, ['A1', 'B1', 'A2']);
+}
 
 let failures = 0;
 async function test(name, run, options) {
@@ -9,7 +27,6 @@ async function test(name, run, options) {
   catch (error) { failures++; console.error('FAIL', name, error.message); }
   finally { await h.close(); }
 }
-// 2026-11-27 通道化：QQ 只有 owner-private / group 两种，模式不再可切换，本用例已失效。
 await test('unavailable preset catalogue fails closed for QQ and learner sessions', async (h) => {
   h.setPresets([]);
   assert.equal(h.resolvePresetName('missing', { strict: true }), '');
@@ -17,7 +34,38 @@ await test('unavailable preset catalogue fails closed for QQ and learner session
   await assert.rejects(h.ensureSlangLearnerSession());
   assert.equal(h.calls.created.length, 0);
 });
-// 2026-11-27 通道化：QQ 只有 owner-private / group 两种，模式不再可切换，本用例已失效。
+await test('preset recovery delivers a queued group prompt exactly once to its original session', async (h) => {
+  const key = 'group:456';
+  const sessionId = await h.ensureSession(key);
+  h.setPresets([]);
+  const pending = await h.deliverPrompt(key, 'preset recovery fixture');
+  assert.equal(pending.queued, true);
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length, 0);
+  h.api.agentPresets = { list: async () => ({
+    result: { ok: true, value: { presets: [{ id: 'qq-chat-v2' }, { id: 'qq-chat' }] } }
+  }) };
+  await h.checkDsh();
+  await h.flushQueue();
+  assert.deepEqual(h.calls.prompts.map(prompt => prompt.sessionId), [sessionId]);
+  assert.match(h.calls.prompts[0].content[0].text, /preset recovery fixture/);
+});
+await test('old group policy retires once and the replacement policy is reusable', async (h) => {
+  const key = 'group:456';
+  const old = h.state.sessions[key];
+  const replacement = await h.ensureSession(key);
+  assert.notEqual(replacement, old);
+  assert.ok(h.calls.archived.includes(old));
+  assert.deepEqual(JSON.parse(h.state.sessionPolicies[key]), ['group', 'qq-chat-v2']);
+  const restarted = await bridgeHarness({ savedState: JSON.parse(JSON.stringify(h.state)) });
+  try {
+    assert.equal(await restarted.ensureSession(key), replacement);
+    assert.equal(restarted.calls.created.length, 0);
+  } finally { await restarted.close(); }
+}, { savedState: {
+  sessions: { 'group:456': 'old-group' },
+  sessionPolicies: { 'group:456': JSON.stringify(['reserved2', 'qq-chat-v2']) },
+} });
 await test('queued send rechecks allowlist at actual transport time', async (h) => {
   const sending = h.sendToQQ('group:456', 'fixture');
   h.cfg.allow.groups = [];
@@ -32,12 +80,13 @@ await test('old prompt completion cannot delete replacement queue after reset', 
   };
   const first = h.deliverPrompt('group:456', 'first');
   while (release.length < 1) await new Promise((resolve) => setImmediate(resolve));
-  h.drainPromptQueue('group:456', 'reset');
+  const queued = h.deliverPrompt('group:456', 'queued');
+  h.promptQueue.reset('group:456', 'reset');
+  await assert.rejects(queued, /reset/);
   const second = h.deliverPrompt('group:456', 'second');
   while (release.length < 2) await new Promise((resolve) => setImmediate(resolve));
-  const replacement = h.promptQueues.get('group:456');
   release[0](); await first;
-  assert.equal(h.promptQueues.get('group:456'), replacement);
+  assert.equal(h.promptQueue.status('group:456'), 'running');
   release[1](); await second;
 });
 await test('same-policy sessions are reused but legacy unlabelled sessions are replaced', async (h) => {
@@ -45,6 +94,25 @@ await test('same-policy sessions are reused but legacy unlabelled sessions are r
   assert.equal(await h.ensureSession('private:123'), first);
   delete h.state.sessionPolicies['private:123'];
   assert.notEqual(await h.ensureSession('private:123'), first);
+});
+await test('private reset leaves in-flight group creation and legacy group mappings intact', async (h) => {
+  const group = 'group:456';
+  const created = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  h.api.sessions.create = () => { entered.resolve(); return created.promise; };
+  const pending = h.ensureSession(group);
+  await entered.promise;
+  await h.resetOwnerSession('private:123');
+  created.resolve({ result: { ok: true, value: { sessionId: 'persistent-group' } } });
+  assert.equal(await pending, 'persistent-group');
+  const denied = await h.resetOwnerSession(group);
+  assert.equal(denied.code, 'session.owner-only');
+  assert.ok(denied.hint);
+  h.getSocialV2State(group).handoffPending = 'obsolete summary';
+  h.getSocialV2State(group).rolloverPending = true;
+  await h.deliverPrompt(group, 'hello');
+  assert.equal(h.calls.prompts.at(-1).sessionId, 'persistent-group');
+  assert.doesNotMatch(h.calls.prompts.at(-1).content[0].text, /obsolete summary/);
 });
 await test('reset during model selection cannot return a detached session', async (h) => {
   h.api.sessions.selectModel = async () => {
@@ -354,6 +422,24 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
     // 允许面：AI 真正需要的只读接口不应被误伤
     const allowed = await call('/api/status', 'GET', asAgent);
     assert.equal(allowed.status, 200, '/api/status 应对 agent token 放行');
+    const fields = ['dshReady', 'role', 'roleMode', 'socialV2Paused'];
+    for (const headers of [asAgent, { ...adminOnly, 'x-agent-call': '1' }]) {
+      const status = await call('/api/status', 'GET', headers);
+      assert.deepEqual(Object.keys(JSON.parse(status.body)).sort(), fields);
+      for (const path of ['/api/sessions', '/api/pending', '/api/session/reset']) {
+        const method = path.endsWith('/reset') ? 'POST' : 'GET';
+        const denied = await call(path, method, headers, method === 'POST' ? { key: 'private:123' } : undefined);
+        assert.equal(denied.status, 403, path);
+      }
+    }
+    for (const name of ['sessions', 'pending']) {
+      const res = await call('/api/' + name, 'GET', adminOnly);
+      assert.equal(res.status, 200);
+      assert.ok(Array.isArray(JSON.parse(res.body)[name]));
+    }
+    const consoleStatus = JSON.parse((await call('/api/status', 'GET', adminOnly)).body);
+    assert.ok('ownerQQ' in consoleStatus);
+    assert.ok(consoleStatus.snowluma, '控制台应包含上游健康快照');
     // 同一批管理端点，管理员（仅控制台令牌）应可正常访问
     const adminOk = await call('/api/dsh/model', 'GET', adminOnly);
     assert.equal(adminOk.status, 200, '管理员应能访问 /api/dsh/model');
@@ -420,7 +506,7 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
   finally { await new Promise((resolve) => server.close(resolve)); await h.close(); }
 }
 
-await test('fish guard blocks reserved2 sends when the group is overfished', async (h) => {
+await test('fish guard blocks 群聊 sends when the group is overfished', async (h) => {
   h.cfg.fishGuard = {
     ...h.cfg.fishGuard, enabled: true, maxFish: 3, maxConsecutiveFish: 99,
     maxFishMessages: 99, maxFishRatio: 1, minSample: 100, cooldownMs: 60_000, blockSends: true,

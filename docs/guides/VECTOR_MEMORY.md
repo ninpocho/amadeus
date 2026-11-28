@@ -1,8 +1,6 @@
 # 向量记忆（独立系统）设计与使用
 
-> 状态：`feat/vector-memory-impl` 首个实现；契约文档见
-> [`../handoffs/2026-11-02-vector-memory-embedding-service.md`](../handoffs/2026-11-02-vector-memory-embedding-service.md)。
-> 叙事记忆卡（衰减卡 + 全量卡）保持不变；两套系统并列，用户二选一读取。
+> 契约以 `src/vector-memory.js` 头注释为准；叙事记忆卡（衰减卡 + 全量卡）保持不变，两套系统并列，用户二选一读取。
 
 ## 1. 和叙事记忆的关系
 

@@ -107,7 +107,7 @@ function backup(file) {
 }
 
 const apply = process.argv.includes('--apply');
-// 沙箱里 node 子进程可能没有 _backups 的写权限（见 HANDOFF 2026-10-23：bash/pwsh 子进程
+// 沙箱里 node 子进程可能没有 _backups 的写权限（见 docs/PITFALLS.md：bash/pwsh 子进程
 // 对既有目录写入被拒，只有文件工具能写）。此时宁可不写，也不要在「没有备份」的情况下改真库；
 // 需要演练时用 --store 指向临时副本 + --no-backup。
 const noBackup = process.argv.includes('--no-backup');

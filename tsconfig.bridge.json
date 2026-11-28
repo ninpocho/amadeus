@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "strict": true,
+    "types": [],
+    "lib": ["ES2022", "DOM"],
+    "noEmitOnError": true,
+    "newLine": "lf"
+  },
+  "include": ["src/bridge/**/*.ts", "src/conversation-policy/**/*.ts"]
+}

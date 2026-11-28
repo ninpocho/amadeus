@@ -1,6 +1,6 @@
 # 工具面与 preset（AGENT-TOOLS-AND-PRESETS）
 
-> 这份文档回答：**agent 的手从哪来**（三个 MCP server + 39 个 `qq_*` 工具）、**哪些手被绑住**
+> 这份文档回答：**agent 的手从哪来**（三个 MCP server + 42 个 `qq_*` 工具）、**哪些手被绑住**
 > （五层闸门 + fail-closed 守卫）、**她戴哪张面具**（`qq-chat` / `qq-chat-v2` 两代 preset）、
 > **这些是怎么装进 DSH 的**。
 > **最后核对**：2026-10-26（全仓库逐行梳理）。配套阅读：总纲 [ARCHITECTURE.md](ARCHITECTURE.md) · 边界 [BOUNDARIES.md](BOUNDARIES.md) · 索引 [../README.md](../README.md)。
@@ -11,7 +11,7 @@
 
 **两个 MCP 手 + 一张面具。**
 
-- `snowluma`（39 个 `qq_*` 工具）是主力手：读消息、发消息、等待、表情、语音、记忆。
+- `snowluma`（42 个 `qq_*` 工具）是主力手：读消息、发消息、等待、表情、语音、记忆。
 - `snowluma-host`（1 个）是探活手：只问 SnowLuma 在不在，**没有启停能力**（EULA）。
 - `web-search-safe`（2 个）是外部信息手：只读搜索与抓取，带 SSRF 防护。
 - preset 决定"她是谁、在哪说话"：`qq-chat`（旧版自动转发 / 黑话学习会话）与 `qq-chat-v2`（白名单群通道）。
@@ -22,7 +22,7 @@
 
 | server | 入口 | 工具 | 挂载 | 边界 |
 | --- | --- | --- | --- | --- |
-| `snowluma` | `src/mcp-snowluma-safe.js`（1,410 行） | 39 个 `qq_*` | `~/.dsh/profiles/<profile>/cordis.patch.yml`（`setup-dsh.mjs` 写入） | 发送必须命中白名单；会话绑定 `x-agent-token`；工具开关逐项可控 |
+| `snowluma` | `src/mcp-snowluma-safe.js`（1,540 行） | 42 个 `qq_*` | `~/.dsh/profiles/<profile>/cordis.patch.yml`（`setup-dsh.mjs` 写入） | 发送必须命中白名单；会话绑定 `x-agent-token`；工具开关逐项可控 |
 | `snowluma-host` | `src/mcp-host-server.js`（93 行） | `snowluma_status` | 同上 | **只读探活**；v0.1.5 起移除了 `start_snowluma`/`stop_snowluma` |
 | `web-search-safe` | `src/mcp-web-search-safe.js`（92 行） | `web_search`、`web_fetch` | 同上 | 只读；禁内网/环回/CGNAT；DNS 解析后逐地址校验；重定向每跳复核 |
 
@@ -33,7 +33,7 @@
 
 ---
 
-## 2. `qq_*` 工具全表（39 个）
+## 2. `qq_*` 工具全表（42 个）
 
 **配置开关**列对应 `config.json` 的 `socialV2.tools.<key>`（`true` 才注册；默认只有
 `setStickerRemark` 与 `sendVoice` 是 `false`）。**需要令牌**列：二代模式下所有 `qq_*` 调用都要带
@@ -44,9 +44,6 @@
 | 工具 | 作用 | 开关 |
 | --- | --- | --- |
 | `qq_status` | 查机器人登录状态与账号信息 | —（常驻） |
-| `qq_list_groups` | 列出机器人所在的全部群 | — |
-| `qq_get_group_members` | 群成员列表（号/昵称/群名片） | — |
-| `qq_get_group_history` | 群最近消息历史（可按 messageSeq 往前翻） | — |
 | `qq_get_active_members` | 最近活跃成员（判断话题参与者） | `getActiveMembers` |
 | `qq_get_self_image` | 看自己的 Q 版形象（DeepSeek 小鲸鱼） | `getSelfImage` |
 | `qq_list_voices` | 语音库清单（名字/时长/大小） | `sendVoice` |
@@ -57,6 +54,8 @@
 | 工具 | 作用 | 开关 |
 | --- | --- | --- |
 | `qq_get_prompt` | 当前提示词/角色/推荐值/可用工具/唤醒配置 | `getPrompt` |
+| `qq_get_context_snapshot` | 一次读会话上下文（未读+最近+状态+活跃成员），带 `truncated`/`refs`；避免连续调 unread/recent/social/activeMembers | `getSnapshot` |
+| `qq_read` | 复合读取：一次拿全未读+最近+社交状态+活跃成员；截断时用 `afterSeq` 补读 | —（常驻） |
 | `qq_get_unread_messages` | 未读消息（**不自动标记已读**；支持 `afterSeq` 从水位补读） | `getUnread` |
 | `qq_get_recent_messages` | 最近消息（支持 offset 往前翻） | `getRecent` |
 | `qq_get_my_recent_messages` | 自己最近发过的话（防重复/保持人设） | `getMyRecent` |
@@ -73,6 +72,7 @@
 | `qq_send_private_message` | 私聊发一条（可引用） | `sendPrivate` | 同上 |
 | `qq_reply` | 引用某条消息发送 | `reply` | 必须给出真实 messageId |
 | `qq_send_message` | **统一发送**：一条或多条、可引用、可自定义条间间隔 | `sendMessage` | 最多 8 条 |
+| `qq_reply_and_finish` | 回话 + 收尾一次完成（`messages` 支持字符串或数组） | —（常驻） | 对方明确提问/求助时拒绝收尾 |
 | `qq_send_burst` | 分多条发（随机真人间隔） | `sendBurst` | 最多 8 条 |
 | `qq_send_poke` | 拍一拍（群聊需 targetUserId） | `sendPoke` | 频率限制 |
 | `qq_send_sticker` | 发一张收藏表情（一条只能一张，不能带文字） | `sendSticker` | 同上 |
@@ -85,7 +85,6 @@
 | `qq_wait_for_messages` | 长轮询等消息。`purpose="reply"` 是"首答前补静默"；默认用途是"等新消息 / 沉睡前观察" | `waitMessages` |
 | `qq_mark_read` | 标记已读到某个水位（推荐总带 `throughSeq`，否则会清空全部未读） | `markRead` |
 | `qq_close_conversation` | **自然收尾**：不发消息，记录"收在哪/下次怎么接"，保持唤醒配置 | `closeConversation` |
-| `qq_set_wake_config` | 设置唤醒条件（@/名字/关键词/提问/拍一拍/概率/任意消息/指定成员）与潜水时长 | `setWakeConfig` |
 
 > **沉睡前观察**是硬约束：决定潜水/收尾前必须先用 `qq_wait_for_messages(timeoutMs=300000)` 完成一次
 > 静默观察，桥接会校验；`purpose="reply"` 的短静默**不能**代替它。
@@ -163,10 +162,10 @@
 
 | | `qq-chat`（order 10） | `qq-chat-v2`（order 11） |
 | --- | --- | --- |
-| 用在哪 | 黑话学习会话 / 机器模式（`socialV2.engine.mode=machine`） | 白名单群通道（内部标签 `reserved2`） |
+| 用在哪 | 黑话学习会话 / 机器模式（`socialV2.engine.mode=machine`） | 白名单群通道 |
 | 文本输出 | **就是消息**（桥接直接发） | **只是思考**，发言必须调工具 |
 | 分条 | 按空格分句 | 用 `qq_send_message` 的数组 |
-| 唤醒 | 桥接按概率/关键词唤醒 | 模型自己 `qq_set_wake_config` 决定下次怎么醒 |
+| 唤醒 | 桥接按概率/关键词唤醒 | 主人点名、普通成员点名和群参与概率 |
 | 工具面 | 同样挂 `qq-tool-restrict` + QQ MCP | 同 |
 | 人格 | `agent.cordis.yml` 的 `persona.prefix`（约 9 个 plugin 行 + 人格段） | 同结构 + 二代协议/工具规则 |
 
@@ -230,4 +229,4 @@ plugins/surfcore/presets/<preset>.patch.yml                    ← 生成物（�
 
 > 相关文档：[ARCHITECTURE.md](ARCHITECTURE.md)（工具面在整体里的位置）、
 > [BOUNDARIES.md](BOUNDARIES.md)（失败模式总表）、[DSH_SETUP.md](DSH_SETUP.md)（安装细节）、
-> [../PITFALLS.md](../PITFALLS.md)（#71 preset 漂移、守卫名单对账的历史教训）。
+> [../PITFALLS.md](../PITFALLS.md)（preset 生成物漂移、守卫名单对账）。

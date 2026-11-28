@@ -127,5 +127,5 @@ assert.ok(bridgeSource.includes('memoryCardPromptBlock(key)'), '记忆注入必�
 assert.ok(bridgeSource.includes('MEMORY_CARD_GROUP_PROMPTS'), '桥接必须读按会话记忆块');
 // 2026-11-26：v2 的判断从全局模式改成按会话 key 推导的通道（主人私聊可单独放权），
 // 语义不变：v2 会话没有按会话块时仍然 fail closed。
-assert.ok(bridgeSource.includes("if (conversationMode(key) === 'reserved2') return '';"), 'v2 没有按会话块时必须 fail closed');
+assert.ok(bridgeSource.includes("if (conversationChannel(key) === 'group') return '';"), 'v2 没有按会话块时必须 fail closed');
 assert.ok(bridgeSource.includes('groupNameForMemory'), '落库时必须带群名');

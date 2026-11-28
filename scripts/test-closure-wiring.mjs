@@ -21,7 +21,7 @@ function seedChat(h, key = 'private:123') {
   h.appendSocialV2Message(key, '主人', '诶～原来弥叭也会脸红的呀', '诶～原来弥叭也会脸红的呀', false, true, 'm1');
   h.appendSocialV2Message(key, '主人', '那咱们扯平啦，谁都不许先低头', '那咱们扯平啦，谁都不许先低头', false, true, 'm2');
   const st = h.getSocialV2State(key);
-  // 模拟她刚发完「嗯嗯」：reserved2 的工具发送会记进 sentTexts / recentMessages，
+  // 模拟她刚发完「嗯嗯」：群聊的工具发送会记进 sentTexts / recentMessages，
   // 这里直接补一条 isSelf 的最近消息，等价于「我最后一句是收尾」。
   st.recentMessages.push({
     seq: 0, messageId: null, sender: '弥', userId: null,
@@ -36,7 +36,6 @@ function seedChat(h, key = 'private:123') {
 
 await test('收尾接口：写结束点、保持唤醒配置、返回冷却，不发消息', async (h) => {
   const st = seedChat(h);
-  const beforeWc = JSON.stringify(st.wakeConfig);
   const beforeUnread = st.unread.length;
   const r = h.closeConversationV2('private:123', {
     reason: 'natural',
@@ -51,7 +50,6 @@ await test('收尾接口：写结束点、保持唤醒配置、返回冷却，�
   assert.equal(st.closure.summary, '聊到扯平这件事');
   assert.equal(st.closure.nextOpening, '问问她周末去不去看展');
   assert.equal(st.closure.reason, 'natural');
-  assert.equal(JSON.stringify(st.wakeConfig), beforeWc, '收尾不是潜水：wakeConfig 不能变');
   assert.equal(h.calls.sent.length, 0, '收尾不能发 QQ 消息');
   assert.ok(st.lastActionAt >= now);
 });
@@ -69,14 +67,6 @@ await test('对方还在提问：收尾接口硬拒绝，状态不变', async (h
 
 await test('收尾不走沉睡前观察；唤醒提示带判断块与上次结束点', async (h) => {
   seedChat(h);
-  // 关键：当前是潜水配置、刚刚还有新消息 —— mark_read 会被 preSleepWaitBlockedV2 拦，
-  // 但 close 不是潜水，必须直接成功（否则「发完嗯嗯想结束」永远要等 5 分钟）。
-  const st = h.getSocialV2State('private:123');
-  st.wakeConfig.mode = 'diving';
-  st.wakeConfig.infinite = true;
-  st.wakeConfig.confirmedAt = 0;
-  st.preSleepWaitSatisfiedAt = 0;
-  st.preSleepWaitObservedAt = 0;
   const r = h.closeConversationV2('private:123', { summary: '收在这里' });
   assert.equal(r.ok, true);
   const prompt = h.buildWakePromptV2('private:123', 'replyCheck');

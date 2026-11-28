@@ -891,7 +891,7 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
     //   groups  → 按群拦：整个群不响应（即使它在白名单里）；
     //   private → 按私聊对象拦。
     // 以前 deny.private / deny.groups 藏在「黑名单（高级）」折叠组里，和白名单隔着好几屏；
-    // 现在统一收到这张卡，和 allow.* 一一对应，同一份数据只留一处可改（PITFALLS #27 的教训）。
+    // 现在统一收到这张卡，和 allow.* 一一对应，同一份数据只留一处可改。
     function BlacklistCard({ deny = {}, ownerQQ = "", onDenyChange }) {
       const people = Array.isArray(deny?.users) ? deny.users.map(String) : [];
       const groups = Array.isArray(deny?.groups) ? deny.groups.map(String) : [];
@@ -1016,14 +1016,9 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
       "socialV2.context.wakeMaxChars": { cost: 3 },
       "socialV2.context.wakeMessageLimit": { cost: 2 },
       "socialV2.context.wakeRecentLimit": { cost: 1 },
-      "socialV2.context.rolloverContextTokens": { cost: 3 },
-      "socialV2.context.rolloverTurns": { cost: 2 },
       "socialV2.wake.batchWindowMs": { cost: 2 },
       "socialV2.wake.batchWindowPrivateMs": { cost: 2 },
       "socialV2.wake.batchWindowDirectMs": { cost: 1 },
-      "socialV2.wake.localFilterEnabled": { cost: 1, why: "省 token" },
-      "socialV2.wake.localFilterRateMax": { cost: 1 },
-      "socialV2.wake.recommendedProbability": { cost: 3 },
       "socialV2.proactive.enabled": { cost: 3 },
       "socialV2.proactive.probability": { cost: 3 },
       "socialV2.sticker.includeInPrompt": { cost: 2 },
@@ -1103,7 +1098,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("role.maxInjectChars", "人格注入上限（字符）", "1000~20000；默认 6000", "number", { min: 1000, max: 20000 }),
         F("mustReplyKeywords", "必须回复关键词", "逗号分隔；记忆卡入库时算「在叫她」", "list"),
       ]},
-      { group: "二代仿真（reserved2）", note: "工具化收发 + 自主潜水", fields: [
+      { group: "群聊工具预设", note: "工具化收发 + 自主潜水", fields: [
         F("socialV2.enabled", "启用二代仿真", "", "switch"),
         F("socialV2.autoReplyCheckMs", "自动回复检查间隔（ms）", "", "number"),
         F("socialV2.agentPreset", "二代 preset", "默认 qq-chat-v2"),
@@ -1147,36 +1142,13 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.tokenGuard.directBypassGap", "被 @/叫到时越过间隔", "默认开；@、引用、叫名字、提问、拍一拍可立即唤醒；每日次数/额度上限仍生效", "switch"),
         F("socialV2.tokenGuard.maxOutboundPerTurn", "每次醒来最多发", "默认 8 条；连续回 10 条仍会被硬拦", "number", { min: 1, max: 20 }),
       ]},
-      { group: "二代 · 唤醒与潜水", note: "qq_set_wake_config 的边界", fields: [
-        F("socialV2.wake.defaultMode", "默认状态", "diving / active", "select", { options: [["diving", "潜水"], ["active", "活跃"]] }),
-        F("socialV2.wake.preSleepWaitEnabled", "沉睡前必须观察", "", "switch"),
-        F("socialV2.wake.preSleepWaitMs", "沉睡前观察时长（ms）", "默认 300000", "number", { min: 10000 }),
-        F("socialV2.wake.recommendedDefaultInfinite", "推荐无限期潜水", "", "switch"),
-        F("socialV2.wake.sleepMinMs", "潜水最短（ms）", "", "number"),
-        F("socialV2.wake.sleepMaxMs", "潜水最长（ms；0=无限）", "", "number"),
-        F("socialV2.wake.recommendedSleepMinMs", "推荐最短（ms）", "", "number"),
-        F("socialV2.wake.recommendedSleepMaxMs", "推荐最长（ms）", "", "number"),
-        F("socialV2.wake.recommendedProbability", "推荐普通消息概率", "", "number", { min: 0, max: 1, step: 0.01 }),
-        F("socialV2.wake.recommendedKeywords", "推荐唤醒关键词", "逗号分隔", "list"),
-        F("socialV2.wake.recommendedAtMention", "推荐 @ 唤醒", "", "switch"),
-        F("socialV2.wake.recommendedNameMention", "推荐名字唤醒", "", "switch"),
-        F("socialV2.wake.recommendedQuestion", "推荐提问唤醒", "", "switch"),
-        F("socialV2.wake.recommendedPoke", "推荐拍一拍唤醒", "", "switch"),
+      { group: "二代 · 唤醒调度", note: "消息合并窗口与后台调度", fields: [
         F("socialV2.wake.batchWindowMs", "群聊合并窗口（ms）", "默认 6000；触发后先等这么久，把连发的几条收进同一个包只醒一次", "number", { min: 1000 }),
         F("socialV2.wake.batchWindowPrivateMs", "私聊合并窗口（ms）", "默认 4000；私聊节奏快，太长会显得迟钝", "number", { min: 1000 }),
-        F("socialV2.wake.batchWindowDirectMs", "@/叫名字/拍一拍窗口（ms）", "默认 3000；被点名要立刻应，别干等", "number", { min: 1000 }),
-        F("socialV2.wake.localFilterEnabled", "本地唤醒判断（免费漏斗）", "默认关。开启后先用 dry-run 统计，看看会拦掉多少条再切真拦；@/名字/拍一拍/私聊永不拦", "switch"),
-        F("socialV2.wake.localFilterDryRun", "只统计不拦（dry-run）", "默认开；关掉才会真的拦下这些唤醒", "switch"),
-        F("socialV2.wake.localFilterJunk", "拦垃圾消息", "纯表情/纯「6」「草」/纯标点不唤醒（消息留在未读里）", "switch"),
-        F("socialV2.wake.localFilterRecentReplyMs", "刚回过就不插话（ms）", "0 = 关闭；例如 120000 = 两分钟内已经回过这个群，普通触发先不唤醒", "number", { min: 0 }),
-        F("socialV2.wake.localFilterRateWindowMs", "唤醒频率窗口（ms）", "0 = 关闭；配合下一项，例如 600000（10 分钟）", "number", { min: 0 }),
-        F("socialV2.wake.localFilterRateMax", "窗口内最多唤醒几次", "0 = 关闭；例如 3 = 10 分钟内已醒 3 次后普通触发不再唤醒", "number", { min: 0 }),
+        F("socialV2.wake.batchWindowDirectMs", "点名窗口（ms）", "默认 3000；被点名要立刻应，别干等", "number", { min: 1000 }),
         F("socialV2.wake.maxWakePerMinute", "每分钟最多唤醒", "", "number", { min: 0 }),
         F("socialV2.wake.maxWakePerHour", "每小时最多唤醒", "", "number", { min: 0 }),
-        F("socialV2.wake.noActionLimit", "无动作上限", "", "number", { min: 0 }),
         F("socialV2.wake.backlogMaxSessions", "启动补唤醒最多会话数", "backlog 冷启动最贵；默认 3，避免重启后一次叫醒太多会话", "number", { min: 1, max: 20 }),
-        F("socialV2.wake.maxWakeConfigReminders", "唤醒配置提醒上限", "", "number", { min: 0 }),
-        F("socialV2.wake.recommendedHint", "推荐提示词", "给模型的推荐说明", "textarea", { rows: 4 }),
       ]},
       { group: "二代 · 回合形态与成本", note: "机器模式=一次唤醒一次请求（文本自动转发、不做工具循环）；峰时顺延=价格 ×2 的时段只做硬触发，后台任务推到谷时", fields: [
         F("socialV2.engine.mode", "回合形态", "human=现在这样（常驻 agent、有工具、有主动性）；machine=AstrBot 式：一次唤醒一次请求，文本由桥接自动转发，后台任务全停", "select", { options: [["human", "人类模式（agent）"], ["machine", "机器模式（一问一答）"]] }),
@@ -1230,12 +1202,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.context.wakeMessageLimit", "唤醒消息上限", "", "number"),
         F("socialV2.context.wakeRecentLimit", "唤醒最近消息上限", "", "number"),
         F("socialV2.context.wakeMaxChars", "唤醒上下文最大字符", "", "number"),
-        F("socialV2.context.rolloverEnabled", "会话太长自动换新会话", "默认关。开启后当前上下文超过阈值会在下一轮换新会话；旧上下文不再续接，只靠交接摘要和记忆卡接上，可能出现遗忘或回答不连贯。确认理解后再开。", "switch"),
-        F("socialV2.context.rolloverContextTokens", "换会话阈值（当前上下文 token）", "默认 500000；这一轮实际带进模型的上下文超过才换。0 = 不按 token 判断", "number", { min: 0 }),
-        F("socialV2.context.rolloverTurns", "换会话阈值（唤醒次数）", "默认 0 = 不按次数；两个阈值谁先到都算", "number", { min: 0 }),
-        F("socialV2.context.rolloverSummary", "换会话时留交接", "默认开。记忆卡每轮都注入，所以只补一句「刚才聊到哪」，不额外花模型调用", "switch"),
-        F("socialV2.context.rolloverKeepRecent", "交接里带最近几句", "默认 24", "number", { min: 4, max: 200 }),
-        F("socialV2.context.rolloverSummaryMaxChars", "交接块字数上限", "默认 700", "number", { min: 120, max: 4000 }),
       ]},
       { group: "二代 · 主动与反馈", fields: [
         F("socialV2.proactive.enabled", "主动搭话", "", "switch"),
@@ -1248,19 +1214,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.media.maxBytes", "图片单条最大字节", "", "number"),
         F("socialV2.media.maxPixels", "单张最大像素", "", "number"),
         F("socialV2.media.maxCount", "单条最多图片", "", "number", { min: 1 }),
-      ]},
-      { group: "群聊（chat 模式）", note: "只影响 chat 一代逐条回复；reserved2 的发言/唤醒在「二代仿真」「鱼群保护」「Token 防爆破」", fields: [
-        F("chat.contextMessages", "群聊上下文条数", "默认 10；0=关闭", "number", { min: 0, max: 100 }),
-        F("chat.groupContextMessages", "按群覆盖上下文", "JSON：{\"群号\": 条数}", "json"),
-        F("chat.addressFilter.enabled", "别人之间说话时过滤（chat 模式）", "只影响 chat 逐条回复；reserved2 不用这个判定", "switch"),
-        F("chat.addressFilter.silenceWhenAddressedToOther", "别人互相说话时沉默概率（chat 模式）", "0.4=40% 沉默、60% 插话；日志里的“不插话”可能来自这里，只在 chat 生效", "number", { min: 0, max: 1, step: 0.01 }),
-        F("chat.presence.enabled", "群聊生物钟（chat 模式）", "只影响 chat 模式逐条回复；reserved2 用唤醒/鱼群/Token 判定，不用这个", "switch"),
-        F("chat.presence.onlineShare", "每小时在线/看群占比（chat 模式）", "0.4=40% 在线、60% 不看群；只影响 chat；0=一直离线，1=一直在线", "number", { min: 0, max: 1, step: 0.01 }),
-        F("chat.presence.offlineMinMs", "最短离线（ms，chat 模式）", "", "number"),
-        F("chat.presence.wakeWindowMs", "被叫醒后在线窗口（ms，chat 模式）", "", "number"),
-        F("chat.proactive.enabled", "群聊主动搭话", "", "switch"),
-        F("chat.proactive.minIntervalMs", "最小间隔（ms）", "", "number"),
-        F("chat.proactive.minMessages", "最少消息数", "", "number", { min: 1 }),
       ]},
       { group: "黑话学习", fields: [
         F("slang.enabled", "启用黑话学习", "", "switch"),
@@ -1290,7 +1243,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       getPrompt: "读取提示词", getSnapshot: "上下文快照", getUnread: "读未读", getRecent: "读最近", socialState: "社交状态",
       sendGroup: "发群消息", sendPrivate: "发私聊", reply: "引用回复", sendBurst: "分条发送",
       sendMessage: "统一发送", waitMessages: "等消息", feedback: "反馈", getMyRecent: "看我最近",
-      getMessageDetail: "消息详情", getActiveMembers: "活跃成员", setWakeConfig: "设置唤醒",
+      getMessageDetail: "消息详情", getActiveMembers: "活跃成员",
       markRead: "标记已读", closeConversation: "对话收尾", memory: "轻量记忆", slangQuery: "查黑话", slangSubmit: "提交黑话",      getImages: "看图", getForwardMsg: "看合并转发", sendPoke: "拍一拍", listStickers: "表情列表",
       getStickerImage: "表情图片", sendSticker: "发表情", setStickerRemark: "改表情备注",
       stickerNote: "表情笔记", collectSticker: "收藏表情", getSelfImage: "看自己形象", sendVoice: "发语音",
@@ -1298,11 +1251,11 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
 
     const QQ_ADV_CATEGORIES = [
       { title: "接入与身份", members: ["连接与身份", "SnowLuma", "控制台", "安全通知"] },
-      { title: "人格与提示", members: ["人格与注入", "一代仿真（reserved）", "二代仿真（reserved2）"] },
+      { title: "人格与提示", members: ["人格与注入", "文本预设", "群聊工具预设"] },
       { title: "群与安全", members: ["群管理", "鱼群判定关键词（QQ）", "鱼群保护（QQ）", "Token 防爆破"] },
-      { title: "唤醒与收尾", members: ["唤醒与潜水", "二代 · 唤醒与潜水", "对话收尾", "二代 · 对话收尾判断", "二代 · 上线补历史消息"] },
+      { title: "唤醒与收尾", members: ["唤醒调度", "二代 · 唤醒调度", "对话收尾", "二代 · 对话收尾判断", "二代 · 上线补历史消息"] },
       { title: "发送与上下文", members: ["二代 · 发送与节奏", "二代 · 等待与上下文", "二代 · 主动与反馈"] },
-      { title: "群聊与学习", members: ["群聊（chat 模式）", "黑话学习", "联网搜索"] },
+      { title: "群聊与学习", members: ["黑话学习", "联网搜索"] },
       { title: "工具与媒体", members: ["工具面", "二代 · 工具开关", "表情包", "图片能力", "语音"] },
       { title: "其他", members: null },
     ];
@@ -2584,7 +2537,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
           h(Btn, { kind: "qbw-btn2", onClick: load, disabled: !!busy }, "刷新状态")),
         error ? h("div", { className: "qbw-err", style: { marginTop: "6px" } }, error) : null,
         status?.availability ? h("div", { className: "qbw-hint", style: { marginTop: "4px" } },
-          `QQ ${status.availability.qq?.running ? "桥接在跑" : "桥接没在跑"}${status.availability.qq?.mode ? `（模式 ${status.availability.qq.mode}）` : ""}。`) : null,
+          `QQ ${status.availability.qq?.running ? "桥接在跑" : "桥接没在跑"}。`) : null,
         status ? h("div", { className: "qbw-hint", style: { marginTop: "6px" } },
           `今天 ${st.countToday ?? 0}/${dailyMax || "不限"} · 上次：${outcomeText}${st.lastRunAt ? `（${at(st.lastRunAt)}）` : ""} · 下次：${at(st.nextFireAt)}`,
           st.lastPurpose ? h("div", null, `上次的目的：${st.lastPurpose}`) : null,
@@ -2717,7 +2670,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
             h("input", { className: "qbw-input", type: "number", min: 10, max: 300, value: cv("maxNextOpeningChars", 120), onChange: (e) => setC("maxNextOpeningChars", Number(e.target.value) || 120) }))),
         h("div", { className: "qbw-hint", style: { marginTop: "6px" } },
           "和 mark_read 的区别：mark_read 只是划走消息；收尾会留下结束点和下次的接法。",
-          "和潜水的区别：收尾不改下一次唤醒，也不需要沉睡前观察；长时间不参与才用潜水。",
           "改完先保存，再点底部「重启 QQ 桥接」才生效（桥接只在启动时读 config.json）。"));
     }
 
@@ -3056,7 +3008,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
 
     const SAVE_TOKEN_PRESETS = {
       省钱: [
-        ["socialV2.context.rolloverContextTokens", 200000],
         ["socialV2.context.wakeMaxChars", 3000],
         ["socialV2.wake.batchWindowMs", 12000],
         ["socialV2.wake.batchWindowPrivateMs", 6000],
@@ -3067,7 +3018,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["persona.mode", "split"],
       ],
       均衡: [
-        ["socialV2.context.rolloverContextTokens", 500000],
         ["socialV2.context.wakeMaxChars", 6000],
         ["socialV2.wake.batchWindowMs", 6000],
         ["socialV2.wake.batchWindowPrivateMs", 4000],
@@ -3078,7 +3028,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["persona.mode", "split"],
       ],
       活跃: [
-        ["socialV2.context.rolloverContextTokens", 800000],
         ["socialV2.context.wakeMaxChars", 8000],
         ["socialV2.wake.batchWindowMs", 4000],
         ["socialV2.wake.batchWindowPrivateMs", 3000],
@@ -3091,7 +3040,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
     };
 
     const SAVE_TOKEN_FIELDS = [
-      { path: "socialV2.context.rolloverContextTokens", label: "会话滚动阈值（当前上下文）", type: "number", min: 50000, max: 1000000, step: 50000, unit: "token", hint: "当前这一轮上下文超过才换；不是累计账单。调小更省，但交接更频繁", where: "QQ 页 · 等待与上下文" },
       { path: "socialV2.context.wakeMaxChars", label: "唤醒上下文最大字符", type: "number", min: 1000, max: 16000, step: 500, unit: "字", hint: "每次唤醒最多带多少未读", where: "QQ 页 · 等待与上下文" },
       { path: "socialV2.wake.batchWindowMs", label: "群聊合并窗口", type: "number", min: 1000, max: 30000, step: 1000, unit: "ms", hint: "多条消息合并成一次唤醒", where: "QQ 页 · 唤醒与收尾" },
       { path: "socialV2.wake.batchWindowPrivateMs", label: "私聊合并窗口", type: "number", min: 1000, max: 30000, step: 1000, unit: "ms", hint: "私聊连续消息合并", where: "QQ 页 · 唤醒与收尾" },
@@ -3215,17 +3163,12 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       const [err, setErr] = useState("");
       const [msg, setMsg] = useState("");
       const [busyKey, setBusyKey] = useState("");
-      const [lf, setLf] = useState(null);
 
       const load = async () => {
         try {
           const r = await api("/bridge", { method: "POST", body: { action: "token-summary" } });
           setData(r);
           setErr("");
-          try {
-            const l = await api("/bridge", { method: "POST", body: { action: "local-filter" } });
-            setLf(l);
-          } catch { setLf(null); }
         } catch (e) { setErr(`${e.message}${e.hint ? `（${e.hint}）` : ""}`); }
       };
       useEffect(() => { void load(); }, []);
@@ -3243,7 +3186,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       const todayTotal = Number(totals.todayCost) || 0;
 
       const resetSession = async (key, label) => {
-        if (!window.confirm(`给「${label}」换一条新会话？\n\n换完她会带一段交接接着聊；旧会话仍归档在 DSH 里，不会丢。`)) return;
+        if (!window.confirm(`给「${label}」换一条新会话？\n\n下条消息从空白上下文开始，首轮跳过历史记忆。`)) return;
         setBusyKey(key); setMsg("");
         try {
           await api("/bridge", { method: "POST", body: { action: "session-reset", key } });
@@ -3266,7 +3209,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
             h("div", { className: "qbw-hint", style: { marginTop: "4px" } },
               `今日 ¥${money(todayTotal)} · ${tok(totals.todayTokens)} token · ${list.length} 条会话在册`
               + (Number(totals.unattributedCost) > 0 ? ` · 另有 ¥${money(totals.unattributedCost)} 无法归到具体会话` : "")
-              + (lf?.totals?.blocked ? ` · 本地判断${lf.config?.dryRun ? '（dry-run）' : ''}累计会拦 ${lf.totals.blocked} 条` : "")
               + (Number(data?.totals?.external?.todayCost) > 0 ? ` · 外部渠道 ¥${money(data.totals.external.todayCost)}` : ""))),
           h(Btn, { kind: "qbw-btn2", onClick: () => void load() }, "刷新")),
         err ? h("div", { className: "qbw-err", style: { marginTop: "8px" } }, err) : null,
@@ -3283,14 +3225,14 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
               h("td", null, tok(c.todayTokens)),
               h("td", null, `¥${money(c.todayCost)}`),
               h("td", null, share > 0 ? `${share.toFixed(1)}%` : "—"),
-              h("td", null, h(Btn, {
+              h("td", null, c.key.startsWith("private:") && h(Btn, {
                 kind: "qbw-btn2",
                 disabled: !!busyKey,
                 onClick: () => void resetSession(c.key, labelOf(c)),
               }, busyKey === c.key ? "换会话中…" : "换个新会话")));
           }))) : null,
         h("div", { className: "qbw-hint", style: { marginTop: "8px" } },
-          "「换会话」只是换一段干净的对话上下文（省钱），记忆卡不会丢；旧会话仍然归档在 DSH 里。"),
+          "群聊由 DSH 自动压缩上下文。重置主人私聊后，下条消息开启新对话。"),
       );
     }
 
@@ -6369,24 +6311,6 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
       const normalizedUnified = useMemo(() => (unified ? clone(unified) : unified), [unified]);
 
       const save = async (restartBridge = false) => {
-        // 默认关闭；只有「从关到开」才弹确认，避免每次保存都打扰。
-        const wasRolloverOn = (() => {
-          try { return JSON.parse(saved || "{}").unified?.socialV2?.context?.rolloverEnabled === true; } catch { return false; }
-        })();
-        const willRolloverOn = normalizedUnified?.socialV2?.context?.rolloverEnabled === true;
-        if (!wasRolloverOn && willRolloverOn) {
-          const ok = window.confirm([
-            "开启「会话太长自动换新会话」后：",
-            "",
-            "• 当前上下文超过阈值时，下一轮会新建 DSH 会话；",
-            "• 旧会话停止并归档，聊天上下文不再续接，只靠交接摘要和记忆卡接上；",
-            "• 可能出现忘了前文、回答不连贯；",
-            "• 换会话后缓存要重建，短期费用/延迟可能上升。",
-            "",
-            "默认关闭，只建议明确需要控制长期上下文费用时开启。确定开启？",
-          ].join("\n"));
-          if (!ok) { setBusy(""); return; }
-        }
         setBusy("save"); setErr(""); setWarnings([]); setNotes([]);
         const resetSessions = adminDiscardContext;
         const shouldRestart = restartBridge || resetSessions;

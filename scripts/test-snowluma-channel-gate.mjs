@@ -19,19 +19,19 @@ try {
 
   // 1) WS 未连接：不创建会话、不投 prompt。
   h.setSnowlumaHealth({ connected: false, lastSendOkAt: 0, lastSendFailAt: 0, downNotified: false });
-  await h.sendWakePromptV2('group:456', 'proactiveCheck');
+  await h.dispatchWakePrompt('group:456', 'proactiveCheck');
   assert.equal(h.calls.created.length, createdBefore, '通道断开时不得创建 DSH 会话');
 
   // 2) 通道恢复，但有“连续发送失败暂停”：仍然不烧。
   h.setSnowlumaHealth({ connected: true, lastSendFailAt: 0, lastSendOkAt: 0, downNotified: false });
   const st = h.getSocialV2State('group:456');
   st.wakeSuspendedUntil = Date.now() + 60_000;
-  await h.sendWakePromptV2('group:456', 'proactiveCheck');
+  await h.dispatchWakePrompt('group:456', 'proactiveCheck');
   assert.equal(h.calls.created.length, createdBefore, '暂停期内不得创建 DSH 会话');
 
   // 3) 解除暂停后，同一路径必须真的能创建会话（证明前两条不是因为别的 guard 顺带拦住）。
   st.wakeSuspendedUntil = 0;
-  await h.sendWakePromptV2('group:456', 'proactiveCheck');
+  await h.dispatchWakePrompt('group:456', 'proactiveCheck');
   assert.ok(h.calls.created.length > createdBefore, '通道健康且未暂停时应创建会话');
 
   const client = fs.readFileSync(path.resolve('plugins/surfcore/lib/client.js'), 'utf8');

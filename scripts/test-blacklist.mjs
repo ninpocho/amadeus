@@ -65,8 +65,8 @@ await test('没配 deny.users（旧配置）时一切照旧', async (h) => {
   assert.equal(h.cfg.deny.users.length, 0);
 }, {});
 
-// ── 入站拦截：reserved2（二代仿真主模式）────────────────────────────────────
-await test('reserved2：黑名单的人发群消息不入未读、不建会话、不触发唤醒', async (h) => {
+// ── 入站拦截：群聊（二代仿真主模式）────────────────────────────────────
+await test('群聊：黑名单的人发群消息不入未读、不建会话、不触发唤醒', async (h) => {
   const key = 'group:456';
   const unreadCount = () => (h.getSocialV2State(key).unread ?? []).length;
   const before = unreadCount();
@@ -146,7 +146,7 @@ await test('启动时清掉黑名单用户在未读/最近上下文里的积压�
 });
 
 // ── 拍一拍不能成为绕过通道 ──────────────────────────────────────────────────
-await test('reserved2：黑名单的人拍一拍不入库、不触发唤醒', async (h) => {
+await test('群聊：黑名单的人拍一拍不入库、不触发唤醒', async (h) => {
   const key = 'group:456';
   const before = (h.getSocialV2State(key).unread ?? []).length;
   await h.handlePokeNotice({

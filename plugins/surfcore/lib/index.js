@@ -169,7 +169,7 @@ export function apply(ctx) {
   // 原因：当年为了把旧工作区改名，留了「有 .legacy-workspace 标记就删/移旧目录」的代码；
   // 这类「启动时按标记动用户目录」的代码风险远大于收益（误删不可逆），迁移也早已完成。
   // 现在的约定：插件**不碰**任何工作区目录；清理旧目录一律由人工或用脚本先备份再动。
-  // 相关事故与处置见 docs/PITFALLS.md #1/#3。
+  // 相关事故与处置见 docs/PITFALLS.md（会话日志护栏 / 工作区删除）。
 
   const platforms = new PlatformRegistry();
   platforms.setStatus('qq', () => bridgeStatus());
@@ -2414,7 +2414,6 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
     return {
       qq: {
         running: Boolean(bridge?.running),
-        mode: bridge?.mode || bridge?.status?.mode || null,
         ok: bridge?.ok !== false,
         error: bridge?.error || '',
       },
@@ -2809,12 +2808,6 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
       json(res, result.status || 200, result.data ?? { ok: result.ok, error: result.error });
       return;
     }
-    // 本地判断（免费漏斗）：设置页开真拦之前先看"会拦掉多少"。
-    if (action === 'local-filter') {
-      const result = await callBridge('/api/socialV2/local-filter', { timeoutMs: 8000 });
-      json(res, result.status || 200, result.data ?? { ok: result.ok, error: result.error });
-      return;
-    }
     // 花费与会话（2026-11-04）：会话页要一张表回答"今天谁在烧钱、要不要换会话"。
     if (action === 'token-summary') {
       const since = Number.isFinite(Number(body.since)) ? Number(body.since) : '';
@@ -2840,7 +2833,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
 
   // ── QQ 鱼群保护（设置页「最近触发」）────────────────────────────────────
   // 桥接把每次新触发写进 social-v2.json 的 fishGuardLog（每群最多 30 条）；
-  // 设置页只读这个文件，不再靠翻活动日志。见 PITFALLS #30 / #31。
+  // 设置页只读这个文件，不再靠翻活动日志。
   function handleQqFishGuard(res) {
     try {
       const file = path.join(QQ_STATE_DIR(), 'social-v2.json');

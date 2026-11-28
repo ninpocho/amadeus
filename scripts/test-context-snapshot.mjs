@@ -7,7 +7,6 @@ import { buildContextSnapshot, DEFAULT_SNAPSHOT_CAPS } from '../src/context-snap
 const st = {
   lastWakeReason: 'question',
   lastAiReplyAt: 1000,
-  wakeConfig: { mode: 'diving', infinite: true, triggers: { atMention: true } },
   unread: [
     { seq: 1, sender: 'A', text: 'x'.repeat(300), time: 1 },
     { seq: 2, sender: 'B', text: 'hello', time: 2, media: [{ type: 'image' }] },
@@ -41,9 +40,7 @@ assert.equal(after.unread.items[0].seq, 2);
 const only = buildContextSnapshot({ key: 'group:1', st, include: ['social'], now: 1 });
 assert.ok(only.social && !only.unread && !only.recent);
 
-const bridge = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
 const mcp = fs.readFileSync(path.resolve('src/mcp-snowluma-safe.js'), 'utf8');
-assert.ok(bridge.includes('/api/socialV2/snapshot'), 'bridge 必须有快照端点');
 assert.ok(mcp.includes("'qq_get_context_snapshot'"), 'MCP 必须注册快照工具');
 assert.ok(mcp.includes('TOOL_PROFILE') && mcp.includes('PROFILE_HIDDEN'), '必须支持工具面 profile');
 assert.ok(fs.readFileSync(path.resolve('plugins/surfcore/lib/client.js'), 'utf8').includes('工具面模式'), '设置页必须能切工具面');

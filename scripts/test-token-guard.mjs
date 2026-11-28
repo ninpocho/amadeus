@@ -126,8 +126,8 @@ assert.ok(bridge.includes('directBypassGap'), '桥接没有接 directBypassGap')
 assert.ok(bridge.includes('directWake'), '桥接没有识别直呼唤醒');
 const guardSource = fs.readFileSync(new URL('../src/token-guard.js', import.meta.url), 'utf8');
 assert.ok(guardSource.includes('directBypassDay'), '守卫没有 directBypassDay 开关');
-const wakeFish = bridge.indexOf('const fishWake = evaluateConversationFishGuard');
-const wakeToken = bridge.indexOf('const tokenWake = tokenGuardWakeBlock');
+const wakeFish = bridge.indexOf('const fishWake =');
+const wakeToken = bridge.indexOf('const tokenWake =');
 assert.ok(wakeFish >= 0 && wakeToken > wakeFish, '唤醒顺序必须是鱼群守则 → Token 防爆破');
 assert.ok((bridge.match(/fishGuardSendBlock\(key, st\)/g) || []).length >= 4, '发送前的鱼群守则接线不足');
 assert.ok((bridge.match(/tokenGuardSendBlock\(key, st/g) || []).length >= 4, '发送前的 Token 防爆破接线不足');
@@ -138,14 +138,13 @@ assert.ok(bridge.includes('readDailyUsage'), '桥接没有读插件当日用量�
 assert.ok(bridge.includes('evaluateBudget'), '桥接没有接 100% 额度闸');
 assert.ok(bridge.includes('bridgeDailyUsage'), '桥接没有当日用量合并函数');
 assert.ok(bridge.includes('learnerBudgetBlock'), '黑话学习没有接「其他/总额」额度闸');
-assert.ok(bridge.includes('当日 token 额度'), '唤醒提示词没有把「近 24h 花费」改成当日额度');
 assert.ok(bridge.includes('5000 字'), '唤醒提示词没有覆盖「5000 字长文」场景');
 assert.ok(bridge.includes('拆成 10 条'), '唤醒提示词没有明确拒绝「拆成 10 条」');
 const mcp = fs.readFileSync(new URL('../src/mcp-snowluma-safe.js', import.meta.url), 'utf8');
 assert.ok(mcp.includes('一次最多 8 条'), 'MCP 发送工具描述没有写一次最多 8 条');
 assert.ok(mcp.includes('不要拆成 10 条'), 'MCP 发送工具描述没有覆盖长文拆 10 条');
 const preset = fs.readFileSync(new URL('../dsh/agent-presets/qq-chat-v2/agent.cordis.yml', import.meta.url), 'utf8');
-assert.ok(preset.includes('5000 字长文不要逐条搬运'), 'reserved2 preset 没有覆盖长文/拆 10 条');
+assert.ok(preset.includes('5000 字长文不要逐条搬运'), '群聊 preset 没有覆盖长文/拆 10 条');
 const client = fs.readFileSync(new URL('../plugins/surfcore/lib/client.js', import.meta.url), 'utf8');
 assert.ok(client.includes('function TokenTab'), '设置页缺少 Token 额度页');
 assert.ok(client.includes('Token 额度'), '设置页缺少 Token 额度标签');

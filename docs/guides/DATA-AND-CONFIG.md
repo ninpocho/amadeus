@@ -112,7 +112,7 @@
 
 - 原本属于 `social.mustReplyKeywords`（必须回的词）的键**上移到 `config.json` 顶层**：`mustReplyKeywords`（字符串数组）。
 - 一代 `chat` 专属的 `recentChat`、群聊生物钟 `presence`、地址过滤 `addressFilter`、主动搭话 `checkProactiveAt` 一并删除。
-- 群聊行为现在只有「白名单群通道」（内部标签 `reserved2`，见 §1.10）。
+- 群聊行为现在只有「白名单群通道」（见 §1.10）。
 
 ### 1.10 二代仿真（`socialV2`）
 
@@ -129,7 +129,7 @@
 | `voice` | 见 §1.10.1 | 语音 |
 | `proactive` | `enabled`、`checkInterval*`、`idleThresholdMs`、`probability` | 二代自己的主动搭话（与目的机制是**两套**，可分别关） |
 | `feedback` | `maxLength`、`notifyOwnerOnError` | `qq_report_feedback` 工具 |
-| `context` | `recentLimit`、`unreadLimit`、`contextWindow`、`inlineWakeMessages`、`wakeMessageLimit`、`wakeRecentLimit`、`wakeMaxChars`、`wakeFoldOld` | 注入多少上下文（token 成本的主要旋钮）。`wakeFoldOld`（默认 `true`）= 唤醒只带**最近一窗**、更早未读折叠成计数（PITFALLS #76）；设 `false` 恢复"从最早未读开始塞"的旧行为 |
+| `context` | `recentLimit`、`unreadLimit`、`contextWindow`、`inlineWakeMessages`、`wakeMessageLimit`、`wakeRecentLimit`、`wakeMaxChars`、`wakeFoldOld` | 注入多少上下文（token 成本的主要旋钮）。`wakeFoldOld`（默认 `true`）= 唤醒只带**最近一窗**、更早未读折叠成计数（见 PITFALLS.md）；设 `false` 恢复"从最早未读开始塞"的旧行为 |
 | `history` | `enabled`、`limit`、`maxAgeMinutes`、`wake`、`includePrivate` | 上线补历史 |
 | `initialPromptMaxChars` | `2000` | 每会话首次唤醒的"环境说明"上限 |
 | `media` | `maxBytes`（8MB）、`maxPixels`（64MP）、`maxCount`（5） | 图片/表情/动图限制 |

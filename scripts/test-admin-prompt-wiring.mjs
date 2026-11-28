@@ -3,7 +3,7 @@
  * 每条消息的人格提示、二代唤醒、以及管理员消息标记里。
  *
  * 用真实桥接源码（audit-bridge-harness 的 VM）跑，不连 QQ / DSH：
- *   1. reserved2 唤醒 prompt 必须带管理员身份 + 温柔规则；
+ *   1. 群聊唤醒 prompt 必须带管理员身份 + 温柔规则；
  *   2. 角色提示（qq_get_prompt 的内容）也必须带；
  *   3. 管理员消息标记是【管理员·温柔】；
  *   4. 关掉 gentle 后只保留身份，不再出现「绝不回嘴」。
@@ -36,7 +36,7 @@ await withHarness({ ownerQQ: ADMIN.qq, admin: ADMIN }, async (h) => {
   assert.ok(wake.includes(ADMIN.qq), '唤醒提示要认出管理员 QQ');
   assert.ok(wake.includes('主人'), '唤醒提示要用管理员称呼');
   // 2026-10-23：她把群里转发的「她在别的群的聊天记录」说成了自己在别处说过的话。
-  // 唤醒 prompt 每轮都要带【来源判断】，否则模型只按内容相似度猜来源（PITFALLS #40）。
+  // 唤醒 prompt 每轮都要带【来源判断】，否则模型只按内容相似度猜来源。
   assert.ok(wake.includes('【来源判断】'), '唤醒提示必须带来源判断块');
   assert.ok(wake.includes('合并转发 / 聊天记录 = QQ 聊天内容'), '来源判断块要明确合并转发属于 QQ');
 

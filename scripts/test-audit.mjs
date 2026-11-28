@@ -32,10 +32,10 @@ const tests = [
   // 自我识别 + 来源判断：转发聊天记录不能被说成别处的内容；桥接落的
   // self-identity.json 能被插件读到。
   'test-self-identity.mjs',
-  // 早安问候：08:00 重启丢枪的补发/重试逻辑 + reserved2 必须真调发送工具的提示词。
+  // 早安问候：08:00 重启丢枪的补发/重试逻辑 + 群聊必须真调发送工具的提示词。
   'test-greeting.mjs',
-  // 出站 outbox：连接失败入队、上线补发、去重、策略失败不反复重试。
-  'test-outbox.mjs',
+  // QQ 文本发送审计、单次补发与批次结果。
+  'test-qq-send.mjs',
   // Token 防爆破：每天唤醒上限、私聊更紧、最小间隔、单次发送条数、近 24h 花费。
   'test-token-guard.mjs',
   // 每日 token 额度：单位解析（¥8 / 8M / 2万）、双单位比例、80% 每天只提醒一次、
@@ -97,7 +97,7 @@ const tests = [
   // 体检修复回归：无令牌智能体调用面、send-burst 失败回滚、唤醒限频重试、
   // 定时器类暂存唤醒补发、collector 生命周期、ownerQQ 覆盖语义、预设名校验、
   // wake triggers 白名单、memory-update 边界、wait 租约归一化、md/黑话/表情/账本；
-  // 本轮新增：/api/send/* 失败路径的作用域错误（R15）、reserved2 落库丢表情识别字段（R16）。
+  // 本轮新增：/api/send/* 失败路径的作用域错误（R15）、群聊落库丢表情识别字段（R16）。
   'test-audit-regressions.mjs',
   // 表情语义层：编号分配、情绪识别、本地注意力编码、语境匹配、注入文本；
   // 以及表情库/工具面接线（编号可当 stickerId、收藏时带 emotion/content）。
@@ -157,13 +157,13 @@ const tests = [
   // preset 装配防漂移（2026-10-26 审计补登）：bundle patch（plugins/surfcore/presets/*.patch.yml）
   // 必须与权威源 dsh/agent-presets/<preset>/ 逐字一致，且守卫行只用「profile 可解析」的裸说明符。
   // ⚠️ 这条以前**不在任何门禁里**（也没有 npm script），结果 qq-chat-v2.patch.yml 悄悄落后于源：
-  // 工作树里的源已经有「对话收尾」段，装进 DSH 的那份没有。教训见 PITFALLS #71。
+  // 工作树里的源已经有「对话收尾」段，装进 DSH 的那份没有。教训见 docs/PITFALLS.md（生成物必须与源一致）。
   'test-agent-preset-patches.mjs',
-  // 插件 → 核心模块的引用一致性（PITFALLS #68）：`?rev=` 必须三处一致、不许裸引用，
+  // 插件 → 核心模块的引用一致性（见 docs/PITFALLS.md）：`?rev=` 必须三处一致、不许裸引用，
   // 并把"改了热重载也不生效"的核心模块清单打出来（2026-10-26 新增）。
   'test-core-rev-sync.mjs',
   // 隐私扫描的判据本身（2026-10-26）：编译出的正则必须带 g —— 否则每条规则每个文件
-  // 只看到第一个命中（fail-open），还会空转成"扫描不完整"。PITFALLS #74。
+  // 只看到第一个命中（fail-open），还会空转成"扫描不完整"（见 docs/PITFALLS.md）。
   'test-privacy-scan.mjs',
   // 群刷屏短指令：#sl 等非主人纯指令不唤醒；中文话题标签不误伤。
   'test-command-spam.mjs',
@@ -173,7 +173,7 @@ const tests = [
   // 离线语音包导入：校验/复制/配置保留/pyvenv 改写/回滚边界（临时夹具，不碰真实包）。
   'test-voice-pack-import.mjs',
   // 云端语音包凭据边界（2026-10-29）：新装必须清空预置的火山 AppID/AccessKey，
-  // 重装保留用户自己填的；没配好时 start() 要拒绝并指路（PITFALLS #79）。
+  // 重装保留用户自己填的；没配好时 start() 要拒绝并指路（见 docs/PITFALLS.md）。
   'test-voice-cloud-credentials.mjs',
   // 主人提问回答编码（2026-10-29）：DSH 单选不允许 selected+custom 并存 →
   // 单选走 custom-only、多选保留 selected；[仅主人] 只收窄谁能答，不是授权凭证。
@@ -227,6 +227,7 @@ const tests = [
   'test-wake-policy.mjs',
   // 唤醒指向：@别人 / 引用别人 / 另一只 bot 说话不叫醒；question 走 strict。
   'test-addressee.mjs',
+  'test-group-participation.mjs',
   // 独白看门狗：5 分钟只有她说话且没人回 → 暂停自动唤醒 + 告警。
   'test-monologue-guard.mjs',
   // 群分层：小群积极、大群严格、手动覆盖、设置页。
@@ -234,7 +235,7 @@ const tests = [
   // 上下文快照：合并读取 + brief/caps/refs + tool profile。
   'test-context-snapshot.mjs',
   // 会话滚动 + 合并窗口：换会话阈值、交接块、分场景窗口、接线钉子。
-  'test-session-rollover.mjs',
+  'test-wake-and-runtime-regressions.mjs',
   // 会话映射：重复 sessionId 必须全部重建，防止上下文串成一条。
   'test-session-map.mjs',
   // 记忆卡手动操作：toast 不能阻断 reload，不能引用 item。

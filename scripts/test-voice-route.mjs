@@ -48,7 +48,7 @@ const h = await bridgeHarness({
   config: {
     allow: { groups: ['456'], private: ['123'] },
     socialV2: {
-      mode: 'reserved2',
+      mode: 'group',
       voice: {
         enabled: true,
         maxPerMinute: 5,

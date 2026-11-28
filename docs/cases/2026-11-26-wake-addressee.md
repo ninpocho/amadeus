@@ -1,5 +1,7 @@
 # 群里「不是在跟她说话她以为在说」+ 跟另一只 bot 对捧
 
+本文记录旧版指向判定。当前群聊采用[群聊参与策略](2026-11-28-group-participation.md)，合并与补发见[唤醒调度器](2026-11-28-wake-scheduler.md)。
+
 ## 现象
 
 - 用户原话：「群聊的时候，感觉她比较容易和其他 ai 聊起来，然后同时停下来，不太像人」；
@@ -41,7 +43,7 @@
 
 - **链路**：`SnowLuma(OneBot ws)` → `src/bridge.js` `handleIncoming` →（`reserved2` 分支）
   `appendSocialV2Message` 入库 → `evaluateWakeTriggerV2` 判要不要唤醒 →
-  `scheduleWakeV2` → 投递 DSH → 模型决定发言。
+  `wakeScheduler.schedule` → 投递 DSH → 模型决定发言。
   本 case 只改中间那一步：`evaluateWakeTriggerV2` + 它拿到的输入。
 - **机制**：唤醒判定是"分层的宽松正则"，没有"这条消息指向谁"的概念。
   `at` 段只在 `atMention` 里用了一次；引用解析只产出 `quoteTargetIsSelf`。

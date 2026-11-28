@@ -81,7 +81,7 @@ B站 从来不是「一个插件目录」，而是横切在四层里：
 
 - `release/install-manifest.json` 重新生成：734 → **637 文件**。
 - 删除 `docs/guides/SUBSYSTEM-BILI.md`（子系统已不存在），docs 索引标注已删除。
-- `docs/cases/README.md` 收录本文件；`docs/RELEASE-QUEUE.md` 追加批次。
+- `docs/cases/README.md` 收录本文件。
 
 ## 验证
 
@@ -101,8 +101,7 @@ scripts / public                                          → 0 行
 
 ## 残余
 
-- **历史档案**（HANDOFF / PITFALLS / ROADMAP / CHANGELOG / RELEASE-QUEUE / `docs/cases` / `docs/handoffs`）
-  仍按当时事实记录，属于历史档案，未改写；文件开头已加「历史档案，相关子系统已下线」声明。
+- 本文件是删除记录，保留在 `docs/cases/` 作为近期变更说明；旧文档已随 2026-11-28 文档收敛删除。
 - `video/` 下的宣传片脚本与 pptx 是旧产品物料（含旧平台分镜），未重制。
 - 磁盘上的历史数据未删（`~/.dsh/surfcore/bili/`、`bili.config.json`、角色包里的旧 `bili/`
   目录）：不再有任何代码读写它们，但保留可回滚。

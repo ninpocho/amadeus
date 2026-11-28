@@ -50,7 +50,7 @@ SnowLuma 的 WebUI/控制台端口**会漂移**（见过 5099、5100）。
 | 配置落盘 | `<SnowLuma>/app/config/onebot_<QQ号>.json` |
 
 注意：`snowluma.launcherPath` 填**根目录**（里面有 `app`），`snowluma.homeDir` 填 `app` 目录
-（里面有 `config`）——填反了会「装好了但检测不到」（见 [case](../cases/2026-10-28-snowluma-detect.md)）。
+（里面有 `config`）——填反了会「装好了但检测不到」。
 
 **2026-10-29 起**：概览页「检测已安装的 SnowLuma」右边有「浏览…」，直接选解压出来的根目录即可
 （选 `app` 目录、`app\launcher.bat` 或 `SnowLuma.exe` 也会自动归一到根目录）。
@@ -107,4 +107,4 @@ SnowLuma 的 WebUI/控制台端口**会漂移**（见过 5099、5100）。
 ## 相关文档
 
 - 安装步骤：[INSTALL.md](INSTALL.md) 第 1 步
-- 检测不到的 bug 记录：[docs/cases/2026-10-28-snowluma-detect.md](../cases/2026-10-28-snowluma-detect.md)
+- 检测不到时先核对路径形态与 `config` 目录；旧案例已随文档收敛删除。

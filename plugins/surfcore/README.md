@@ -72,7 +72,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 素材 → 驱动 / 目标假设 → 选择目的 → 发送 → 回执记账 → 排下一枪
 ```
 
-- 走 QQ 私聊：桥接在她的 QQ 会话里调 `qq_send_private_message`；需要 `reserved2` 模式 + ownerQQ 是好友 + 白名单。
+- 主人私聊通过 ownerQQ 定位会话，机器人与主人需要是 QQ 好友。
 - 预览 / 立即试一次都用同一套逻辑渲染；节奏参数保存后要重启桥接才生效。
 - 状态跟当前角色走（`purpose-outreach.json`），换角色不继承上一个角色的欲望。
 
@@ -107,7 +107,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 
 设置窗口 **QQ** 标签页最上面是「管理员」卡片：
 
-- **管理员 QQ**：审批、管理命令、`closed-agent` 只放行这个 QQ；
+- **管理员 QQ**：审批、管理命令、`owner-private` 只放行这个 QQ；
 - **怎么称呼 TA**（留空用 QQ 昵称）、**对管理员更温柔、绝不回嘴**（默认关，开启前会弹窗说明行为风险）。
 
 这张卡改的是同一份身份：保存时由宿主（`lib/index.js` → `src/admin-identity.js`）同时写
@@ -191,7 +191,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 - 只在 DSH 在线时发；用统一人设卡的口吻，随机主题，不 @ 人；
 - **错过会补**：到点后 3 小时内补发（桥接在 08:00:00 重启也不会丢）；DSH 掉线/投递失败每 10 分钟重试，不越过补发窗口；
   每天是否已发记在 `state/greetings.json`，重启不重复发；
-- **reserved2 必须真调发送工具**：那个模式下纯文本不会自动转发，提示词会让她调 `qq_send_private_message`（带会话令牌）；
+- **群聊必须真调发送工具**：群聊正文只记入内部活动，在群里发言时调用带令牌的群聊发送工具；
 - 设置页「QQ → QQ 早安问候」可改时间、QQ、称呼，并「立即试发」（失败会显示具体原因，不再是"已投递"）；
 - 试发走桥接新接口 `POST /api/greeting/test`，会从磁盘重读配置（所以先点保存）。
 

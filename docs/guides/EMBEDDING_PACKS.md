@@ -166,7 +166,7 @@ modelSpace qwen3.7-text-embedding-flash@cloud-v1
 - SurfCore 更新包只带：`src/vector-memory.js`、插件、包目录/安装器；
 - `install-manifest.json` 校验不包含 `state/embedding-packs/`；
 - 包升级独立：新版本装到新目录，旧的保留；设置页切换/回滚；
-- 语音包已有同样纪律（见 [`../VOICE-PACKS.md`](../VOICE-PACKS.md)）：**不自动更新、不进安装清单**。
+- 语音包遵循同样纪律（见 [`SUBSYSTEM-VOICE.md`](SUBSYSTEM-VOICE.md)）：**不自动更新、不进安装清单**。
 
 ## 8. 当前实现状态
 

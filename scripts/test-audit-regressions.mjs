@@ -2,7 +2,7 @@
 // 防止以后有人在不知情的情况下改回去。
 //
 // 覆盖（对应体检报告里的编号）：
-//   R1  无令牌智能体调用：closed-agent 的发送/状态探测必须可用；v2 面必须仍然拒绝
+//   R1  无令牌智能体调用：owner-private 的发送/状态探测必须可用；v2 面必须仍然拒绝
 //   R2  分条发送失败时 st/now 越界（ReferenceError）→ 额度不回滚 / 报错不可读
 //   R3  唤醒限频命中时不得直接丢弃（timeout 会留下无定时器的静默态）
 //   R4  繁忙期间暂存的 timeout/replyCheck 不得因「未读被标读」被丢弃
@@ -17,7 +17,7 @@
 //   R13 表情备注截断不切开代理对
 //   R14 token 账本：被淘汰采样被新基线覆盖后不得重复计费
 //   R15 /api/send/* 失败路径的 st/now 越界（与 R2 同型，残留在这条旧发送工具真正走的端点）
-//   R16 reserved2 消息落库不得丢 kind/emojiId/summary/subType（表情 CDN 兜底与标签全靠它）
+//   R16 群聊消息落库不得丢 kind/emojiId/summary/subType（表情 CDN 兜底与标签全靠它）
 //   R17 wait 先看积压：已到达消息立即返回；群聊按条数/字符有界批量并折叠
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,6 +25,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
+import { runDshEventStream } from '../src/bridge/dsh-event-stream.js';
+import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { mdToPlain } from '../src/md-to-plain.js';
 import { extractJsonArray } from '../src/slang-learner.js';
 import { sanitizeStickerText } from '../src/sticker-lib.js';
@@ -67,23 +69,23 @@ async function withServer(h, run) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// ── R1. 无令牌智能体调用（closed-agent 的发送面） ────────────────────────────
-await test('R1 无令牌智能体调用：closed-agent 可发送/探测，v2 面仍拒绝', async () => {
+// ── R1. 无令牌智能体调用（owner-private 的发送面） ────────────────────────────
+await test('R1 无令牌智能体调用：owner-private 可发送/探测，v2 面仍拒绝', async () => {
   const h = await bridgeHarness();
   try {
     await withServer(h, async (port) => {
-      // 状态探测（legacyReadToolAllowed 走这条），必须回最小对象且不含管理字段
+      // 智能体状态探测，必须回最小对象且不含管理字段
       const status = await call(port, '/api/status', { headers: { 'x-agent-call': '1' } });
       assert.equal(status.status, 200, '不带会话令牌的状态探测必须放行');
       assert.equal(status.json.ownerQQ, undefined, '智能体视图不得暴露 ownerQQ');
       assert.equal(status.json.allowGroups, undefined, '智能体视图不得暴露白名单');
       assert.equal(status.json.mode, undefined, '通道化后不再暴露进程级模式');
 
-      // closed-agent 的私聊发送（管理员私聊）必须可用
+      // owner-private 的私聊发送（管理员私聊）必须可用
       const sent = await call(port, '/api/send/private', {
         method: 'POST', headers: { 'x-agent-call': '1' }, body: { userId: '123', message: '你好' }
       });
-      assert.equal(sent.status, 200, `closed-agent 无令牌发送应放行，实际 ${sent.status} ${sent.body}`);
+      assert.equal(sent.status, 200, `owner-private 无令牌发送应放行，实际 ${sent.status} ${sent.body}`);
       assert.equal(sent.json?.sent, 1, '应当真的发出一条');
       assert.ok(h.calls.http.some((c) => String(c.url).endsWith('/send_private_msg')), '发送应走 OneBot send_private_msg');
 
@@ -94,6 +96,39 @@ await test('R1 无令牌智能体调用：closed-agent 可发送/探测，v2 面
         method: 'POST', headers: { 'x-agent-call': '1' }, body: { key: 'group:456', messages: ['hi'] }
       });
       assert.equal(v2send.status, 403, '无令牌智能体调用不得走 v2 发送');
+    });
+  } finally { await h.close(); }
+});
+
+await test('文本路由绑定目标会话，部分成功按逐条结果结算', async () => {
+  let calls = 0;
+  const h = await bridgeHarness({ globals: {
+    fetch: async () => {
+      calls++;
+      const body = calls === 1 ? { status: 'ok', retcode: 0, data: { message_id: 42 } }
+        : { status: 'failed', retcode: 100 };
+      return { ok: true, json: async () => body };
+    },
+  } });
+  try {
+    await withServer(h, async port => {
+      const state = h.getSocialV2State('group:456');
+      const request = { method: 'POST', token: state.agentToken, headers: { 'x-agent-call': '1' } };
+      const denied = await call(port, '/api/send/private', {
+        ...request, body: { userId: '123', message: 'fixture' }
+      });
+      assert.equal(denied.status, 403);
+      assert.equal(calls, 0);
+      const before = state.sendTimes.length;
+      const partial = await call(port, '/api/socialV2/send-message', {
+        ...request, body: { key: 'group:456', messages: ['a', 'b', 'c'], gapMode: 'fixed', gapMs: 100 }
+      });
+      assert.equal(partial.status, 500);
+      assert.deepEqual(partial.json.results.map(item => item.status), ['sent', 'failed', 'unattempted']);
+      assert.equal(partial.json.sent, 1);
+      assert.equal(calls, 3);
+      assert.equal(state.sendTimes.length, before + 1);
+      assert.equal((await call(port, '/api/status')).status, 200);
     });
   } finally { await h.close(); }
 });
@@ -127,7 +162,7 @@ await test('R3 命中唤醒限频时安排延后重试，不丢这一枪', async
     const st = h.getSocialV2State('group:456');
     st.wakeTimes.push(Date.now()); // 占满每分钟 1 次的窗口
     const before = h.calls.prompts.length;
-    await h.sendWakePromptV2('group:456', 'timeout');
+    await h.dispatchWakePrompt('group:456', 'timeout');
     assert.equal(h.calls.prompts.length, before, '限频期间不得立即投递');
     assert.ok(st.rateLimitRetryTimer, '必须安排延后重试（直接丢弃会让 timeout 唤醒永久消失）');
     clearTimeout(st.rateLimitRetryTimer);
@@ -136,28 +171,20 @@ await test('R3 命中唤醒限频时安排延后重试，不丢这一枪', async
 });
 
 // ── R4. 繁忙队列里的定时器类唤醒不能被"未读已处理"吞掉 ───────────────────────
-await test('R4 timeout/replyCheck 类暂存唤醒按定时器语义补发', async () => {
-  const h = await bridgeHarness({ config: { socialV2: { proactive: { enabled: false } } } });
+await test('回合结束时只补仍未读的点名，一条较新的普通消息不能复活旧点名', async () => {
+  const h = await bridgeHarness();
   try {
-    const st = h.getSocialV2State('group:456');
-    // 模拟「回合结束、未读已全部标读」，队列里留着一条到期的 timeout 与一条已经处理过的 @
-    st.unread = [];
-    st.lastUnreadSeq = 1;
-    st.pendingWakeReasons = [{ reason: 'timeout', seq: 1 }, { reason: 'atMention', seq: 1 }];
-    st.wakeConfig.infinite = false;
-    st.wakeConfig.sleepUntil = new Date(Date.now() - 1000).toISOString();
-
-    const result = h.replayPendingWakeReasonsV2('group:456');
-    assert.equal(result?.action, 'timer', 'timeout 必须走定时器补偿，而不是按未读判断');
-    // 到期定时器被补偿后应立即补一次 timeout 唤醒
-    for (let i = 0; i < 40 && !h.calls.prompts.length; i += 1) await sleep(25);
-    assert.equal(h.calls.prompts.length, 1, '到期的有限潜水必须补发一次 timeout 唤醒');
-    const text = h.calls.prompts[0].content.map((c) => String(c?.text ?? '')).join('\n');
-    assert.match(text, /有限潜水时间已到|睡眠时间已到/);
-
-    // 第二条 @ 与未读无关但对应消息已被处理 → 仍然按消息语义跳过
-    const second = h.replayPendingWakeReasonsV2('group:456');
-    assert.equal(second?.action, 'skipped', '已被当前回合处理的消息类唤醒仍然跳过');
+    const key = 'group:456';
+    const st = h.getSocialV2State(key);
+    st.unread = [{ seq: 2 }];
+    h.wakeScheduler.defer(st, 'ownerMention', 1);
+    h.wakeScheduler.defer(st, 'atMention', 2);
+    h.wakeScheduler.onTurnEnd(key);
+    assert.equal(st.pendingWakeReason, 'atMention');
+    const deadline = Date.now() + 8000;
+    while (!h.calls.prompts.length && Date.now() < deadline) await sleep(25);
+    assert.equal(h.calls.prompts.length, 1);
+    assert.equal(st.lastWakeReason, 'atMention');
   } finally { await h.close(); }
 });
 
@@ -168,21 +195,53 @@ await test('R5 未跟踪的 turn/end 不留下 collector（否则会话永久繁
     const sid = 'fixture-session';
 
     // ① 只有 turn/end（重连快照没带上 turn/start）
-    const orphan = h.trackTurnEvent(sid, { type: 'turn/end', data: { turn: 7, reason: { kind: 'completed' } } });
-    assert.equal(orphan.ended, null);
-    assert.equal(h.collectors.has(sid), false, '孤儿 turn/end 不得留下 collector');
+    const orphan = h.turnTracker.handleEvent(sid, { type: 'turn/end', data: { turn: 7, reason: { kind: 'completed' } } });
+    assert.equal(orphan, null);
+    assert.equal(h.turnTracker.has(sid), false, '孤儿 turn/end 不得留下 collector');
 
     // ② 只有 assistant/message（第一条事件不是 turn/start）
-    h.trackTurnEvent(sid, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'hi' }] } } });
-    assert.equal(h.collectors.has(sid), false, '非 turn/start 的首条事件不得创建 collector');
+    h.turnTracker.handleEvent(sid, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'hi' }] } } });
+    assert.equal(h.turnTracker.has(sid), false, '非 turn/start 的首条事件不得创建 collector');
 
     // ③ 正常回合仍然要能收集到文本并收尾
-    h.trackTurnEvent(sid, { type: 'turn/start', data: { turn: 9 } });
-    assert.equal(h.collectors.has(sid), true, 'turn/start 必须建立 collector');
-    h.trackTurnEvent(sid, { type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: '回复内容' }] } } });
-    const done = h.trackTurnEvent(sid, { type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } });
-    assert.equal(done.ended?.text, '回复内容', '正常回合的文本必须被收集');
-    assert.equal(h.collectors.has(sid), false, '正常回合结束后 collector 必须清理');
+    h.turnTracker.handleEvent(sid, { type: 'turn/start', data: { turn: 9 } });
+    assert.equal(h.turnTracker.has(sid), true, 'turn/start 必须建立 collector');
+    h.turnTracker.handleEvent(sid, { type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: '回复内容' }] } } });
+    const done = h.turnTracker.handleEvent(sid, { type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } });
+    assert.equal(done?.text, '回复内容', '正常回合的文本必须被收集');
+    assert.equal(h.turnTracker.has(sid), false, '正常回合结束后 collector 必须清理');
+  } finally { await h.close(); }
+});
+
+await test('回合发送结果只认匹配的成功回执，重连恢复进行中的调用', async () => {
+  const h = await bridgeHarness();
+  try {
+    const tracker = h.turnTracker;
+    const sid = 'qq-session';
+    const start = { type: 'turn/start', data: { turn: 1 } };
+    const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } };
+    const call = { type: 'tool/call', data: { turn: 1, callId: 'send', name: 'mcp__snowluma__qq_reply' } };
+    const result = isError => ({ type: 'tool/result', data: { turn: 1, message: { source: { callId: 'send' }, isError } } });
+    tracker.handleEvent(sid, start);
+    tracker.handleEvent(sid, call);
+    tracker.handleEvent(sid, result(true));
+    tracker.handleEvent(sid, result(false));
+    assert.equal(tracker.handleEvent(sid, end).sendToolSucceeded, false);
+
+    tracker.restore(sid, [start, end]);
+    assert.equal(tracker.has(sid), false);
+    tracker.restore(sid, [start, { type: 'event', event: call }]);
+    tracker.handleEvent(sid, result(false));
+    assert.equal(tracker.handleEvent(sid, end).sendToolSucceeded, true);
+
+    for (const discard of [() => tracker.discardSession(sid), () => tracker.clear()]) {
+      tracker.handleEvent(sid, start);
+      tracker.handleEvent(sid, call);
+      discard();
+      tracker.handleEvent(sid, start);
+      tracker.handleEvent(sid, result(false));
+      assert.equal(tracker.handleEvent(sid, end).sendToolSucceeded, false);
+    }
   } finally { await h.close(); }
 });
 
@@ -207,13 +266,10 @@ await test('R7 未知 preset 名直接被拒（含路径穿越形态）', async 
   } finally { await h.close(); }
 });
 
-// ── R8. wake-config 只接受已知 triggers 字段 ────────────────────────────────
-await test('R8 wake-config 丢弃未知 triggers 键（不落盘、不回传模型）', async () => {
+await test('旧工具路由已移除', async () => {
   const h = await bridgeHarness();
   try {
     const st = h.getSocialV2State('group:456');
-    // 让沉睡前观察放行：10 分钟前来过消息
-    st.lastIncomingAt = Date.now() - 10 * 60 * 1000;
     await withServer(h, async (port) => {
       const res = await call(port, '/api/socialV2/wake-config', {
         method: 'POST', token: st.agentToken, body: {
@@ -221,13 +277,7 @@ await test('R8 wake-config 丢弃未知 triggers 键（不落盘、不回传模�
           config: { mode: 'diving', infinite: true, triggers: { atMention: true, junkKey: 'x'.repeat(100), another: { nested: true } } }
         }
       });
-      assert.equal(res.status, 200, res.body);
-      assert.equal('junkKey' in res.json.wakeConfig.triggers, false, '响应里不得回传垃圾键');
-      assert.equal('another' in res.json.wakeConfig.triggers, false);
-      assert.equal(st.wakeConfig.triggers.junkKey, undefined, '内存态不得被污染');
-      assert.equal(st.wakeConfig.triggers.atMention, true, '已知字段仍需生效');
-      const file = JSON.parse(fs.readFileSync(path.join(h.temp, 'state', 'social-v2.json'), 'utf8'));
-      assert.equal(file.conversations['group:456'].wakeConfig.triggers.junkKey, undefined, '落盘文件不得含垃圾键');
+      assert.equal(res.status, 404, res.body);
     });
   } finally { await h.close(); }
 });
@@ -397,7 +447,7 @@ await test('R15 /api/send/* 失败路径不抛作用域错误，并回滚发送�
     }
   });
   try {
-    // closed-agent = 管理员私聊通道：这条路径不需要会话令牌（正是旧工具的使用方式）。
+    // owner-private = 管理员私聊通道：这条路径不需要会话令牌（正是旧工具的使用方式）。
     const st = h.getSocialV2State('private:123');
     const before = st.sendTimes.length;
     await withServer(h, async (port) => {
@@ -413,7 +463,7 @@ await test('R15 /api/send/* 失败路径不抛作用域错误，并回滚发送�
   } finally { await h.close(); }
 });
 
-// ── R16. reserved2 存储层不得丢表情识别字段 ─────────────────────────────────
+// ── R16. 群聊存储层不得丢表情识别字段 ─────────────────────────────────
 // appendSocialV2Message 是 v2 唯一的消息落库入口；qq_get_message_images 又从这里的
 // media 取字段（findMessageMedia → fetchOneBotImage）。它只留 kind/file/url/faceId、
 // 并把 kind 拍平成 image ⇒ emojiId/subType 丢失后 isSticker 判定为假：
@@ -447,6 +497,82 @@ await test('R16 appendSocialV2Message 保留 kind/emojiId/summary/subType', asyn
     assert.ok(dirty.length <= 60, `摘要必须限长（实得 ${dirty.length}）`);
     // 兜底地址仍然能从落库后的字段推出来（这是 fetchOneBotImage 的实际输入）。
     assert.match(String(h.emojiCdnCandidates(stored.media[0].emojiId)[0] ?? ''), /gxh\.vip\.qq\.com/, '落库字段应足以推出 CDN 兜底地址');
+  } finally { await h.close(); }
+});
+
+await test('回合收尾按顺序处理摘要、唤醒和 QQ 输出', async () => {
+  let summary = true;
+  const effects = [];
+  const complete = createTurnCompletion({
+    recordPurpose: () => effects.push('purpose'),
+    consumeSilentTurn: () => summary,
+    finishWake: () => effects.push('wake'),
+    channel: key => key,
+    log() {},
+    appendActivity: () => effects.push('activity'),
+    shouldBlockSilentReply: () => false,
+    errorForDisplay: () => '已隐藏',
+    sendToQQ: async (_key, text) => effects.push(text),
+  });
+  async function finish(channel, text, reason = { kind: 'completed' }, sendToolSucceeded = false) {
+    effects.length = 0;
+    await complete(channel, 's', { text, reason, sendToolSucceeded });
+    return effects.slice();
+  }
+  assert.deepEqual(await finish('owner-private', '摘要'), ['purpose']);
+  summary = false;
+  assert.deepEqual(await finish('owner-private', '[SILENT]'), ['purpose', 'wake']);
+  assert.deepEqual(await finish('owner-private', '正文'), ['purpose', 'wake', '正文']);
+  assert.deepEqual(await finish('owner-private', '正文', undefined, true), ['purpose', 'wake']);
+  assert.deepEqual(await finish('group', '正文'), ['purpose', 'wake', 'activity']);
+  const error = { kind: 'error', error: { message: '原始错误' } };
+  assert.deepEqual(await finish('group', '', error), ['purpose', 'wake', 'activity']);
+  assert.deepEqual(await finish('owner-private', '', error), ['purpose', 'wake', 'activity', '⚠️ agent 处理出错：已隐藏']);
+  assert.deepEqual(await finish('group', '', { kind: 'aborted' }), ['purpose', 'wake', '⏹️ 已停止']);
+});
+
+await test('事件流隔离单群失败，正常关闭与读取中断均清理后重连', async () => {
+  const seen = [];
+  const delays = [];
+  const logs = [];
+  let connections = 0;
+  let cleanups = 0;
+  const stop = new Error('模拟结束');
+  await assert.rejects(runDshEventStream({
+    async *open() {
+      if (++connections === 2) throw new Error('模拟断线');
+      for (const sessionId of ['A', 'B']) yield { payload: { type: 'session/event', sessionId } };
+    },
+    transport: () => 'mux',
+    async handle({ payload }) {
+      if (payload.sessionId === 'A') throw new Error('群 A 处理失败');
+      seen.push([payload.sessionId, connections, cleanups]);
+    },
+    reportFrameFailure: message => logs.push(message),
+    disconnect: () => { cleanups++; },
+    log: message => logs.push(message),
+    sleep: async ms => { delays.push(ms); if (connections === 2) throw stop; },
+  }), error => error === stop);
+  assert.deepEqual(seen, [['B', 1, 0]]);
+  assert.deepEqual(delays, [3000, 6000]);
+  assert.equal(cleanups, 2);
+  assert.ok(logs.some(line => line.includes('A, session/event')));
+});
+
+await test('快照恢复在途 QQ 回合，历史回复不重发', async () => {
+  const h = await bridgeHarness();
+  try {
+    const sessionId = await h.ensureSession('private:123');
+    const start = turn => ({ type: 'turn/start', data: { turn } });
+    const text = (turn, value) => ({ type: 'assistant/message', data: { turn, message: { content: [{ type: 'text', text: value }] } } });
+    const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } });
+    const records = [start(1), text(1, '历史'), end(1), start(2), text(2, '在途')];
+    await h.handleDshEnvelope({ payload: { type: 'session/snapshot', sessionId, snapshot: { records } } });
+    assert.equal(h.calls.sent.length, 0);
+    const envelope = { payload: { type: 'session/event', sessionId, event: end(2) } };
+    await h.handleDshEnvelope(envelope);
+    await h.handleDshEnvelope(envelope);
+    assert.deepEqual(h.calls.sent.map(item => item.text), ['在途']);
   } finally { await h.close(); }
 });
 

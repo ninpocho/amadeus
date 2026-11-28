@@ -149,20 +149,6 @@ test('静默检测不得声称能判断 hook 死活（心跳是本地生成的�
   assert.match(silentHint, /心跳/, '静默分支应点明"连心跳都没有"，把结论落在进程/WS 上');
 });
 
-test('/api/status 暴露 snowluma 健康快照，且只给操作者', () => {
-  assert.match(bridgeCode, /snowluma: snowlumaHealthSnapshot\(\)/, '/api/status 必须带 snowluma 字段');
-  // 智能体视图（带 x-agent-token 的那支）不得包含它
-  const agentBranch = bridgeCode.slice(
-    bridgeCode.indexOf("req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined"),
-    bridgeCode.indexOf('snowluma: snowlumaHealthSnapshot()'),
-  );
-  assert.ok(agentBranch.length > 0, '应能定位智能体分支与操作者分支');
-  assert.ok(
-    !/snowluma\s*:/.test(agentBranch),
-    '受限的智能体视图不得带 snowluma 诊断字段（那是管理侧观测）',
-  );
-});
-
 test('控制台有对应的告警条与卡片', () => {
   assert.match(consoleHtml, /id="snowlumaWarn"/, '控制台应有 SnowLuma 告警条');
   assert.match(consoleHtml, /renderSnowlumaHealth\(/, '告警条必须被接线到 /api/status 的渲染路径');

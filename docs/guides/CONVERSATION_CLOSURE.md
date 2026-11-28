@@ -6,7 +6,6 @@
 > 代码：`src/conversation-closure.js`（纯逻辑）、`src/bridge.js`（状态/接口/冷却）、
 > `src/mcp-snowluma-safe.js`（`qq_close_conversation` 工具）。
 > 测试：`scripts/test-conversation-closure.mjs`、`scripts/test-closure-wiring.mjs`。
-> 踩坑背景：`docs/PITFALLS.md` #63。
 
 ---
 
@@ -35,15 +34,11 @@
 
 ## 2. 三个动作别混
 
-| 动作 | 语义 | 改 wakeConfig？ | 要沉睡前观察？ | 留结束点？ |
-| --- | --- | --- | --- | --- |
-| `qq_send_message` | 说话 | 否 | 否 | 否 |
-| `qq_mark_read` | 看过了，划走 | 否 | **是**（若当前是潜水配置） | 否 |
-| `qq_set_wake_config` | 进入潜水/改唤醒条件 | **是** | **是** | 否 |
-| `qq_close_conversation` | 这段自然结束 | **否** | **否** | **是**（summary / nextOpening） |
-
-`close` 不是潜水：唤醒配置原样保留，对方再找你、开新话题、私聊都会照常醒。
-它只是「这一轮不再输出」，并把结束点留给下次。
+| 动作 | 结果 |
+| --- | --- |
+| `qq_send_message` | 向 QQ 发言 |
+| `qq_mark_read` | 标记看过的消息 |
+| `qq_close_conversation` | 保存结束点与下次开场提示 |
 
 ## 3. 硬规则与冷却
 
@@ -64,7 +59,7 @@
 - `replyCheck`：发完消息 30 秒后的例行回复检查（close 时直接取消）；
 - `proactiveCheck`：冷场主动机会。
 
-**不压**：`atMention`、`nameMention`、`question`、`keyword`、`poke`、`speaker`、`private`。
+**不压**：`ownerMention`、`atMention`、`probability`、`private`。
 结束不是把人关掉。
 
 ### 3.3 重开

@@ -12,6 +12,14 @@ import * as markdown from '../src/md-to-plain.js';
 import * as sensitive from '../src/sensitive.js';
 import * as wait from '../src/v2-wait.js';
 import * as safeFetch from '../src/safe-fetch.js';
+import * as groupParticipation from '../src/conversation-policy/group-participation.js';
+import { createDshEventHandler } from '../src/bridge/dsh-event-handler.js';
+import { runDshEventStream } from '../src/bridge/dsh-event-stream.js';
+import { createLearnerTurns } from '../src/bridge/learner-turns.js';
+import { createTurnCompletion } from '../src/bridge/turn-completion.js';
+import { createTurnTracker } from '../src/bridge/turn-tracker.js';
+import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
+import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
 import * as selfIdentity from '../src/self-identity.js';
 import * as slang from '../src/slang-learner.js';
@@ -48,10 +56,10 @@ import * as vectorMemory from '../src/vector-memory.js';
 import * as characterStore from '../src/character-persona.js';
 import * as historyCatchup from '../src/history-catchup.js';
 import * as purposeEngine from '../src/purpose-engine.js';
-import * as sessionRollover from '../src/session-rollover.js';
+import { createSessionRegistry } from '../src/bridge/session-registry.js';
 import * as wakeBatch from '../src/wake-batch.js';
-import * as wakeFilter from '../src/wake-filter.js';
 import * as addressee from '../src/addressee.js';
+import { createPromptQueue } from '../src/bridge/prompt-queue.js';
 import * as channel from '../src/channel.js';
 import * as monologueGuard from '../src/monologue-guard.js';
 import * as visionCaption from '../src/vision-caption.js';
@@ -59,7 +67,14 @@ import * as conversationClosure from '../src/conversation-closure.js';
 import * as stateAcl from '../src/state-acl.mjs';
 import * as qqAt from '../src/qq-at.js';
 import * as modelOptions from '../src/model-options.js';
-import { createOutbox } from '../src/outbox.js';
+import { sendOneBotOnce, textSegments } from '../src/bridge/onebot-client.js';
+import { auditTextBatch, deliverQQBatch } from '../src/bridge/qq-send.js';
+import { openHttpRequest, SECURITY_HEADERS } from '../src/bridge/http.js';
+import { createTextRoutes } from '../src/bridge/text-routes.js';
+import { createStatusRoutes } from '../src/bridge/status-routes.js';
+import { createMessageRoutes } from '../src/bridge/message-routes.js';
+import { buildContextSnapshot } from '../src/context-snapshot.js';
+import { createSessionRoutes } from '../src/bridge/session-routes.js';
 import { isLoopbackBaseUrl } from '../src/dsh-port.js';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
 
@@ -113,6 +128,9 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     const body = (() => { try { return JSON.parse(init.body ?? '{}'); } catch { return init.body; } })();
     calls.http.push({ url: String(url), body });
     const action = String(url).split('/').pop();
+    if (/^send_(private|group)_msg$/.test(action) && body.message?.some(segment => segment.type === 'text')) {
+      calls.sent.push({ kind: body.user_id ? 'private' : 'group', id: body.user_id ?? body.group_id, text: body.message.at(-1).data.text });
+    }
     // 本地 TTS（voxd）：返回一个最小合法 wav，别让测试去连真实服务。
     if (String(url).includes('/v1/speak/file')) {
       return {
@@ -200,31 +218,29 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   source = source.slice(0, source.indexOf("process.on('SIGINT'"));
   source = source.replace('  bot.onPrivateMessage(async (event) => {', `
   return {
-    ensureSession, ensureSlangLearnerSession, resolvePresetName, deliverPrompt, drainPromptQueue,
-    sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api, promptQueues,
+    ensureSession, ensureSlangLearnerSession, resolvePresetName, resetOwnerSession, deliverPrompt, promptQueue,
+    sendTextBatch, sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api,
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
-    buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, sendWakePromptV2, socialV2,
+    buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
     currentRoleHint, currentRoleHintV2, adminPromptLine, ownerMessageTag,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
-    modeAllowed, trackTurnEvent, replayPendingWakeReasonsV2,
+    modeAllowed, handleDshEnvelope, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
     // 人的黑名单（deny.users）：入站按发送者拦截，见 test-blacklist.mjs
     senderBlocked, handlePokeNotice,
-    collectors, setupSleepTimerV2,
     getInitialPrompt, setInitialPrompt, loadInitialPrompts, formatInitialPromptV2,
     initialPrompts, initialPromptMaxChars,
     extractMediaFromSegments, segmentsToText, fetchOneBotImage, fetchMediaData, resolveMediaList,
-    emojiCdnCandidates, getImageDimensions, acceptImageBuffer, MAX_MEDIA_BYTES, bot,
-    isConversationBusyV2, v2TurnStartAt, turnLeaseNoted, TURN_BUSY_LEASE_MS,
-    settingFromDshNamespace, selfIdentityTextV2, buildWakeReminderPromptV2,
+    messageMediaStore, emojiCdnCandidates, getImageDimensions, acceptImageBuffer, MAX_MEDIA_BYTES, bot,
+    isConversationBusyV2,
     setSnowlumaHealth(patch = {}) { Object.assign(snowlumaHealth, patch); },
     setSelfIdentity(display, id) {
       selfDisplayName = String(display ?? '');
       selfUserId = String(id ?? '');
       selfNickname = selfDisplayName.toLowerCase() || 'deepseek';
     },
-    flushQueue, retireSession,
+    checkDsh, flushQueue, retireSession,
     // 上线补历史：测试可手动触发，不依赖真实 WebSocket / QQ。
     runHistoryCatchUp, historyCatchUpConfig, appendHistoryCatchupV2, fetchOneBotHistory,
     // 目的机制：测试可只读预览 / 手动触发 / 模拟回合回执（不连真 QQ）。
@@ -235,7 +251,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     voiceBudgetCheck, sendVoiceV2, sendVoiceForV2, assertOutboundAuditOk,
     setReady(value) { dshReady = value; },
     setPresets(value) { dshPresetIds = value; dshDefaultPreset = 'standard'; },
-    resetEpoch() { sessionEpoch++; },
+    resetEpoch() { sessions.invalidateAll(); },
   };
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
@@ -259,13 +275,13 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     isLoopbackBaseUrl,
     probeDshBaseUrl: async () => true,
     discoverDshBaseUrl: async () => null,
-    ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...selfIdentity, ...slang, ...sticker,
+    ...markdown, ...sensitive, ...wait, ...safeFetch, createDshEventHandler, runDshEventStream, createLearnerTurns, createTurnCompletion, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...fishGuard, ...tokenGuard,
     ...qqAt,
     ...modelOptions,
     ...dshModelFollow,
     ...commandSpam,
-    createOutbox,
+    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS,
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
@@ -277,11 +293,11 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...questionAnswers, ...ownerAudit, ...turnGuard, ...gateEvents,
     ...purposeEngine,
     ...conversationClosure,
-    ...sessionRollover,
+    createSessionRegistry,
     ...wakeBatch,
-    ...wakeFilter,
     ...addressee,
     ...channel,
+    createPromptQueue,
     ...monologueGuard,
     // 外挂识图：bridge 顶部 import 了 createCaptioner/normalizeCaptionConfig，
     // harness 是「剥 import + 注入全局」的模式，漏注册就会 ReferenceError。

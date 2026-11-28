@@ -1,7 +1,7 @@
 /**
  * 桥接状态映射回归：`dshReady` 必须原样透出。
  *
- * 背景（真发生过）：`status()` 从 `/api/status` 里挑了 root/dshBaseUrl/mode/… 却漏了
+ * 背景（真发生过）：`status()` 从 `/api/status` 里挑了 root/dshBaseUrl/… 却漏了
  * `dshReady`，而启动完成弹窗的判据是 `bridge.dshReady === true`，于是判据恒为
  * undefined —— 弹窗永远等满 180 秒，再误报「DSH 已打开，但桥接还在鉴权/等待连接」。
  * 这种「字段漏传」不会报错、不会崩，只会在用户面前显示错误结论，必须有断言钉住。
@@ -14,7 +14,6 @@ const ready = mapStatusPayload(
   {
     dshReady: true,
     dshBaseUrl: 'http://127.0.0.1:42212',
-    mode: 'reserved2',
     root: 'D:\\deepseekwork\\surfcore',
     snowluma: { connected: true, accountOnline: true, good: true },
     activity: '第一行\n第二行',
@@ -27,7 +26,6 @@ assert.equal(ready.running, true);
 assert.equal(ready.port, 3100);
 assert.equal(ready.pid, 123);
 assert.equal(ready.dshBaseUrl, 'http://127.0.0.1:42212');
-assert.equal(ready.mode, 'reserved2');
 assert.equal(ready.snowluma.connected, true);
 assert.equal(ready.activityTail, '第一行\n第二行');
 
@@ -50,7 +48,6 @@ assert.equal(mapStatusPayload({ dshReady: 1 }).dshReady, false);
 const empty = mapStatusPayload();
 assert.equal(empty.dshReady, false);
 assert.equal(empty.dshBaseUrl, null);
-assert.equal(empty.mode, null);
 assert.equal(empty.snowluma, null);
 assert.equal(empty.root, null);
 assert.equal(empty.activityTail, '');

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLearnerTurns } from '../src/bridge/learner-turns.js';
 import { createTurnCollector } from '../src/dsh-client.js';
 
 // 1) 正常顺序
@@ -34,10 +35,20 @@ const researchAt = bridge.indexOf('async function runSlangResearch');
 for (const [name, at] of [['extraction', extractionAt], ['research', researchAt]]) {
   assert.ok(at > 0, `${name} 必须存在`);
   const section = bridge.slice(at, at + 2600);
-  assert.ok(section.indexOf('waitLearnerTurn(sessionId)') < section.indexOf('api.sessions.prompt'),
+  const registration = section.indexOf('learnerTurns.wait(sessionId)');
+  assert.ok(registration >= 0 && registration < section.indexOf('api.sessions.prompt'),
     `${name} 必须先注册 waiter 再发 prompt`);
   assert.ok(section.includes('turnWait.cancel()'), `${name} prompt 失败必须取消 waiter`);
 }
-assert.ok(bridge.includes("error.code = 'LEARNER_TURN_TIMEOUT'"), '超时必须有稳定 code');
+const learners = createLearnerTurns(() => createTurnCollector({ tolerantStart: true }));
+learners.follow('old');
+const waiting = learners.wait('old');
+learners.retire('old');
+learners.handle('old', { type: 'assistant/message', data: { turn: 2, message: { content: [{ type: 'text', text: '迟到答案' }] } } });
+learners.handle('old', { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } });
+assert.equal(await waiting, '迟到答案');
+assert.equal(learners.has('old'), false);
+learners.follow('new');
+await assert.rejects(learners.wait('new', 1), { code: 'LEARNER_TURN_TIMEOUT' });
 assert.ok(!bridge.includes('/会话|session|not found|404/i'), '超时不能再用泛化“会话”判死');
 console.log('✅ 黑话学习 turn 等待测试通过');

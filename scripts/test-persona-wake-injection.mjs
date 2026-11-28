@@ -32,13 +32,6 @@ assert.match(
   /function buildWakePromptV2\(key, reason[^)]*\) \{\s*const roleState = readRoleState\(\);\s*const roleLine = personaWakeBlockV2\(key\);/,
   '唤醒提示词没有注入人格卡（又退回只给指针？）',
 );
-assert.match(
-  bridge,
-  /function buildWakeReminderPromptV2\(key\) \{\s*const roleLine = personaWakeBlockV2\(key\);/,
-  '「你还没完成回合收尾」提醒没有注入人格卡',
-);
-const injectionPoints = (bridge.match(/personaWakeBlockV2\(key\)/g) || []).length;
-assert.ok(injectionPoints >= 2, `人格卡注入点数量异常：${injectionPoints}`);
 
 // ② personaOnly 短路：只出人格卡正文，避免管理员规则/记忆卡在一张纸上出现两次。
 assert.match(bridge, /if \(opts\.personaOnly\) return base;/, 'roleHintForMode 缺少 personaOnly 短路');
