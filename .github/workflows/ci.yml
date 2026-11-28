@@ -74,7 +74,15 @@ jobs:
 
       - name: Run plugin tests
         working-directory: plugins/surfcore
-        run: npm test
+        shell: pwsh
+        run: |
+          npm test 2>&1 | Tee-Object -FilePath plugin-test.log
+          $result = $LASTEXITCODE
+          if ($result -ne 0) {
+            $tail = (Get-Content plugin-test.log -Tail 26) -join "`n"
+            Write-Host ("::error title=Plugin tests::" + $tail.Replace('%', '%25').Replace("`n", '%0A'))
+          }
+          exit $result
 
       - name: Verify release manifest
         run: node scripts/release-manifest.mjs --verify-ref HEAD
