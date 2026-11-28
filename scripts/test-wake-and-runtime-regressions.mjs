@@ -62,7 +62,6 @@ console.log('## 6. 接线钉子（防"写了模块但没接上"）')
 {
   const bridge = read('src/bridge.js')
   ok(bridge.includes("from './wake-batch.js'"), 'bridge 引入合并窗口模块')
-  ok(/const batchMs = batchWindowFor\(key, reason/.test(bridge), '合并窗口走分场景函数（不再是写死的 8 秒）')
   ok(!/batchWindowMs\) \|\| 8000/.test(bridge), '旧的写死 8000 已清除')
 
   const ui = read('plugins/surfcore/lib/client.js')

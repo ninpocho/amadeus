@@ -21,7 +21,7 @@ assert.equal(decide('3', true), null);
 assert.equal(decide('1', true), 'ownerMention');
 assert.equal(decide('3', true, now + 86_400_000), 'atMention');
 
-const h = await bridgeHarness({ config: { socialV2: { groupParticipation: config } } });
+const h = await bridgeHarness({ config: { socialV2: { groupParticipation: { ...config, initialPercent: 100 } } } });
 try {
   const event = { user_id: 99, self_id: 17, group_id: 456, message_id: 1,
     message: [{ type: 'at', data: { qq: 17 } }] };
@@ -29,12 +29,17 @@ try {
   const st = h.getSocialV2State('group:456');
   assert.equal(st.unread.length, 1);
   assert.equal(st.pendingWakeTimer, null);
+  await h.handleIncoming('group', 456, { ...event, user_id: 42, message_id: 4, message: '普通消息' }, h.cfg);
+  assert.equal(st.pendingWakeReason, 'probability');
   await h.handleIncoming('group', 456, { ...event, user_id: 42, message_id: 2 }, h.cfg);
   assert.equal(st.pendingWakeReason, 'atMention');
   await h.handleIncoming('group', 456, { ...event, user_id: h.cfg.ownerQQ, message_id: 3 }, h.cfg);
   assert.equal(st.pendingWakeReason, 'ownerMention');
-  clearTimeout(st.pendingWakeTimer);
-  st.pendingWakeTimer = null;
+  // 走真实的合并计时器，验证最终 DSH prompt，而非只看暂存的原因。
+  const deadline = Date.now() + 8000;
+  while (!h.calls.prompts.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(h.calls.prompts.length, 1);
+  assert.equal(st.lastWakeReason, 'ownerMention');
   await h.deliverPrompt('group:456', '', { wakeReason: 'atMention' });
   h.recordSentMessagesV2('group:456', ['one', 'two']);
   h.recordSentMessagesV2('group:456', ['three']);

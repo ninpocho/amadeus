@@ -52,7 +52,7 @@ async function fixture(run, cfg = {}) {
 test('first reply does not wait out timeout when the snapshot message is already quiet', () => fixture(async ({ h, key, st, request, append }) => {
   append('a complete first message');
   st.lastIncomingAt = Date.now() - 10000; // batching and model reading already consumed the quiet window
-  await h.sendWakePromptV2(key, 'question');
+  await h.dispatchWakePrompt(key, 'question');
   const started = Date.now();
   const result = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100 });
   assert.equal(result.status, 200);
@@ -67,7 +67,7 @@ test('first reply does not wait out timeout when the snapshot message is already
 
 test('reply waits only for the remaining quiet time after model reading', () => fixture(async ({ h, key, st, request, append }) => {
   append('complete message');
-  await h.sendWakePromptV2(key, 'question');
+  await h.dispatchWakePrompt(key, 'question');
   st.lastIncomingAt = Date.now() - 600;
   const result = await request('wait', { purpose: 'reply', timeoutMs: 1500, quietMs: 800 });
   assert.equal(result.data.quiet, true);
@@ -76,7 +76,7 @@ test('reply waits only for the remaining quiet time after model reading', () => 
 
 test('a message between snapshot and wait is returned without duplicate snapshot content', () => fixture(async ({ h, key, st, request, append }) => {
   append('in snapshot');
-  await h.sendWakePromptV2(key, 'question');
+  await h.dispatchWakePrompt(key, 'question');
   append('arrived while model was thinking');
   st.lastIncomingAt = Date.now() - 1000;
   const result = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100, minNewMessages: 20 });
@@ -91,7 +91,7 @@ test('messages 等待要交回「本轮开始后、wait 之前」到的消息，
   // 本轮 snapshot 里已有一条（模型看过、水位=1），并标记本回合正在进行
   await h.ensureSession(key);
   append('snapshot message');
-  await h.sendWakePromptV2(key, 'question');
+  await h.dispatchWakePrompt(key, 'question');
   h.v2TurnStartAt.set(h.state.sessions[key], Date.now());
   // 模型还在跑本轮，这条到了 —— 属于 unread，但本轮还没看过
   append('arrived while this turn was running');
@@ -106,7 +106,7 @@ test('messages 等待要交回「本轮开始后、wait 之前」到的消息，
 test('工具返回要带 unseenCount/unreadNotice，提醒模型本轮还有没看的消息', () => fixture(async ({ h, key, st, request, get, append }) => {
   await h.ensureSession(key);
   append('snapshot message');
-  await h.sendWakePromptV2(key, 'question');
+  await h.dispatchWakePrompt(key, 'question');
   h.v2TurnStartAt.set(h.state.sessions[key], Date.now());
   await request('unread'); // 模型看过第 1 条
   append('arrived while running'); // 本轮期间到达，未看

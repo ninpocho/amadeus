@@ -160,7 +160,7 @@ await test('R3 命中唤醒限频时安排延后重试，不丢这一枪', async
     const st = h.getSocialV2State('group:456');
     st.wakeTimes.push(Date.now()); // 占满每分钟 1 次的窗口
     const before = h.calls.prompts.length;
-    await h.sendWakePromptV2('group:456', 'timeout');
+    await h.dispatchWakePrompt('group:456', 'timeout');
     assert.equal(h.calls.prompts.length, before, '限频期间不得立即投递');
     assert.ok(st.rateLimitRetryTimer, '必须安排延后重试（直接丢弃会让 timeout 唤醒永久消失）');
     clearTimeout(st.rateLimitRetryTimer);
@@ -180,17 +180,32 @@ await test('R4 timeout/replyCheck 类暂存唤醒按定时器语义补发', asyn
     st.wakeConfig.infinite = false;
     st.wakeConfig.sleepUntil = new Date(Date.now() - 1000).toISOString();
 
-    const result = h.replayPendingWakeReasonsV2('group:456');
-    assert.equal(result?.action, 'timer', 'timeout 必须走定时器补偿，而不是按未读判断');
+    h.wakeScheduler.onTurnEnd('group:456');
     // 到期定时器被补偿后应立即补一次 timeout 唤醒
     for (let i = 0; i < 40 && !h.calls.prompts.length; i += 1) await sleep(25);
     assert.equal(h.calls.prompts.length, 1, '到期的有限潜水必须补发一次 timeout 唤醒');
     const text = h.calls.prompts[0].content.map((c) => String(c?.text ?? '')).join('\n');
     assert.match(text, /有限潜水时间已到|睡眠时间已到/);
 
-    // 第二条 @ 与未读无关但对应消息已被处理 → 仍然按消息语义跳过
-    const second = h.replayPendingWakeReasonsV2('group:456');
-    assert.equal(second?.action, 'skipped', '已被当前回合处理的消息类唤醒仍然跳过');
+    assert.equal(st.pendingWakeTimer, null, '已确认的点名不会启动新的合并窗口');
+    assert.equal(st.pendingWakeReasons.length, 0);
+  } finally { await h.close(); }
+});
+
+await test('回合结束时只补仍未读的点名，一条较新的普通消息不能复活旧点名', async () => {
+  const h = await bridgeHarness();
+  try {
+    const key = 'group:456';
+    const st = h.getSocialV2State(key);
+    st.unread = [{ seq: 2 }];
+    h.wakeScheduler.defer(st, 'ownerMention', 1);
+    h.wakeScheduler.defer(st, 'atMention', 2);
+    h.wakeScheduler.onTurnEnd(key);
+    assert.equal(st.pendingWakeReason, 'atMention');
+    const deadline = Date.now() + 8000;
+    while (!h.calls.prompts.length && Date.now() < deadline) await sleep(25);
+    assert.equal(h.calls.prompts.length, 1);
+    assert.equal(st.lastWakeReason, 'atMention');
   } finally { await h.close(); }
 });
 

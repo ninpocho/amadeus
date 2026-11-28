@@ -455,14 +455,14 @@ await test('busy and rate-limited wake attempts preserve the current observation
   const originalPrompt = h.api.sessions.prompt;
   h.api.sessions.prompt = () => held.promise;
   const delivery = h.deliverPrompt(KEY, 'fixture');
-  await h.sendWakePromptV2(KEY, 'question');
+  await h.dispatchWakePrompt(KEY, 'question');
   checkObservation();
   held.resolve({ result: { ok: true, value: {} } });
   await delivery;
   h.api.sessions.prompt = originalPrompt;
   h.cfg.socialV2.wake.maxWakePerMinute = 1;
   st.wakeTimes = [Date.now()];
-  await h.sendWakePromptV2(KEY, 'question');
+  await h.dispatchWakePrompt(KEY, 'question');
   checkObservation();
   assert.equal(h.calls.prompts.length, 0);
 });
@@ -473,7 +473,7 @@ await test('a rejected prompt does not authorize the undelivered snapshot', asyn
     h.calls.prompts.push(params);
     return { result: { ok: false, error: { code: 'FIXTURE_REJECT', message: 'fixture rejection' } } };
   };
-  await h.sendWakePromptV2(KEY, 'question');
+  await h.dispatchWakePrompt(KEY, 'question');
   assert.equal(h.calls.prompts.length, 1);
   assert.equal((await request('mark-read', { body: { throughSeq: 1 } })).status, 400);
   assert.deepEqual(seqs(st.unread), [1]);
@@ -486,7 +486,7 @@ await test('a new arrival during prompt acceptance is not implicitly part of the
     append('arrived after snapshot construction');
     return { result: { ok: true, value: {} } };
   };
-  await h.sendWakePromptV2(KEY, 'question');
+  await h.dispatchWakePrompt(KEY, 'question');
   assert.equal((await request('mark-read', { body: { throughSeq: 2 } })).status, 400);
   assert.equal((await request('wake-config', { body: { throughSeq: 1, config: ACTIVE } })).status, 200);
   assert.deepEqual(seqs(st.unread), [2]);
@@ -499,7 +499,7 @@ await test('a retired prompt session cannot grant a receipt when its old accepta
     h.retireSession(KEY);
     return { result: { ok: true, value: {} } };
   };
-  await h.sendWakePromptV2(KEY, 'question');
+  await h.dispatchWakePrompt(KEY, 'question');
   assert.equal((await request('mark-read', { body: { throughSeq: 1 }, token: st.agentToken })).status, 400);
   assert.deepEqual(seqs(st.unread), [1]);
 });
@@ -509,7 +509,7 @@ await test('offline wake replay builds a fresh snapshot with the current session
   const originalToken = st.agentToken;
   append('queued initial message');
   h.setReady(false);
-  await h.sendWakePromptV2(KEY, 'question');
+  await h.dispatchWakePrompt(KEY, 'question');
   assert.equal(h.calls.prompts.length, 0);
   assert.equal((await request('mark-read', { body: { throughSeq: 1 } })).status, 400);
   h.retireSession(KEY);
@@ -532,7 +532,7 @@ await test('real wake delivery inlines compact messages with exact quote and med
     media: [{ kind: 'image', file: 'fixture-local-image', url: 'https://images.invalid/fixture-secret' }],
     forwards: ['fixture-forward-123'],
   });
-  await h.sendWakePromptV2(KEY, 'question');
+  await h.dispatchWakePrompt(KEY, 'question');
   assert.equal(h.calls.prompts.length, 1);
   const text = h.calls.prompts[0].content.filter((part) => part.type === 'text').map((part) => part.text).join('\n');
   assert.ok(text.includes('fixture-inline-content'));
@@ -571,7 +571,7 @@ await test('offline queued wakes respect pause and disable at dispatch without e
   append('queued while active');
   for (const policy of ['paused', 'disabled']) {
     h.setReady(false);
-    await h.sendWakePromptV2(KEY, 'question');
+    await h.dispatchWakePrompt(KEY, 'question');
     if (policy === 'paused') h.socialV2.paused = true;
     else h.cfg.socialV2.enabled = false;
     h.setReady(true);
