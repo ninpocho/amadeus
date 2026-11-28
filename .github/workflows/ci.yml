@@ -66,8 +66,9 @@ jobs:
         run: |
           if (Test-Path audit.log) {
             Get-Content audit.log -Tail 80 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-            Select-String -Path audit.log -Pattern '^FAILED ' | ForEach-Object {
-              Write-Host "::error title=Audit failure::$($_.Line)"
+            Select-String -Path audit.log -Pattern '^FAILED |^❌|^(?:\w*Error|AssertionError)\b' | ForEach-Object {
+              $message = $_.Line.Replace('%', '%25')
+              Write-Host "::error title=Audit failure::$message"
             }
           }
 
