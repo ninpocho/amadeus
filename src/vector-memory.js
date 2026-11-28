@@ -1,7 +1,7 @@
 /**
  * 向量记忆（独立系统）——纯逻辑 + 文件存储 + 本地 Embedding 服务客户端。
  *
- * 设计契约（与 docs/handoffs/2026-11-02-vector-memory-embedding-service.md 对齐）：
+ * 设计契约：
  *   · 记忆数据独立存放：`vector-memory.jsonl`（append-only），不复制/不迁移叙事记忆卡；
  *   · 向量索引独立存放：`vector-memory-index.bin` + `.json`，按 model_space 隔离；
  *   · 写入方只有插件宿主；QQ 桥接只读索引，不写任何向量记忆文件；

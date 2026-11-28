@@ -36,7 +36,7 @@ await withHarness({ ownerQQ: ADMIN.qq, admin: ADMIN }, async (h) => {
   assert.ok(wake.includes(ADMIN.qq), '唤醒提示要认出管理员 QQ');
   assert.ok(wake.includes('主人'), '唤醒提示要用管理员称呼');
   // 2026-10-23：她把群里转发的「她在别的群的聊天记录」说成了自己在别处说过的话。
-  // 唤醒 prompt 每轮都要带【来源判断】，否则模型只按内容相似度猜来源（PITFALLS #40）。
+  // 唤醒 prompt 每轮都要带【来源判断】，否则模型只按内容相似度猜来源。
   assert.ok(wake.includes('【来源判断】'), '唤醒提示必须带来源判断块');
   assert.ok(wake.includes('合并转发 / 聊天记录 = QQ 聊天内容'), '来源判断块要明确合并转发属于 QQ');
 

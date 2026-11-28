@@ -703,7 +703,7 @@ export function createVoicePacks(cfg) {
   async function list() {
     const state = await readState(cfg);
     const packs = await Promise.all(manifests(cfg).map(statusOne));
-    // 云端包装好但凭据没填全：给设置页一个明确信号（新装不再预置任何凭据，见 PITFALLS #79）。
+    // 云端包装好但凭据没填全：给设置页一个明确信号（新装不再预置任何凭据，见 docs/PITFALLS.md）。
     const withNeeds = await Promise.all(packs.map(async (p) => {
       if (p.id !== 'voice-cloud' || !p.installed) return p;
       const c = await readCloudConfig(p.id).catch(() => null);
@@ -798,7 +798,7 @@ async function install(id, { force = false, mirror = '', jobs = 0 } = {}) {
         // 仓库里只有 config.example.toml（真实配置不入库）：装完先复制成 config.toml，
         // 否则 voxd 起不来、用户看到"包里没有 config.toml"。
         // 新装还会清空预置凭据——打包者可能把自己的火山 key 留在了包里，
-        // 不能让用户拿我们的额度计费（PITFALLS #79）。
+        // 不能让用户拿我们的额度计费（见 docs/PITFALLS.md）。
         const conf = await ensurePackConfig(dir, { hadOwnConfig });
         if (conf.created) rec.phase = '生成配置';
         if (conf.sanitized) rec.phase = '清空预置凭据（需自己填密钥）';

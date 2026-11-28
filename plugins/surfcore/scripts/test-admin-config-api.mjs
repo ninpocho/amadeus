@@ -4,7 +4,7 @@
  * 为什么需要它：管理员卡片是「一处改，两处写」——
  *   unified.admin（唯一真相） → config.json ownerQQ。
  * 只测纯函数不够：handler 读文件、合并默认值、落盘的实际顺序出过错
- * （合并默认值后的空串把旧 owner 覆盖掉，见 PITFALLS #12）。
+ * （合并默认值后的空串会覆盖旧 owner）。
  *
  * 做法：SURFCORE_ROOT / DSH_HOME 指向临时目录，再 import index.js；
  * 通过真实路由发 GET/POST，最后读两份文件断言。

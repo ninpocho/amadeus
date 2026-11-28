@@ -891,7 +891,7 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
     //   groups  → 按群拦：整个群不响应（即使它在白名单里）；
     //   private → 按私聊对象拦。
     // 以前 deny.private / deny.groups 藏在「黑名单（高级）」折叠组里，和白名单隔着好几屏；
-    // 现在统一收到这张卡，和 allow.* 一一对应，同一份数据只留一处可改（PITFALLS #27 的教训）。
+    // 现在统一收到这张卡，和 allow.* 一一对应，同一份数据只留一处可改。
     function BlacklistCard({ deny = {}, ownerQQ = "", onDenyChange }) {
       const people = Array.isArray(deny?.users) ? deny.users.map(String) : [];
       const groups = Array.isArray(deny?.groups) ? deny.groups.map(String) : [];

@@ -1017,7 +1017,7 @@ function loadConfig() {
         wakeMessageLimit: 12,
         wakeRecentLimit: 4,
         wakeMaxChars: 6000,
-        // 唤醒快照从"最近"往回取：更早的未读折叠成一条计数（PITFALLS #76）。
+        // 唤醒快照从"最近"往回取：更早的未读折叠成一条计数（见 docs/PITFALLS.md）。
         // false = 恢复旧行为（从最早未读开始塞，积压时会先回老消息）。
         wakeFoldOld: true,
         // ── 会话滚动（2026-11-04）────────────────────────────────────────────
@@ -13758,7 +13758,7 @@ async function main() {
     const maxChars = bounded('wakeMaxChars', 6000, 500, 20000);
     const maxUnread = bounded('wakeMessageLimit', 12, 1, 100);
     const maxRecent = bounded('wakeRecentLimit', 4, 0, 20);
-    // 2026-10-26：**从最近往回看**（PITFALLS #76）。
+    // 2026-10-26：**从最近往回看**（见 docs/PITFALLS.md）。
     // 旧版是 `st.unread.slice(0, maxUnread)`（最早的在前）：群里积压一多，被 @ 叫醒时
     // 她先看到的是十几条老消息、最新那条（也就是叫她的那条）反而进不了快照 ——
     // 表现就是"一进来先回老远的消息"。
@@ -13905,7 +13905,7 @@ async function main() {
     const roleState = readRoleState();
     const roleLine = personaWakeBlockV2(key);
     const identityLine = selfIdentityTextV2();
-    // 每次唤醒都交代「什么内容属于哪个平台」（PITFALLS #40）。
+    // 每次唤醒都交代「什么内容属于哪个平台」（见 docs/PITFALLS.md）。
     const provenanceLine = buildProvenanceBlock();
     // 管理员规则：reserved2 不常驻完整人格卡，只靠 qq_get_prompt 带出会让
     // 「对管理员温柔/不许回嘴」变成看运气 ✗ → 每次醒来第一屏都放一条（compact）。

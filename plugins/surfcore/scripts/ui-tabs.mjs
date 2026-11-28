@@ -8,7 +8,7 @@ import { discoverDshBaseUrl } from '../../../src/dsh-port.js';
 
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const PORT = 9226;
-// 端口会漂移（PITFALLS #5）：优先 DSH_URL，其次自动发现，最后才用旧默认值。
+// 端口会漂移（见 docs/PITFALLS.md）：优先 DSH_URL，其次自动发现，最后才用旧默认值。
 const DSH = process.env.DSH_URL || await discoverDshBaseUrl() || 'http://127.0.0.1:3080';
 const PROFILE = path.join(os.tmpdir(), `dsh-ui-tabs-${Date.now()}`);
 const OUT_DIR = path.join(import.meta.dirname, '..', 'docs');

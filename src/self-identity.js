@@ -65,7 +65,7 @@ const PROVENANCE_RULES = [
 
 /**
  * 只注入「来源判断」规则（不含身份锚点）。
- * 见 PITFALLS #40。
+ * 见 docs/PITFALLS.md。
  */
 export function buildProvenanceBlock() {
   return ['【来源判断】', ...PROVENANCE_RULES, ''].join('\n') + '\n';
