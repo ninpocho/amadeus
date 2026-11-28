@@ -193,21 +193,53 @@ await test('R5 未跟踪的 turn/end 不留下 collector（否则会话永久繁
     const sid = 'fixture-session';
 
     // ① 只有 turn/end（重连快照没带上 turn/start）
-    const orphan = h.trackTurnEvent(sid, { type: 'turn/end', data: { turn: 7, reason: { kind: 'completed' } } });
-    assert.equal(orphan.ended, null);
-    assert.equal(h.collectors.has(sid), false, '孤儿 turn/end 不得留下 collector');
+    const orphan = h.turnTracker.handleEvent(sid, { type: 'turn/end', data: { turn: 7, reason: { kind: 'completed' } } });
+    assert.equal(orphan, null);
+    assert.equal(h.turnTracker.has(sid), false, '孤儿 turn/end 不得留下 collector');
 
     // ② 只有 assistant/message（第一条事件不是 turn/start）
-    h.trackTurnEvent(sid, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'hi' }] } } });
-    assert.equal(h.collectors.has(sid), false, '非 turn/start 的首条事件不得创建 collector');
+    h.turnTracker.handleEvent(sid, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'hi' }] } } });
+    assert.equal(h.turnTracker.has(sid), false, '非 turn/start 的首条事件不得创建 collector');
 
     // ③ 正常回合仍然要能收集到文本并收尾
-    h.trackTurnEvent(sid, { type: 'turn/start', data: { turn: 9 } });
-    assert.equal(h.collectors.has(sid), true, 'turn/start 必须建立 collector');
-    h.trackTurnEvent(sid, { type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: '回复内容' }] } } });
-    const done = h.trackTurnEvent(sid, { type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } });
-    assert.equal(done.ended?.text, '回复内容', '正常回合的文本必须被收集');
-    assert.equal(h.collectors.has(sid), false, '正常回合结束后 collector 必须清理');
+    h.turnTracker.handleEvent(sid, { type: 'turn/start', data: { turn: 9 } });
+    assert.equal(h.turnTracker.has(sid), true, 'turn/start 必须建立 collector');
+    h.turnTracker.handleEvent(sid, { type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: '回复内容' }] } } });
+    const done = h.turnTracker.handleEvent(sid, { type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } });
+    assert.equal(done?.text, '回复内容', '正常回合的文本必须被收集');
+    assert.equal(h.turnTracker.has(sid), false, '正常回合结束后 collector 必须清理');
+  } finally { await h.close(); }
+});
+
+await test('回合发送结果只认匹配的成功回执，重连恢复进行中的调用', async () => {
+  const h = await bridgeHarness();
+  try {
+    const tracker = h.turnTracker;
+    const sid = 'qq-session';
+    const start = { type: 'turn/start', data: { turn: 1 } };
+    const end = { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } };
+    const call = { type: 'tool/call', data: { turn: 1, callId: 'send', name: 'mcp__snowluma__qq_reply' } };
+    const result = isError => ({ type: 'tool/result', data: { turn: 1, message: { source: { callId: 'send' }, isError } } });
+    tracker.handleEvent(sid, start);
+    tracker.handleEvent(sid, call);
+    tracker.handleEvent(sid, result(true));
+    tracker.handleEvent(sid, result(false));
+    assert.equal(tracker.handleEvent(sid, end).sendToolSucceeded, false);
+
+    tracker.restore(sid, [start, end]);
+    assert.equal(tracker.has(sid), false);
+    tracker.restore(sid, [start, { type: 'event', event: call }]);
+    tracker.handleEvent(sid, result(false));
+    assert.equal(tracker.handleEvent(sid, end).sendToolSucceeded, true);
+
+    for (const discard of [() => tracker.discardSession(sid), () => tracker.clear()]) {
+      tracker.handleEvent(sid, start);
+      tracker.handleEvent(sid, call);
+      discard();
+      tracker.handleEvent(sid, start);
+      tracker.handleEvent(sid, result(false));
+      assert.equal(tracker.handleEvent(sid, end).sendToolSucceeded, false);
+    }
   } finally { await h.close(); }
 });
 

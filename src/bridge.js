@@ -16,6 +16,7 @@ import { extractPresetPrefix, presetPromptBlockers, presetPromptWarnings, render
 import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from './role-card.js';
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
+import { createTurnTracker } from './bridge/turn-tracker.js';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 import { SENSITIVE_RE, SECRET_TOKEN_RE } from './sensitive.js';
@@ -2888,11 +2889,7 @@ async function main() {
   function followsDefaultModel() {
     return cfg.dsh?.followDefaultModel !== false;
   }
-  const collectors = new Map(); // sessionId -> turn collector
-  const sendToolSucceededSessions = new Set(); // sessionId：当前 turn 内 MCP 发送类工具至少成功一次
-  const v2TurnStartAt = new Map(); // sessionId -> timestamp：reserved2 turn 开始时间，用于判断是否“无行动”
-  const toolCallNames = new Map(); // sessionId -> Map<callId, toolName>：用于结果日志关联工具名
-  const pendingSendToolCalls = new Map(); // sessionId -> Set<callId>：等待 tool/result 的发送类调用
+  const turnTracker = createTurnTracker(createTurnCollector, isSendToolName, log);
   // reserved2 防“忘记设置唤醒条件”：key -> 当前是否等待 AI 处理唤醒回合 / 本回合已更新唤醒配置 / 连续未设置次数
   const pendingWakeKeys = new Set();
   // key -> 开始等待的时间戳（带租约）：正在执行 qq_wait_for_messages 长轮询的会话，防止同一会话并发挂起。
@@ -2910,14 +2907,6 @@ async function main() {
    * 这里给足余量；超过就认为上一次是异常退出留下的残留，允许新的等待接管。
    */
   const ACTIVE_WAIT_LEASE_MS = 15 * 60 * 1000;
-  /**
-   * 回合判忙租约：只要 `turn/start` 的结束信号（turn/end）丢了，会话就会**永久**判忙，
-   * 之后所有唤醒只进 pendingWakeReasons、QQ 上表现为「它不理我了」，只能重启（issue #11/#23/#26/#19）。
-   * 正常回合 1~3 分钟，最长工具调用（DSH 的 toolCallTimeoutMs）≈12 分钟，15 分钟足以覆盖任何
-   * **还活着**的回合。过期只是不再判忙：collector 本身保留，真回复照常 flush，只是允许新唤醒排队。
-   */
-  const TURN_BUSY_LEASE_MS = 15 * 60 * 1000;
-  const turnLeaseNoted = new Set(); // 租约过期的日志去重（每个 session 只记一次）
   const pendingWakeLeaseTimers = new Map(); // key -> timeout：防止 accepted 但无 turn/end 的唤醒把 key 永久标记为 busy
   // 启动审计：多个 QQ 会话不能共用同一个 DSH sessionId，否则上下文会串成「一个会话」。
   const sessionAudit = dedupeSessionMappings(state.sessions);
@@ -3031,52 +3020,10 @@ async function main() {
         provider: known?.provider ?? cfg.dsh?.provider
       });
       tokenLedger.ingestSnapshotRecords({ sessionId, records: snapshot.records });
-      rebuildInFlightCollector(sessionId, snapshot.records);
+      turnTracker.restore(sessionId, snapshot.records);
     } catch (error) {
       log('token 账本：处理会话快照失败', error?.message ?? error);
     }
-  }
-
-  /**
-   * 重连后重建「断线时正在跑的那个回合」的 collector。
-   *
-   * 为什么必须有这一步：`pumpMux` 的 finally 会在断线时清空 `collectors`（否则重连后
-   * 旧状态会让回复重复累加）。而重连时 DSH **只**通过开场快照重放历史 —— 快照被刻意
-   * 排除在事件通道之外（否则历史回合会被当成新回合重复发送）。于是断线前发出的
-   * `turn/start` 再也补不回来：重连后到达的 live `turn/end` 找不到对应回合，
-   * `createTurnCollector.push()` 返回 null ⇒ **这一轮的回复被静默丢弃**（QQ 上没消息、
-   * 日志里没记录、token 却照付）。
-   *
-   * 修法：只把「有 turn/start 但没有 turn/end」的回合重放进 collector ——
-   * 这些正是断线那一刻仍在进行的回合。已结束的回合一律不喂，所以不会重复回复。
-   */
-  function rebuildInFlightCollector(sessionId, records) {
-    if (!Array.isArray(records) || !records.length) return;
-    const eventOf = (entry) => (entry?.type === 'event' ? entry.event : entry);
-    const open = new Set();
-    for (const entry of records) {
-      const event = eventOf(entry);
-      if (event?.type === 'turn/start') open.add(event.data?.turn);
-      else if (event?.type === 'turn/end') open.delete(event.data?.turn);
-    }
-    if (!open.size) return;
-    const collector = createTurnCollector();
-    let restored = 0;
-    for (const entry of records) {
-      const event = eventOf(entry);
-      // 只回放未结束回合的文本来源：turn/start 建立回合，assistant/message 累积文本。
-      if (event?.type !== 'turn/start' && event?.type !== 'assistant/message') continue;
-      if (!open.has(event.data?.turn)) continue;
-      collector.push(event);
-      restored += 1;
-    }
-    if (!restored) return;
-    collectors.set(sessionId, collector);
-    // 恢复出来的回合也必须带起始时间，否则租约对它无从生效 —— 这正是
-    // 「DSH 重启后忙标记永不复位」的那条路径（issue #19）。不知道真实起点时按现在算：
-    // 活着的回合会在 turn/end 清掉；真丢了的回合最多再忙一个租约期就自动解除。
-    if (!v2TurnStartAt.has(sessionId)) v2TurnStartAt.set(sessionId, Date.now());
-    log(`重连后恢复了进行中的回合（${sessionId}，turn ${[...open].join(',')}）`);
   }
 
   // 唤醒“防卡死”租约：正常应在 turn/end 时删除 pendingWakeKeys；若 DSH 接受了但一直没回合结束，
@@ -3338,15 +3285,10 @@ async function main() {
     // 但从未成功建过会话的 key 同样会留下限流时间戳与失败标记。
     forgetConversationCaches(key);
     if (!sessionId) return;
-    collectors.delete(sessionId);
+    turnTracker.discardSession(sessionId);
     sessionModels.delete(sessionId);
     modelAppliedSessions.delete(sessionId);
     modelAppliedKeys.delete(sessionId);
-    sendToolSucceededSessions.delete(sessionId);
-    pendingSendToolCalls.delete(sessionId);
-    v2TurnStartAt.delete(sessionId);
-    turnLeaseNoted.delete(sessionId);
-    toolCallNames.delete(sessionId);
     silentTurns.delete(sessionId);
     // 退役的会话要退订：否则 _desiredFollows 只增不减，每次重连都会为它重开一条
     // follow 流并重发一整份历史快照（内存与重连延迟都随会话数线性增长）。
@@ -5617,12 +5559,7 @@ async function main() {
               sessionModels.delete(sid);
               modelAppliedSessions.delete(sid);
               modelAppliedKeys.delete(sid);
-              collectors.delete(sid);
-              v2TurnStartAt.delete(sid);
-              turnLeaseNoted.delete(sid);
-              toolCallNames.delete(sid);
-              pendingSendToolCalls.delete(sid);
-              sendToolSucceededSessions.delete(sid);
+              turnTracker.discardSession(sid);
               // 订阅也要退掉，否则它会在每次重连时被重新 follow 并重发整份快照。
               api.events.forget?.(sid);
             }
@@ -7072,7 +7009,7 @@ async function main() {
           // 回合外调用 wait 时仍按旧语义（只等请求之后的新消息），
           // 避免把历史未读一次性倒给一个还没开始处理它们的回合。
           const turnSid = state.sessions[key];
-          const turnActive = Boolean(turnSid) && Number(v2TurnStartAt.get(turnSid)) > 0;
+          const turnActive = turnTracker.has(turnSid);
           const canReadHistory = v2ToolEnabled('getUnread') || v2ToolEnabled('getRecent');
           const agentWait = Boolean(req.headers['x-agent-token']);
           const readThroughAtStart = readThroughSeqV2(st);
@@ -8017,11 +7954,7 @@ async function main() {
           delete state.freshOwner;
           delete state.ownerResetBoundary;
           state.sessionPolicies = {};
-          collectors.clear();
-          sendToolSucceededSessions.clear();
-          pendingSendToolCalls.clear();
-          v2TurnStartAt.clear();
-          toolCallNames.clear();
+          turnTracker.clear();
           saveState();
           try { fs.writeFileSync(ACTIVITY_LOG, ''); } catch {}
           log(`控制台：已清空 QQ 聊天工作区（停止 ${stoppedCount} 个、归档 ${archivedCount} 个会话，映射与活动日志已清空）`);
@@ -12697,10 +12630,7 @@ async function main() {
     if (status === 'running') return 'promptRunning';
     if (status === 'queued') return 'promptQueued';
     const sid = state.sessions[key];
-    if (sid) {
-      const startedAt = Number(v2TurnStartAt.get(sid));
-      if (Number.isFinite(startedAt) && startedAt > 0 && Date.now() - startedAt < TURN_BUSY_LEASE_MS) return 'turn';
-    }
+    if (sid && turnTracker.isBusy(sid)) return 'turn';
     return 'unknown';
   }
 
@@ -12709,21 +12639,7 @@ async function main() {
     if (pendingWakeKeys.has(key)) return true;
     if (promptQueue.status(key) !== 'idle') return true;
     const sid = state.sessions[key];
-    if (!sid) return false;
-    // 回合只按「起始时间 + 租约」判忙，**不再**只看 Map 里有没有键：
-    //   · 有 collector 但没起始时间（杂散事件重建出来的）→ 无法证明还活着，不判忙；
-    //   · 起始时间超过租约（turn/end 丢了 / DSH 重启把回合丢了）→ 不判忙；
-    // collector 保留，所以万一回合其实还活着，它的回复仍会被 flush，只是允许新唤醒排队。
-    const startedAt = Number(v2TurnStartAt.get(sid));
-    const hasTurn = Number.isFinite(startedAt) && startedAt > 0;
-    const collector = collectors.has(sid);
-    if (!hasTurn) return false;
-    if (Date.now() - startedAt < TURN_BUSY_LEASE_MS) return true;
-    if (collector && !turnLeaseNoted.has(sid)) {
-      turnLeaseNoted.add(sid);
-      log(`[reserved2] 回合判忙租约已过期（${sid}，起始 ${Math.round((Date.now() - startedAt) / 60000)} 分钟前），解除忙碌；collector 保留，迟到回复仍会 flush`);
-    }
-    return false;
+    return turnTracker.isBusy(sid);
   }
 
   // ── 上线补历史消息（socialV2.history） ──────────────────────────────────
@@ -13591,34 +13507,6 @@ async function main() {
 
   // DSH 事件流 → QQ
 
-  /**
-   * 把一条 session/event 喂给该会话的 turn collector，并维护 collectors 的生命周期。
-   *
-   * 两条不变量（都曾被真实故障踩过）：
-   *   ① 只为 turn/start 建 collector —— 任何事件都建的话，一条重连后补发的
-   *      assistant/message 就会留下永不结束的空 collector，而「会话是否繁忙」正是按
-   *      collectors.has() 判断的 ⇒ 这个会话从此再也收不到唤醒；
-   *   ② turn/end 即使没有匹配的 turn/start（重连快照没带上）也要清掉已成空壳的
-   *      collector，否则同样会永久繁忙。
-   */
-  function trackTurnEvent(sessionId, event) {
-    let collector = collectors.get(sessionId);
-    if (!collector && event?.type === 'turn/start') {
-      collector = createTurnCollector();
-      collectors.set(sessionId, collector);
-    }
-    const ended = collector ? collector.push(event) : null;
-    if (ended) {
-      // 回合正常收尾：collector 立刻释放。v2TurnStartAt 留给调用方（无行动判定要用它），
-      // 调用方在 `if (ended)` 分支里用完再删。
-      collectors.delete(sessionId);
-    } else if (event?.type === 'turn/end' && (!collector || collector.size?.() === 0)) {
-      collectors.delete(sessionId);
-      v2TurnStartAt.delete(sessionId);
-      turnLeaseNoted.delete(sessionId);
-    }
-    return { collector, ended };
-  }
 
   // ── 回合安全控制器（L3 止血）─────────────────────────────────────────────
   // 只做三件事：步数、同一工具错误重复、回合内每日额度。
@@ -13696,7 +13584,7 @@ async function main() {
       stop = turnGuard.noteStep(sessionId);
     } else if (type === 'tool/result') {
       const callId = event.data?.message?.source?.callId;
-      const toolName = callId != null ? (toolCallNames.get(sessionId)?.get(String(callId)) ?? '') : '';
+      const toolName = turnTracker.toolName(sessionId, callId);
       const resultBlock = event.data?.message?.content?.[0];
       const resultError = event.data?.message?.isError === true || resultBlock?.isError === true;
       if (resultError) {
@@ -13799,38 +13687,14 @@ async function main() {
             }
             // 追踪当前 turn 是否成功调用过 MCP 发送类工具：
             if (!isCurrentSession(key, frame.sessionId)) continue;
-            // 只有“发送成功”才跳过自动转发；如果工具调用失败，仍允许 AI 的文本正常发出。
-            if (frame.event.type === 'turn/start') {
-              sendToolSucceededSessions.delete(frame.sessionId);
-              pendingSendToolCalls.delete(frame.sessionId);
-              v2TurnStartAt.set(frame.sessionId, Date.now());
-              turnLeaseNoted.delete(frame.sessionId);
-            }
             if (frame.event.type === 'tool/call') {
               const toolName = String(frame.event.data?.name ?? '');
-              const callId = frame.event.data?.callId;
               const args = sanitizeToolArgs(frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data);
               appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
-              if (callId != null) {
-                if (isSendToolName(toolName)) {
-                  let pending = pendingSendToolCalls.get(frame.sessionId);
-                  if (!pending) {
-                    pending = new Set();
-                    pendingSendToolCalls.set(frame.sessionId, pending);
-                  }
-                  pending.add(callId);
-                }
-                let nameMap = toolCallNames.get(frame.sessionId);
-                if (!nameMap) {
-                  nameMap = new Map();
-                  toolCallNames.set(frame.sessionId, nameMap);
-                }
-                nameMap.set(String(callId), toolName);
-              }
             }
             if (frame.event.type === 'tool/result') {
               const callId = frame.event.data?.message?.source?.callId;
-              const toolName = callId != null ? (toolCallNames.get(frame.sessionId)?.get(String(callId)) ?? '') : '';
+              const toolName = turnTracker.toolName(frame.sessionId, callId);
               const resultBlock = frame.event.data?.message?.content?.[0];
               const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
               const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
@@ -13843,28 +13707,10 @@ async function main() {
                 ok: !resultError,
                 error: errorText ? sanitizeToolArgs(errorText) : null
               });
-              if (callId != null) {
-                toolCallNames.get(frame.sessionId)?.delete(String(callId));
-                const pending = pendingSendToolCalls.get(frame.sessionId);
-                if (pending?.has(callId)) {
-                  pending.delete(callId);
-                  if (pending.size === 0) pendingSendToolCalls.delete(frame.sessionId);
-                  if (!resultError) {
-                    sendToolSucceededSessions.add(frame.sessionId);
-                  }
-                }
-              }
             }
-            // collector 生命周期见 trackTurnEvent()：只为 turn/start 建、空壳 turn/end 即清。
-            const { ended } = trackTurnEvent(frame.sessionId, frame.event);
+            const ended = turnTracker.handleEvent(frame.sessionId, frame.event);
             if (ended) {
-              v2TurnStartAt.delete(frame.sessionId);
-              collectors.delete(frame.sessionId);
-              turnLeaseNoted.delete(frame.sessionId);
-              const sendToolSucceeded = sendToolSucceededSessions.has(frame.sessionId);
-              sendToolSucceededSessions.delete(frame.sessionId);
-              pendingSendToolCalls.delete(frame.sessionId);
-              toolCallNames.delete(frame.sessionId);
+              const { sendToolSucceeded } = ended;
               // 目的机制：先把「这一枪到底发没发 / 她写了什么目的」记下来，再走正常收尾。
               try { notePurposeTurnEnded(frame.sessionId, ended, sendToolSucceeded); } catch (error) {
                 log(`[目的] 回合回执异常：${error?.message ?? error}`);
@@ -14007,12 +13853,8 @@ async function main() {
       } finally {
         // WebSocket 正常关闭和异常中断都会走到这里；必须清掉旧 turn 相关状态，
         // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
-        collectors.clear(); // 清除旧 turn collector，避免重连后残留导致重复累加
+        turnTracker.clear();
         silentTurns.clear(); // 清除未消费的摘要静默名额，避免重连后吞掉正常回复
-        sendToolSucceededSessions.clear();
-        pendingSendToolCalls.clear();
-        v2TurnStartAt.clear();
-        toolCallNames.clear();
         pendingWakeKeys.clear();
         clearAllPendingWakeLeases();
         // 长轮询（qq_wait_for_messages）的租约也要清：它的 req.on('close') 在事件流

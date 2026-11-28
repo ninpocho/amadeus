@@ -89,7 +89,7 @@ test('messages 等待要交回「本轮开始后、wait 之前」到的消息，
   await h.ensureSession(key);
   append('snapshot message');
   await h.dispatchWakePrompt(key, 'question');
-  h.v2TurnStartAt.set(h.state.sessions[key], Date.now());
+  h.turnTracker.handleEvent(h.state.sessions[key], { type: 'turn/start', data: { turn: 1 } });
   // 模型还在跑本轮，这条到了 —— 属于 unread，但本轮还没看过
   append('arrived while this turn was running');
   const started = Date.now();
@@ -104,7 +104,7 @@ test('工具返回要带 unseenCount/unreadNotice，提醒模型本轮还有没�
   await h.ensureSession(key);
   append('snapshot message');
   await h.dispatchWakePrompt(key, 'question');
-  h.v2TurnStartAt.set(h.state.sessions[key], Date.now());
+  h.turnTracker.handleEvent(h.state.sessions[key], { type: 'turn/start', data: { turn: 1 } });
   await request('unread'); // 模型看过第 1 条
   append('arrived while running'); // 本轮期间到达，未看
   const state = await get('state');

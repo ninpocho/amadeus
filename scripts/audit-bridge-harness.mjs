@@ -13,6 +13,7 @@ import * as sensitive from '../src/sensitive.js';
 import * as wait from '../src/v2-wait.js';
 import * as safeFetch from '../src/safe-fetch.js';
 import * as groupParticipation from '../src/conversation-policy/group-participation.js';
+import { createTurnTracker } from '../src/bridge/turn-tracker.js';
 import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
 import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
@@ -221,14 +222,14 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
     currentRoleHint, currentRoleHintV2, adminPromptLine, ownerMessageTag,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
-    modeAllowed, trackTurnEvent, wakeScheduler, collectors, settingFromDshNamespace, selfIdentityTextV2,
+    modeAllowed, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
     // 人的黑名单（deny.users）：入站按发送者拦截，见 test-blacklist.mjs
     senderBlocked, handlePokeNotice,
     getInitialPrompt, setInitialPrompt, loadInitialPrompts, formatInitialPromptV2,
     initialPrompts, initialPromptMaxChars,
     extractMediaFromSegments, segmentsToText, fetchOneBotImage, fetchMediaData, resolveMediaList,
     messageMediaStore, emojiCdnCandidates, getImageDimensions, acceptImageBuffer, MAX_MEDIA_BYTES, bot,
-    isConversationBusyV2, v2TurnStartAt, turnLeaseNoted, TURN_BUSY_LEASE_MS,
+    isConversationBusyV2,
     setSnowlumaHealth(patch = {}) { Object.assign(snowlumaHealth, patch); },
     setSelfIdentity(display, id) {
       selfDisplayName = String(display ?? '');
@@ -270,7 +271,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     isLoopbackBaseUrl,
     probeDshBaseUrl: async () => true,
     discoverDshBaseUrl: async () => null,
-    ...markdown, ...sensitive, ...wait, ...safeFetch, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
+    ...markdown, ...sensitive, ...wait, ...safeFetch, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...fishGuard, ...tokenGuard,
     ...qqAt,
     ...modelOptions,

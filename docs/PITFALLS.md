@@ -5,6 +5,10 @@
 
 ---
 
+## DSH 回合结束事件迟到
+
+桥接判忙看回合租约，租约过期后仍保留文本与工具回执，等匹配的结束事件到达再结算。修改判忙或重连接线后，用 `node scripts/test-issue-regressions.mjs` 和 `npm run test:regressions` 验证迟到回复与发送记录的释放。
+
 ## 私聊纯引用消息可能缺少 self_id
 
 引用查询和引用目标判断都需要识别机器人账号。事件缺少 `self_id` 时，两处均使用桥接记录的 `selfUserId`。修改入站代码后可运行 `node scripts/test-media-search.mjs` 验证纯引用消息的投递。

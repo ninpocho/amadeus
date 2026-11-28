@@ -36,26 +36,16 @@ await test('#11/#19 回合判忙：无起始时间的残留 collector 不再永�
   try {
     h.state.sessions[KEY] = SID;
     const st = h.getSocialV2State(KEY);
-    const collector = { push() { return true; }, size() { return 1; } };
+    const start = { type: 'turn/start', data: { turn: 1 } };
+    assert.equal(h.isConversationBusyV2(KEY, st), false);
+    h.turnTracker.handleEvent(SID, start);
+    assert.equal(h.isConversationBusyV2(KEY, st), true);
+    h.turnTracker.clear();
+    h.turnTracker.handleEvent(SID, start, Date.now() - 16 * 60_000);
+    assert.equal(h.isConversationBusyV2(KEY, st), false);
+    const ended = h.turnTracker.handleEvent(SID, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+    assert.equal(ended.turn, 1, '租约过期后仍可接收迟到的结束事件');
 
-    assert.equal(h.isConversationBusyV2(KEY, st), false, '空状态不忙');
-
-    h.collectors.set(SID, collector);
-    assert.equal(h.isConversationBusyV2(KEY, st), false, '只有 collector、没有起始时间 → 不判忙（旧版这里永久忙）');
-
-    h.v2TurnStartAt.set(SID, Date.now());
-    assert.equal(h.isConversationBusyV2(KEY, st), true, '回合刚开始必须判忙');
-
-    h.v2TurnStartAt.set(SID, Date.now() - (h.TURN_BUSY_LEASE_MS + 60_000));
-    assert.equal(h.isConversationBusyV2(KEY, st), false, '超过租约必须解除忙碌');
-    assert.equal(h.collectors.has(SID), true, '租约过期不能丢掉 collector（迟到回复仍要 flush）');
-
-    h.v2TurnStartAt.delete(SID);
-    h.collectors.delete(SID);
-    h.v2TurnStartAt.set(SID, Date.now());
-    assert.equal(h.isConversationBusyV2(KEY, st), true, '只有起始时间（collector 还没建）也算回合在进行');
-
-    h.v2TurnStartAt.delete(SID);
     const delivery = h.deliverPrompt(KEY, 'fixture');
     assert.equal(h.isConversationBusyV2(KEY, st), true, 'prompt 在途仍算忙');
     await delivery;
