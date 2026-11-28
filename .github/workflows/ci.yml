@@ -55,7 +55,21 @@ jobs:
 
       # test:audit includes the bridge regression suite.
       - name: Run audit suite
-        run: npm run test:audit
+        shell: pwsh
+        run: |
+          npm run test:audit 2>&1 | Tee-Object -FilePath audit.log
+          exit $LASTEXITCODE
+
+      - name: Report audit failures
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path audit.log) {
+            Get-Content audit.log -Tail 80 | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            Select-String -Path audit.log -Pattern '^FAILED ' | ForEach-Object {
+              Write-Host "::error title=Audit failure::$($_.Line)"
+            }
+          }
 
       - name: Run plugin tests
         working-directory: plugins/surfcore
