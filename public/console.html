@@ -2949,7 +2949,7 @@ async function refreshSessions() {
       const isP = x.key.startsWith('private:');
       const type = isP ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>';
       const ownerTag = x.owner ? ' <span class="pill r">管理员</span>' : '';
-      html += `<tr><td>${esc(x.key)}${ownerTag}</td><td><code>${esc(x.sessionId)}</code></td><td>${type}</td><td><button class="small" data-reset-key="${esc(x.key)}">清除上下文</button></td></tr>`;
+      html += `<tr><td>${esc(x.key)}${ownerTag}</td><td><code>${esc(x.sessionId)}</code></td><td>${type}</td><td>${isP && x.owner ? `<button class="small" data-reset-key="${esc(x.key)}">重置私聊</button>` : ''}</td></tr>`;
     }
     box.innerHTML = html + '</table>';
     box.querySelectorAll('[data-reset-key]').forEach(btn => btn.addEventListener('click', async () => {

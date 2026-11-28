@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-platform-host-'));
@@ -23,6 +24,15 @@ fs.writeFileSync(path.join(stateDir, 'config.json'), `${JSON.stringify({
   platforms: { start: { qq: false } },
 }, null, 2)}\n`, 'utf8');
 
+// stop-selected probes the bridge root and port independently of DSH_HOME.
+const probe = net.createServer();
+await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+const consolePort = probe.address().port;
+await new Promise((resolve) => probe.close(resolve));
+fs.mkdirSync(path.join(tmp, 'src'));
+fs.writeFileSync(path.join(tmp, 'src', 'bridge.js'), '');
+fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({ consolePort }));
+process.env.SURFCORE_ROOT = tmp;
 process.env.DSH_HOME = tmp;
 process.env.USERPROFILE = tmp;
 process.env.SURFCORE_SKIP_AUTOSTART = '1';

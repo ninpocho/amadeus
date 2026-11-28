@@ -48,7 +48,7 @@ import * as vectorMemory from '../src/vector-memory.js';
 import * as characterStore from '../src/character-persona.js';
 import * as historyCatchup from '../src/history-catchup.js';
 import * as purposeEngine from '../src/purpose-engine.js';
-import * as sessionRollover from '../src/session-rollover.js';
+import { createSessionRegistry } from '../src/bridge/session-registry.js';
 import * as wakeBatch from '../src/wake-batch.js';
 import * as wakeFilter from '../src/wake-filter.js';
 import * as addressee from '../src/addressee.js';
@@ -201,7 +201,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   source = source.slice(0, source.indexOf("process.on('SIGINT'"));
   source = source.replace('  bot.onPrivateMessage(async (event) => {', `
   return {
-    ensureSession, ensureSlangLearnerSession, resolvePresetName, deliverPrompt, promptQueue,
+    ensureSession, ensureSlangLearnerSession, resolvePresetName, resetOwnerSession, deliverPrompt, promptQueue,
     sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api,
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
@@ -236,7 +236,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     voiceBudgetCheck, sendVoiceV2, sendVoiceForV2, assertOutboundAuditOk,
     setReady(value) { dshReady = value; },
     setPresets(value) { dshPresetIds = value; dshDefaultPreset = 'standard'; },
-    resetEpoch() { sessionEpoch++; },
+    resetEpoch() { sessions.invalidateAll(); },
   };
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
@@ -278,7 +278,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...questionAnswers, ...ownerAudit, ...turnGuard, ...gateEvents,
     ...purposeEngine,
     ...conversationClosure,
-    ...sessionRollover,
+    createSessionRegistry,
     ...wakeBatch,
     ...wakeFilter,
     ...addressee,

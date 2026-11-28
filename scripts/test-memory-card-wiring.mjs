@@ -22,7 +22,6 @@ assert.match(bridge, /recordMemoryInboxEvent\(\{ key, kind, event, plainContent,
 assert.match(bridge, /recordSelfMemoryEvent\(key, sent\.join\('\\n'\)\)/, 'v2 发送没有记录她自己的发言');
 assert.match(bridge, /recordSelfMemoryEvent\(key, text\)/, 'v1 发送没有记录她自己的发言');
 assert.match(bridge, /isSelf: true/, '桥接 inbox 自发言没有 isSelf 标记');
-assert.match(bridge, /const memoryBlock = memoryCardPromptBlock\(/, 'v1/chat 角色提示没有注入记忆卡');
 assert.match(bridge, /const memoryCardText = memoryCardPromptBlock\(/, 'v2 唤醒提示没有注入记忆卡');
 assert.match(bridge, /\/api\/memory-card\/notify/, '桥接缺少记忆卡容量告警端点');
 assert.match(bridge, /memoryCard: memoryMode\(\) === 'vector' \? '' : memoryCardPromptBlock\(key\)/, 'qq_get_prompt 没有按模式返回记忆卡');
@@ -103,6 +102,18 @@ try {
   assert.match(inboxLines[1], /测试她的回复/);
   assert.match(inboxLines[1], /"isSelf":true/);
   assert.equal(inboxLines[0].includes('sk-'), false);
+  const key = 'private:123';
+  await harness.resetOwnerSession(key);
+  const text = () => harness.calls.prompts.at(-1).content[0].text;
+  const submit = harness.api.sessions.prompt;
+  harness.api.sessions.prompt = async () => { throw new Error('offline'); };
+  await assert.rejects(harness.deliverPrompt(key, '重试前', { ownerMessage: true }), /offline/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(harness.temp, 'state', 'sessions.json'))).freshOwner, key);
+  harness.api.sessions.prompt = submit;
+  await harness.deliverPrompt(key, '第一条', { ownerMessage: true });
+  assert.doesNotMatch(text(), /测试记忆卡/);
+  await harness.deliverPrompt(key, '第二条', { ownerMessage: true });
+  assert.match(text(), /测试记忆卡/);
 } finally {
   await harness.close();
 }

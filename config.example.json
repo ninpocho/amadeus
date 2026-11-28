@@ -334,14 +334,7 @@
       "wakeMessageLimit": 12,
       "wakeRecentLimit": 4,
       "wakeMaxChars": 6000,
-      "wakeFoldOld": true,
-      "rolloverEnabled": false,
-      "rolloverContextTokens": 500000,
-      "rolloverTurns": 0,
-      "rolloverSummary": true,
-      "rolloverKeepRecent": 24,
-      "rolloverSummaryMaxChars": 700,
-      "rolloverMinTurns": 2
+      "wakeFoldOld": true
     },
     "history": {
       "enabled": true,

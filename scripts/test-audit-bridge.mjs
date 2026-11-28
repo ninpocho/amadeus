@@ -65,6 +65,25 @@ await test('same-policy sessions are reused but legacy unlabelled sessions are r
   delete h.state.sessionPolicies['private:123'];
   assert.notEqual(await h.ensureSession('private:123'), first);
 });
+await test('private reset leaves in-flight group creation and legacy group mappings intact', async (h) => {
+  const group = 'group:456';
+  const created = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  h.api.sessions.create = () => { entered.resolve(); return created.promise; };
+  const pending = h.ensureSession(group);
+  await entered.promise;
+  await h.resetOwnerSession('private:123');
+  created.resolve({ result: { ok: true, value: { sessionId: 'persistent-group' } } });
+  assert.equal(await pending, 'persistent-group');
+  const denied = await h.resetOwnerSession(group);
+  assert.equal(denied.code, 'session.owner-only');
+  assert.ok(denied.hint);
+  h.getSocialV2State(group).handoffPending = 'obsolete summary';
+  h.getSocialV2State(group).rolloverPending = true;
+  await h.deliverPrompt(group, 'hello');
+  assert.equal(h.calls.prompts.at(-1).sessionId, 'persistent-group');
+  assert.doesNotMatch(h.calls.prompts.at(-1).content[0].text, /obsolete summary/);
+});
 await test('reset during model selection cannot return a detached session', async (h) => {
   h.api.sessions.selectModel = async () => {
     h.resetEpoch();

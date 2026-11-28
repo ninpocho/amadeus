@@ -5,9 +5,6 @@ import os from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 
-import {
-  DEFAULT_ROLLOVER, buildHandoffBlock, handoffIsUseful, normalizeRolloverConfig, shouldRollSession,
-} from '../src/session-rollover.js'
 import { DEFAULT_BATCH_WINDOWS, batchWindowFor, normalizeBatchWindows } from '../src/wake-batch.js'
 import { evaluateLocalFilter, normalizeLocalFilter } from '../src/wake-filter.js'
 import { createTokenLedger } from '../src/token-ledger.js'
@@ -19,61 +16,6 @@ const ok = (cond, label) => {
   assert.ok(cond, label)
   passed += 1
   console.log(`  ✅ ${label}`)
-}
-
-console.log('## 1. 阈值归一化')
-{
-  const d = normalizeRolloverConfig({})
-  ok(d.enabled === false, '默认关闭（新用户要自己开）')
-  ok(d.tokens === 500000, '默认当前上下文 50 万 token')
-  ok(d.turns === 0, '默认不按轮数')
-  ok(d.summary === true, '默认留交接')
-
-  ok(normalizeRolloverConfig({ rolloverEnabled: false }).enabled === false, '可以关掉')
-  ok(normalizeRolloverConfig({ rolloverContextTokens: 12345 }).tokens === 12345, '阈值可配')
-  ok(normalizeRolloverConfig({ rolloverTokens: 80000 }).tokens === 500000, '旧累计字段 80000 不再误当上下文阈值')
-  ok(normalizeRolloverConfig({ rolloverContextTokens: -5 }).tokens === 0, '负数收敛到 0（=不按 token）')
-  ok(normalizeRolloverConfig({ rolloverContextTokens: 9e9 }).tokens === 2_000_000, '超大值收敛到上限')
-  ok(normalizeRolloverConfig({ rolloverKeepRecent: 1 }).keepRecent === 4, 'keepRecent 下限 4')
-  ok(normalizeRolloverConfig({ rolloverSummaryMaxChars: 10 }).summaryMaxChars === 120, '交接字数下限 120')
-}
-
-console.log('## 2. 该不该换会话')
-{
-  const cfg = { ...DEFAULT_ROLLOVER, enabled: true }
-  ok(shouldRollSession({ contextTokens: 499999, turns: 10, config: cfg }) === false, '上下文没到阈值不换')
-  ok(shouldRollSession({ contextTokens: 500000, turns: 10, config: cfg }) === true, '当前上下文刚好 50 万就换')
-  ok(shouldRollSession({ contextTokens: 2000000, turns: 1, config: cfg }) === false, '刚建的会话（1 轮）不滚')
-  ok(shouldRollSession({ contextTokens: 0, turns: 99, config: { ...cfg, enabled: false } }) === false, '关掉后永不滚')
-
-  const byTurns = { ...cfg, tokens: 0, turns: 50 }
-  ok(shouldRollSession({ contextTokens: 999999, turns: 49, config: byTurns }) === false, '按轮数：49 < 50 不换')
-  ok(shouldRollSession({ contextTokens: 0, turns: 50, config: byTurns }) === true, '按轮数：到 50 就换')
-  ok(shouldRollSession({ contextTokens: 0, turns: 500, config: { ...cfg, tokens: 0, turns: 0 } }) === false, '两个维度都关 = 不滚')
-}
-
-console.log('## 3. 交接块')
-{
-  const recent = [
-    { sender: '小明', plain: '今天加班到十点', isSelf: false },
-    { sender: '我', plain: '那你早点睡', isSelf: true },
-    { sender: '小明', plain: '嗯，明天再聊', isSelf: false },
-  ]
-  const block = buildHandoffBlock({ key: 'group:1', recent, closure: '聊到他加班', config: DEFAULT_ROLLOVER })
-  ok(block.includes('【会话交接】'), '带标题，下一段会话知道这是交接')
-  ok(block.includes('小明：今天加班到十点'), '带最近对话')
-  ok(block.includes('聊到他加班'), '带上次收尾摘要')
-  ok(!block.includes('我：那你早点睡'), '她自己的话不进交接（isSelf 跳过）')
-  ok(block.includes('不要提') && block.includes('换过会话'), '明确要求别提前进换过会话')
-  ok(handoffIsUseful(block) === true, '有内容的交接判定为有用')
-
-  const empty = buildHandoffBlock({ recent: [], closure: '', config: DEFAULT_ROLLOVER })
-  ok(handoffIsUseful(empty) === false, '空交接判定为无用（不注入）')
-
-  const long = Array.from({ length: 60 }, (_, i) => ({ sender: `人${i}`, plain: `第 ${i} 句很长的话，用来把交接撑爆`.repeat(2) }))
-  const capped = buildHandoffBlock({ recent: long, closure: '收尾', config: { ...DEFAULT_ROLLOVER, summaryMaxChars: 400 } })
-  ok(capped.length <= 400, `超字数会截断（实得 ${capped.length}）`)
-  ok(capped.includes('刚才收在：收尾'), '截断时保留「刚才收在」')
 }
 
 console.log('## 4. 合并窗口分场景')
@@ -119,28 +61,11 @@ console.log('## 5. 账本：会话累计 token')
 console.log('## 6. 接线钉子（防"写了模块但没接上"）')
 {
   const bridge = read('src/bridge.js')
-  ok(bridge.includes("from './session-rollover.js'"), 'bridge 引入会话滚动模块')
   ok(bridge.includes("from './wake-batch.js'"), 'bridge 引入合并窗口模块')
-  ok(/function maybeRollSessionV2\(key, \{ forceRoll/.test(bridge), 'bridge 有 maybeRollSessionV2')
-  // 2026-11-06 实测修正：换会话与会话交接必须放在 deliverPromptNow 里，
-  // 否则「目的机制」这类不走 sendWakePromptV2 的投递路径永远不会换会话，
-  // 而唤醒路径里贴好的交接块又会被 deliverPromptNow 重建正文时覆盖。
-  const deliverIdx = bridge.indexOf('async function deliverPromptNow(')
-  const rollIdx = bridge.indexOf('maybeRollSessionV2(key);', deliverIdx)
-  const ensureIdx = bridge.indexOf('sessionId = await ensureSession(key);', deliverIdx)
-  ok(deliverIdx > 0 && rollIdx > deliverIdx && ensureIdx > rollIdx, '所有投递路径在建会话前判断换会话（唤醒/目的共用）')
-  const rebuildIdx = bridge.indexOf('promptText = buildWakePromptV2(key, opts.wakeReason, vectorBlock);', deliverIdx)
-  const handoffIdx = bridge.indexOf('const handoffBlock = consumeHandoffV2(key);', deliverIdx)
-  ok(rebuildIdx > 0 && handoffIdx > rebuildIdx, '交接块在正文重建之后才贴（不会被覆盖）')
-  ok(!bridge.includes('const handoff = consumeHandoffV2(key);'), '唤醒路径不再重复消费交接（否则会被覆盖/丢）')
-  ok(bridge.includes('await deliverPrompt(key, prompt)'), '目的机制走 deliverPrompt（因此共享换会话与交接）')
   ok(/const batchMs = batchWindowFor\(key, reason/.test(bridge), '合并窗口走分场景函数（不再是写死的 8 秒）')
   ok(!/batchWindowMs\) \|\| 8000/.test(bridge), '旧的写死 8000 已清除')
-  ok(bridge.includes('st.sessionBaseTokens = tokenLedger.sessionTotal(sessionId)'), '新建会话会记基线')
 
   const ui = read('plugins/surfcore/lib/client.js')
-  ok(ui.includes('socialV2.context.rolloverContextTokens'), '设置页有换会话阈值')
-  ok(ui.includes('旧会话停止并归档') && ui.includes('确定开启'), '开启会话滚动前必须解释后果并确认')
   ok(ui.includes('必看！否则安装会出问题') && ui.includes('【必看安装顺序】'), '向量记忆说明按钮和安装顺序必须有红色必看警告')
   ok(ui.includes('让模型跑起来的发动机'), '红色安装顺序下面要用大白话解释 runtime 是什么')
   ok(ui.includes('onClick: () => openResource(key)') && ui.includes('onClick: () => copyResourceLink(key)'), '四个网盘各有打开与复制链接按钮')
@@ -154,8 +79,6 @@ console.log('## 6. 接线钉子（防"写了模块但没接上"）')
   ok(example.socialV2?.wake?.batchWindowMs === 6000, '示例配置群聊窗口=6000')
   ok(example.socialV2?.wake?.batchWindowPrivateMs === 4000, '示例配置私聊窗口=4000')
   ok(example.socialV2?.wake?.batchWindowDirectMs === 3000, '示例配置点名窗口=3000')
-  ok(example.socialV2?.context?.rolloverEnabled === false, '示例配置：会话滚动默认关闭')
-  ok(example.socialV2?.context?.rolloverContextTokens === 500000, '示例配置换会话阈值=500000（当前上下文）')
 }
 
 console.log('## 7. 账本：今日用量与渠道（会话页的数据源）')
@@ -394,19 +317,6 @@ console.log('## 15. 更新 busy 锁：必须说人话并自动复位')
   ok(upd.includes('applyGeneration') && upd.includes('applyToken === applyGeneration'), '被超时复位的旧 apply 不能清掉新 apply 的锁（ABA 防护）')
   ok(ui.includes('总大小未知（GitHub 归档）'), '更新进度在拿不到总大小时仍显示已下载大小和未知原因')
   ok(ui.includes('包大小未知（GitHub 归档）'), 'dev/版本通道在无 asset.size 时明确标注包大小未知')
-}
-
-console.log('## 16. 会话滚动：P0 延后到下一轮 + 状态持久化')
-{
-  const bridge = read('src/bridge.js')
-  ok(bridge.includes('st.rolloverPending = true'), '到阈值先标记 pending，不在当前轮 retire')
-  ok(bridge.includes('下一轮投递开始前换会话'), '日志明确说明本轮不轮换')
-  ok(bridge.includes('sessionTurns: Number(st.sessionTurns)'), '持久化 sessionTurns')
-  ok(bridge.includes('sessionTokens: Number(st.sessionTokens)'), '持久化 sessionTokens')
-  ok(bridge.includes('sessionBaseTokens: Number(st.sessionBaseTokens)'), '持久化 sessionBaseTokens')
-  ok(bridge.includes('handoffPending: String(st.handoffPending'), '持久化 handoffPending')
-  ok(bridge.includes('rolloverPending: st.rolloverPending === true'), '持久化 rolloverPending')
-  ok(bridge.includes('rolling: false') && !bridge.includes('rolling: st.rolling'), 'rolling 不持久化 true，避免崩溃后卡死')
 }
 
 console.log(`\n🚀 会话滚动 + 合并窗口测试通过（${passed} 项）`)

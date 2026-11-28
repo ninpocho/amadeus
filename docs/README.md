@@ -12,7 +12,7 @@ SurfCore 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，�
 | 安装、配置账号/群、连 SnowLuma | [安装指南](guides/INSTALL.md) · [DSH 端安装](guides/DSH_SETUP.md) · [SnowLuma 排错](guides/SNOWLUMA_TROUBLESHOOT.md) |
 | 让 DSH 自己装 | [交给 DSH 的安装说明](guides/AGENT-INSTALL-PROMPT.md) |
 | 读懂一条消息怎么收发 | [架构与消息流](guides/ARCHITECTURE.md) |
-| 查群聊压缩、主人私聊重置及实施计划 | [QQ 会话生命周期（已确认设计，待实施）](guides/SESSION-LIFECYCLE.md) |
+| 查群聊压缩、主人私聊重置 | [QQ 会话生命周期](guides/SESSION-LIFECYCLE.md) |
 | 核对私聊 / 群聊 / 本机工具权限 | [能力边界](guides/BOUNDARIES.md) · [安全基线](guides/SECURITY_BASELINE.md) · [权限清单](guides/PERMISSIONS.md) · [SECURITY.md](../SECURITY.md) |
 | 角色、记忆、语音、目的机制 | [角色人格](guides/CHARACTER_PERSONA.md) · [记忆卡](guides/MEMORY_CARD.md) · [向量记忆](guides/VECTOR_MEMORY.md) · [Embedding 包](guides/EMBEDDING_PACKS.md) · [语音子系统](guides/SUBSYSTEM-VOICE.md) · [目的机制](guides/PURPOSE_OUTREACH.md) · [对话收尾](guides/CONVERSATION_CLOSURE.md) · [自我身份](guides/CROSS_PLATFORM_IDENTITY.md) |
 | 控制台、账单、Token | [控制台离线测试](guides/CONSOLE-UI-TESTING.md) · [Token 看板](guides/TOKEN_USAGE_CONSOLE.md) · [账单文件](guides/BILLING.md) |

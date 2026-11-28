@@ -1016,8 +1016,6 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
       "socialV2.context.wakeMaxChars": { cost: 3 },
       "socialV2.context.wakeMessageLimit": { cost: 2 },
       "socialV2.context.wakeRecentLimit": { cost: 1 },
-      "socialV2.context.rolloverContextTokens": { cost: 3 },
-      "socialV2.context.rolloverTurns": { cost: 2 },
       "socialV2.wake.batchWindowMs": { cost: 2 },
       "socialV2.wake.batchWindowPrivateMs": { cost: 2 },
       "socialV2.wake.batchWindowDirectMs": { cost: 1 },
@@ -1230,12 +1228,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.context.wakeMessageLimit", "唤醒消息上限", "", "number"),
         F("socialV2.context.wakeRecentLimit", "唤醒最近消息上限", "", "number"),
         F("socialV2.context.wakeMaxChars", "唤醒上下文最大字符", "", "number"),
-        F("socialV2.context.rolloverEnabled", "会话太长自动换新会话", "默认关。开启后当前上下文超过阈值会在下一轮换新会话；旧上下文不再续接，只靠交接摘要和记忆卡接上，可能出现遗忘或回答不连贯。确认理解后再开。", "switch"),
-        F("socialV2.context.rolloverContextTokens", "换会话阈值（当前上下文 token）", "默认 500000；这一轮实际带进模型的上下文超过才换。0 = 不按 token 判断", "number", { min: 0 }),
-        F("socialV2.context.rolloverTurns", "换会话阈值（唤醒次数）", "默认 0 = 不按次数；两个阈值谁先到都算", "number", { min: 0 }),
-        F("socialV2.context.rolloverSummary", "换会话时留交接", "默认开。记忆卡每轮都注入，所以只补一句「刚才聊到哪」，不额外花模型调用", "switch"),
-        F("socialV2.context.rolloverKeepRecent", "交接里带最近几句", "默认 24", "number", { min: 4, max: 200 }),
-        F("socialV2.context.rolloverSummaryMaxChars", "交接块字数上限", "默认 700", "number", { min: 120, max: 4000 }),
       ]},
       { group: "二代 · 主动与反馈", fields: [
         F("socialV2.proactive.enabled", "主动搭话", "", "switch"),
@@ -3056,7 +3048,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
 
     const SAVE_TOKEN_PRESETS = {
       省钱: [
-        ["socialV2.context.rolloverContextTokens", 200000],
         ["socialV2.context.wakeMaxChars", 3000],
         ["socialV2.wake.batchWindowMs", 12000],
         ["socialV2.wake.batchWindowPrivateMs", 6000],
@@ -3067,7 +3058,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["persona.mode", "split"],
       ],
       均衡: [
-        ["socialV2.context.rolloverContextTokens", 500000],
         ["socialV2.context.wakeMaxChars", 6000],
         ["socialV2.wake.batchWindowMs", 6000],
         ["socialV2.wake.batchWindowPrivateMs", 4000],
@@ -3078,7 +3068,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["persona.mode", "split"],
       ],
       活跃: [
-        ["socialV2.context.rolloverContextTokens", 800000],
         ["socialV2.context.wakeMaxChars", 8000],
         ["socialV2.wake.batchWindowMs", 4000],
         ["socialV2.wake.batchWindowPrivateMs", 3000],
@@ -3091,7 +3080,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
     };
 
     const SAVE_TOKEN_FIELDS = [
-      { path: "socialV2.context.rolloverContextTokens", label: "会话滚动阈值（当前上下文）", type: "number", min: 50000, max: 1000000, step: 50000, unit: "token", hint: "当前这一轮上下文超过才换；不是累计账单。调小更省，但交接更频繁", where: "QQ 页 · 等待与上下文" },
       { path: "socialV2.context.wakeMaxChars", label: "唤醒上下文最大字符", type: "number", min: 1000, max: 16000, step: 500, unit: "字", hint: "每次唤醒最多带多少未读", where: "QQ 页 · 等待与上下文" },
       { path: "socialV2.wake.batchWindowMs", label: "群聊合并窗口", type: "number", min: 1000, max: 30000, step: 1000, unit: "ms", hint: "多条消息合并成一次唤醒", where: "QQ 页 · 唤醒与收尾" },
       { path: "socialV2.wake.batchWindowPrivateMs", label: "私聊合并窗口", type: "number", min: 1000, max: 30000, step: 1000, unit: "ms", hint: "私聊连续消息合并", where: "QQ 页 · 唤醒与收尾" },
@@ -3243,7 +3231,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       const todayTotal = Number(totals.todayCost) || 0;
 
       const resetSession = async (key, label) => {
-        if (!window.confirm(`给「${label}」换一条新会话？\n\n换完她会带一段交接接着聊；旧会话仍归档在 DSH 里，不会丢。`)) return;
+        if (!window.confirm(`给「${label}」换一条新会话？\n\n下条消息从空白上下文开始，首轮跳过历史记忆。`)) return;
         setBusyKey(key); setMsg("");
         try {
           await api("/bridge", { method: "POST", body: { action: "session-reset", key } });
@@ -3283,14 +3271,14 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
               h("td", null, tok(c.todayTokens)),
               h("td", null, `¥${money(c.todayCost)}`),
               h("td", null, share > 0 ? `${share.toFixed(1)}%` : "—"),
-              h("td", null, h(Btn, {
+              h("td", null, c.key.startsWith("private:") && h(Btn, {
                 kind: "qbw-btn2",
                 disabled: !!busyKey,
                 onClick: () => void resetSession(c.key, labelOf(c)),
               }, busyKey === c.key ? "换会话中…" : "换个新会话")));
           }))) : null,
         h("div", { className: "qbw-hint", style: { marginTop: "8px" } },
-          "「换会话」只是换一段干净的对话上下文（省钱），记忆卡不会丢；旧会话仍然归档在 DSH 里。"),
+          "群聊由 DSH 自动压缩上下文。重置主人私聊后，下条消息开启新对话。"),
       );
     }
 
@@ -6369,24 +6357,6 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
       const normalizedUnified = useMemo(() => (unified ? clone(unified) : unified), [unified]);
 
       const save = async (restartBridge = false) => {
-        // 默认关闭；只有「从关到开」才弹确认，避免每次保存都打扰。
-        const wasRolloverOn = (() => {
-          try { return JSON.parse(saved || "{}").unified?.socialV2?.context?.rolloverEnabled === true; } catch { return false; }
-        })();
-        const willRolloverOn = normalizedUnified?.socialV2?.context?.rolloverEnabled === true;
-        if (!wasRolloverOn && willRolloverOn) {
-          const ok = window.confirm([
-            "开启「会话太长自动换新会话」后：",
-            "",
-            "• 当前上下文超过阈值时，下一轮会新建 DSH 会话；",
-            "• 旧会话停止并归档，聊天上下文不再续接，只靠交接摘要和记忆卡接上；",
-            "• 可能出现忘了前文、回答不连贯；",
-            "• 换会话后缓存要重建，短期费用/延迟可能上升。",
-            "",
-            "默认关闭，只建议明确需要控制长期上下文费用时开启。确定开启？",
-          ].join("\n"));
-          if (!ok) { setBusy(""); return; }
-        }
         setBusy("save"); setErr(""); setWarnings([]); setNotes([]);
         const resetSessions = adminDiscardContext;
         const shouldRestart = restartBridge || resetSessions;
