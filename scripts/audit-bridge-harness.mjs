@@ -60,7 +60,9 @@ import * as conversationClosure from '../src/conversation-closure.js';
 import * as stateAcl from '../src/state-acl.mjs';
 import * as qqAt from '../src/qq-at.js';
 import * as modelOptions from '../src/model-options.js';
-import { createOutbox } from '../src/outbox.js';
+import { sendOneBotOnce, textSegments } from '../src/bridge/onebot-client.js';
+import { auditTextBatch, deliverQQBatch } from '../src/bridge/qq-send.js';
+import { textRoutes, parseTextRequest } from '../src/bridge/text-routes.js';
 import { isLoopbackBaseUrl } from '../src/dsh-port.js';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
 
@@ -114,6 +116,9 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     const body = (() => { try { return JSON.parse(init.body ?? '{}'); } catch { return init.body; } })();
     calls.http.push({ url: String(url), body });
     const action = String(url).split('/').pop();
+    if (/^send_(private|group)_msg$/.test(action) && body.message?.some(segment => segment.type === 'text')) {
+      calls.sent.push({ kind: body.user_id ? 'private' : 'group', id: body.user_id ?? body.group_id, text: body.message.at(-1).data.text });
+    }
     // 本地 TTS（voxd）：返回一个最小合法 wav，别让测试去连真实服务。
     if (String(url).includes('/v1/speak/file')) {
       return {
@@ -202,7 +207,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   source = source.replace('  bot.onPrivateMessage(async (event) => {', `
   return {
     ensureSession, ensureSlangLearnerSession, resolvePresetName, resetOwnerSession, deliverPrompt, promptQueue,
-    sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api,
+    sendTextBatch, sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api,
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
@@ -266,7 +271,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...modelOptions,
     ...dshModelFollow,
     ...commandSpam,
-    createOutbox,
+    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, textRoutes, parseTextRequest,
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,

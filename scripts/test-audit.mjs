@@ -34,8 +34,8 @@ const tests = [
   'test-self-identity.mjs',
   // 早安问候：08:00 重启丢枪的补发/重试逻辑 + reserved2 必须真调发送工具的提示词。
   'test-greeting.mjs',
-  // 出站 outbox：连接失败入队、上线补发、去重、策略失败不反复重试。
-  'test-outbox.mjs',
+  // QQ 文本发送审计、单次补发与批次结果。
+  'test-qq-send.mjs',
   // Token 防爆破：每天唤醒上限、私聊更紧、最小间隔、单次发送条数、近 24h 花费。
   'test-token-guard.mjs',
   // 每日 token 额度：单位解析（¥8 / 8M / 2万）、双单位比例、80% 每天只提醒一次、

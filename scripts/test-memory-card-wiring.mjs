@@ -19,8 +19,6 @@ const memoryPlugin = read('plugins/surfcore/lib/memory-card.js');
 // 1) 桥接：消息进来写 inbox；QQ 提示词两条路径都注入记忆卡；有容量告警私聊端点。
 assert.match(bridge, /appendMemoryInboxEvent\(MEMORY_CARD_PATHS/, '桥接没有把消息写入记忆卡 inbox');
 assert.match(bridge, /recordMemoryInboxEvent\(\{ key, kind, event, plainContent, textContent, isOwner, quoteTargetIsSelf \}\)/, '桥接没有在 handleIncoming 里记录记忆');
-assert.match(bridge, /recordSelfMemoryEvent\(key, sent\.join\('\\n'\)\)/, 'v2 发送没有记录她自己的发言');
-assert.match(bridge, /recordSelfMemoryEvent\(key, text\)/, 'v1 发送没有记录她自己的发言');
 assert.match(bridge, /isSelf: true/, '桥接 inbox 自发言没有 isSelf 标记');
 assert.match(bridge, /const memoryCardText = memoryCardPromptBlock\(/, 'v2 唤醒提示没有注入记忆卡');
 assert.match(bridge, /\/api\/memory-card\/notify/, '桥接缺少记忆卡容量告警端点');
@@ -95,11 +93,17 @@ try {
     isOwner: true,
     quoteTargetIsSelf: false,
   });
-  harness.recordSelfMemoryEvent('private:123', '测试她的回复');
+  const reply = '测试她的回复 api_key=fixture-long-private-key';
+  const sent = await harness.sendToQQ('private:123', reply, { remember: true });
+  assert.equal(sent.ok, true);
+  assert.equal(harness.calls.sent.at(-1).text, reply);
+  const recent = harness.getSocialV2State('private:123').recentMessages.at(-1);
+  assert.ok(!recent.text.includes('fixture-long-private-key'));
   const inboxLines = fs.readFileSync(path.join(memoryDir, 'memory-inbox.jsonl'), 'utf8').trim().split('\n');
   assert.equal(inboxLines.length, 2, '主人消息 + 她自己的发言没有都写进 fixture inbox');
   assert.match(inboxLines[0], /今天想你了/);
   assert.match(inboxLines[1], /测试她的回复/);
+  assert.ok(!inboxLines[1].includes('fixture-long-private-key'));
   assert.match(inboxLines[1], /"isSelf":true/);
   assert.equal(inboxLines[0].includes('sk-'), false);
   const key = 'private:123';

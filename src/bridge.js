@@ -56,7 +56,9 @@ import {
 } from './purpose-engine.js';
 import { resolvePriceTable, isPeakAt } from './model-prices.js';
 import { catalogChoices, findCatalogModel, pickCatalogFallback } from './model-options.js';
-import { createOutbox } from './outbox.js';
+import { sendOneBotOnce, textSegments } from './bridge/onebot-client.js';
+import { auditTextBatch, deliverQQBatch } from './bridge/qq-send.js';
+import { textRoutes, parseTextRequest } from './bridge/text-routes.js';
 import {
   DEFAULT_QQ_FISH_GUARD, appendFishGuardTrigger, assessFishDensity, fishGuardPromptLine, fishGuardReasonText,
   isFishName, normalizeQqFishGuard,
@@ -587,7 +589,7 @@ const KNOWN_AGENT_TOKENS = new Set();
 // KNOWN_AGENT_TOKENS，而 reconcileSessionPolicies() 在**任何**策略变化（切模式、改白名单、
 // preset 清单变动）时都会退役全部会话 —— 于是每切一次模式，每个会话就在集合里永久多留一个
 // token，且只有 /reset、/api/session/reset、/api/socialV2/reset 会删。集合只增不减，而
-// redactSensitiveText()（每写一行日志）和 redactKnownTokensOnly()/onebotSend()（每条出站消息）
+// redactSensitiveText()（每写一行日志）和 出站内容审计（每条出站消息）
 // 都要先复制整个集合再线性扫，长期运行后这两条热路径会被拖垮。
 //
 // 选择「按会话替换」而不是硬性 LRU 上限：硬上限在会话多的时候会淘汰掉**仍然有效**的 token，
@@ -716,8 +718,8 @@ function redactSensitiveText(text) {
   let raw = String(text ?? '');
   try {
     const flags = SENSITIVE_RE.flags.includes('g') ? SENSITIVE_RE.flags : SENSITIVE_RE.flags + 'g';
-    raw = raw.replace(new RegExp(SENSITIVE_RE.source, flags), '***');
-    raw = raw.replace(new RegExp(SECRET_TOKEN_RE.source, 'g'), '***');
+    raw = raw.replace(new RegExp(SECRET_TOKEN_RE.source, 'g'), '********');
+    raw = raw.replace(new RegExp(SENSITIVE_RE.source, flags), '********');
   } catch {}
   for (const token of KNOWN_AGENT_TOKENS) {
     if (token && raw.includes(token)) raw = raw.split(token).join('***');
@@ -1460,7 +1462,6 @@ function auditActor(userId, isOwner) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const convKey = (kind, id) => `${kind}:${id}`;
-const SEND_TIMEOUT_MS = 15000;
 // DSH 控制类调用（停任务/归档会话）的超时。这些 await 以前是裸的：DSH 接受了连接但
 // 不返回响应时，HTTP handler 永不返回，控制台与群消息一起失去响应（issue #32）。
 // 超时后走各自的 catch 记日志，最坏情况只是「这一次重置没做成」，而不是整体挂死。
@@ -4012,7 +4013,7 @@ async function main() {
           action: 'blocked',
           subject: { key },
           reason: { code: 'SEND_FAILED', message: snowlumaHealth.lastSendError },
-          impact: '这次生成的内容没有发到 QQ；如果继续自动唤醒，会重复消耗 token。',
+          impact: '未收到 QQ 发送成功回执，请核对实际消息。',
           recommendation: '检查 SnowLuma/QQ 通道；连续 3 次失败会自动暂停自动唤醒。',
           confidence: 'confirmed',
           dedupeKey: `snowluma:send-failed:${key}`,
@@ -4063,7 +4064,6 @@ async function main() {
         log(`[history] QQ 账号会话已上线（${source}），检查离线期间的历史消息`);
         void runHistoryCatchUp(`online:${source}`).catch((error) => log(`[history] 上线补历史异常：${error?.message ?? error}`));
       }
-      void outbox.flush(`account-online:${source}`).catch((error) => log(`[outbox] 上线补发异常：${error?.message ?? error}`));
     }
   }
 
@@ -4168,13 +4168,14 @@ async function main() {
     return cfg.socialV2?.tools?.[flag] !== false;
   }
 
+  let consoleToken = String(cfg.consoleToken ?? '').trim();
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
     // 控制台鉴权：优先用 config.consoleToken，未配置则自动生成并持久化，不再默认无鉴权。
     // 使用 let 以便控制台内手动修改令牌后热更新。
     const configuredToken = String(cfg.consoleToken ?? '').trim();
     const tokenValid = configuredToken.length >= 16 && configuredToken.length <= 128 && /^[A-Za-z0-9_-]+$/.test(configuredToken);
-    let consoleToken = tokenValid ? configuredToken : loadOrCreateConsoleToken();
+    consoleToken = tokenValid ? configuredToken : loadOrCreateConsoleToken();
     // 令牌必须非空才继续。下面鉴权处原来的写法是「令牌为空 ⇒ return true（放行）」，
     // 注释写着"启动时已自动生成并持久化"—— 等于承认那一行不可达，可它是一条**失败开放**的分支：
     // 一旦真的空了（写盘异常被吞、以后新增"关闭鉴权"之类的配置），控制台上那些
@@ -4182,7 +4183,7 @@ async function main() {
     // 挡不住本机进程。这里改成失败关闭：宁可启动时报错，也不要静默开着一个无鉴权的管理 API。
     if (!consoleToken) throw new Error('控制台令牌为空：拒绝以无鉴权方式启动控制台 API');
     if (!tokenValid && configuredToken) log(`控制台 config.consoleToken 长度/字符不合法，已忽略并回退到自动生成令牌`);
-    if (!configuredToken) log(`控制台未配置 consoleToken，已自动生成：${String(consoleToken).slice(0, 6)}…（完整值保存在 state/console-token）`);
+    if (!configuredToken) log('控制台令牌已自动生成并保存在 state/console-token');
     // 二代会话级隔离：MCP 工具调用时若带 x-agent-token，则必须匹配该会话的 agentToken。
     // 控制台/管理端请求不带此头，仍走 consoleToken 管理通道。
     //
@@ -4232,6 +4233,73 @@ async function main() {
         vpCache = { key, vp: createVoicePacks(freshCfg) };
       }
       return vpCache.vp;
+    }
+
+    async function handleTextSend(tool, body, headerToken, sendJson) {
+      const { key, social, messages, reply, at } = parseTextRequest(tool, body);
+      const reject = (status, error) => sendJson({ ok: false, error }, status);
+      const token = String((social ? headerToken : headerToken || body.token) ?? '').trim();
+      if (headerToken && body.token && headerToken !== body.token) return reject(403, 'agent token 不一致');
+      const mode = conversationMode(key);
+      if (!/^(group|private):[1-9]\d*$/.test(key) || !messages.length) return reject(400, '目标或消息无效');
+      if (!['reserved2', 'closed-agent'].includes(mode) || !isSessionAllowed(key)) return reject(403, '目标不在当前模式允许范围内');
+      if (mode === 'reserved2' && !token) return reject(403, 'reserved2 模式发送必须携带 agent token');
+      if (token && (!agentTokenOk(key, token) || !v2ToolEnabled(tool) || socialV2.paused || cfg.socialV2?.enabled === false))
+        return reject(403, '令牌无效、工具未启用或 AI 已暂停');
+      if (shouldBlockSilentReply(key)) return reject(403, '静默模式已开启，当前不允许发送');
+      if (tool === 'sendBurst' && reply) return reject(400, 'qq_send_burst 暂不支持引用，请使用 qq_reply');
+      if (tool === 'reply' && !reply) return reject(400, 'replyToMessageId 不能为空');
+      if (reply && !/^-?[1-9]\d*$/.test(reply)) return reject(400, 'replyToMessageId 必须是非零整数');
+      if (at && (key.startsWith('private:') || !/^[1-9]\d*$/.test(at))) return reject(400, '@ 仅支持群内有效 QQ 号');
+      const settings = cfg.socialV2?.send ?? {};
+      if (settings.burstEnabled === false && messages.length > 1) return reject(403, '已禁用多条发送');
+      if (messages.length > (Number(settings.burstMaxMessages) || 8)) return reject(400, '消息条数超限');
+      if (messages.some(msg => msg.length > (Number(settings.maxMessageChars) || 500))) return reject(400, '单条消息过长');
+      const st = getSocialV2State(key);
+      if (social) {
+        const fish = fishGuardSendBlock(key, st);
+        if (fish) return sendJson({ ok: false, ...fish }, 403);
+        const quota = tokenGuardSendBlock(key, st, messages.length);
+        if (quota) return sendJson({ ok: false, ...quota }, 429);
+      }
+      const rate = sendRateLimitInfo(key, st, settings, messages.length);
+      if (rate) { reportLimitEvent(key, rate); return sendJson(rate, 429); }
+      const now = Date.now();
+      for (const message of messages) st.sendTimes.push(now);
+      const checkSession = captureSendGuard(key);
+      const guard = () => {
+        checkSession();
+        if (shouldBlockSilentReply(key) || (token && (!agentTokenOk(key, token) || !v2ToolEnabled(tool) || socialV2.paused || cfg.socialV2?.enabled === false)))
+          throw new Error('发送已取消：发送权限已变化');
+      };
+      let charged = 0;
+      try {
+        let quoted = null;
+        if (reply) {
+          const [kind, id] = key.split(':');
+          quoted = await resolveReplyTargetV2(st, kind, Number(id), reply);
+          if (!quoted) return reject(400, '无法解析被引用消息，请确认消息属于当前会话');
+        }
+        const delays = computeGapsV2(messages, tool === 'sendBurst' ? 'auto' : body.gapMode, body.gapMs, body.gaps, settings);
+        const result = await sendTextBatch(key, messages, { delays, reply: quoted?.messageId, at, remember: true, guard });
+        charged = result.results.filter(item => item.status === 'sent' || item.status === 'unknown').length;
+        if (result.sent) {
+          st.lastAiReplyAt = st.lastActionAt = now;
+          st.wakeConfig.noActionCount = 0;
+          scheduleReplyCheckV2(key);
+        }
+        const hint = social && result.ok && messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？' : result.hint;
+        const warnings = social ? { warn: findCjkSpaceWarning(messages), splitWarn: findSplitBoundaryWarning(messages) } : {};
+        sendJson({ ...result, key, delays, quoted: quoted?.info ?? null, hint, ...warnings },
+          result.ok ? 200 : result.code === 'send.audit' ? 403 : 500);
+      } finally {
+        for (let i = charged; i < messages.length; i++) {
+          const index = st.sendTimes.indexOf(now);
+          if (index >= 0) st.sendTimes.splice(index, 1);
+        }
+        if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+        saveSocialV2State();
+      }
     }
 
     const server = http.createServer(async (req, res) => {
@@ -5533,16 +5601,11 @@ async function main() {
           const message = String(body.message ?? '').trim();
           if (!Number.isFinite(id) || id <= 0) { sendJson({ ok: false, error: '目标 id 无效' }, 400); return; }
           if (!message) { sendJson({ ok: false, error: '消息不能为空' }, 400); return; }
-          if (outboundSensitiveBlocked(key, message)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return; }
           if (!allowed(kind, id, cfg)) { sendJson({ ok: false, error: `目标不在白名单内（${kind} ${id}），请先加入白名单` }, 403); return; }
           if (!modeAllowed(`${kind}:${id}`, kind, id, cfg, conversationMode(`${kind}:${id}`))) { sendJson({ ok: false, error: `当前通道（${conversationMode(`${kind}:${id}`)}）不允许向 ${kind}:${id} 发送测试消息` }, 403); return; }
           try {
-            const safeMessage = escapeCqText(redactKnownTokensOnly(message));
-            const result = kind === 'private'
-              ? await bot.sendPrivateMessage(id, text(safeMessage))
-              : await bot.sendGroupMessage(id, text(safeMessage));
-            log(`控制台：测试发送 ${kind}:${id} 成功`);
-            sendJson({ ok: true, kind, id, message_id: result?.message_id ?? result });
+            const result = await sendTextBatch(`${kind}:${id}`, [message]);
+            sendJson({ ...result, kind, id, message_id: result.results[0].messageId }, result.ok ? 200 : result.code === 'send.audit' ? 403 : 502);
           } catch (error) {
             sendJson({ ok: false, error: `发送失败: ${error?.message ?? error}` }, 500);
           }
@@ -6510,280 +6573,8 @@ async function main() {
           });
           return;
         }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/send-burst') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          let rawMessages = body.messages;
-          if (typeof rawMessages === 'string') {
-            const trimmed = rawMessages.trim();
-            if (trimmed.startsWith('[')) {
-              try {
-                const parsed = JSON.parse(trimmed);
-                if (Array.isArray(parsed)) rawMessages = parsed.map(String);
-              } catch {}
-            } else if (trimmed.startsWith('"')) {
-              // 兼容模型把单条消息序列化成 JSON 字符串的情况，例如 "\"你好\"" → "你好"。
-              try {
-                const parsed = JSON.parse(trimmed);
-                if (typeof parsed === 'string') rawMessages = parsed;
-                else if (Array.isArray(parsed)) rawMessages = parsed.map(String);
-              } catch {}
-            }
-          }
-          const messages = Array.isArray(rawMessages)
-            ? rawMessages.map((m) => String(m ?? '').trim()).filter(Boolean)
-            : (typeof rawMessages === 'string' ? [String(rawMessages).trim()].filter(Boolean) : []);
-          const replyToMessageId = body.replyToMessageId;
-          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
-            sendJson({ ok: false, error: 'qq_send_burst 暂不支持引用，请使用 qq_reply' }, 400);
-            return;
-          }
-          if (!key || !messages.length) {
-            sendJson({ ok: false, error: 'key 和 messages 不能为空' }, 400);
-            return;
-          }
-          const sendCfgBurst = cfg.socialV2?.send ?? {};
-          if (sendCfgBurst.burstEnabled === false && messages.length > 1) {
-            sendJson({ ok: false, error: '已禁用多条发送，请合并为一条消息' }, 403);
-            return;
-          }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('sendBurst')) { sendJson({ ok: false, error: '工具未启用：qq_send_burst' }, 403); return; }
-          if (conversationMode(key) !== 'reserved2' && conversationMode(key) !== 'closed-agent') {
-            sendJson({ ok: false, error: '该接口仅 reserved2 / closed-agent 模式可用' }, 403);
-            return;
-          }
-          if (conversationMode(key) === 'reserved2' && !req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return; }
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) {
-            sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400);
-            return;
-          }
-          const kind = keyMatch[1];
-          const id = Number(keyMatch[2]);
-          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationMode(key))) {
-            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
-            return;
-          }
-          if (shouldBlockSilentReply(key)) {
-            sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403);
-            return;
-          }
-          const sendCfg = cfg.socialV2?.send ?? {};
-          const maxMsgs = Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
-          const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
-          if (messages.length > maxMsgs) {
-            sendJson({ ok: false, error: `最多发送 ${maxMsgs} 条` }, 400);
-            return;
-          }
-          for (const msg of messages) {
-            if (msg.length > maxChars) {
-              sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字；内容太长先总结/挑重点，不要拆成 10 条刷屏` }, 400);
-              return;
-            }
-            if (outboundSensitiveBlocked(key, msg)) {
-              sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403);
-              return;
-            }
-          }
-          const st = getSocialV2State(key);
-          const fishBlock = fishGuardSendBlock(key, st);
-          if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = tokenGuardSendBlock(key, st, messages.length);
-          if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
-          const now = Date.now();
-          try {
-            const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-            const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-            const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-            const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-            const rateLimit = sendRateLimitInfo(key, st, sendCfg, messages.length);
-            if (rateLimit) { reportLimitEvent(key, rateLimit); sendJson(rateLimit, 429); return; }
-            // 先预占发送额度，避免并发绕过限频
-            for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
-            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            const delays = computeGapsV2(messages, 'auto', undefined, undefined, sendCfg);
-            const sentMessages = await sendMessagesV2(key, messages, delays);
-            recordSentMessagesV2(key, sentMessages);
-            st.lastAiReplyAt = now;
-            st.lastActionAt = now;
-            st.wakeConfig.noActionCount = 0;
-            saveSocialV2State();
-            log(`[reserved2] 工具分条发送 ${key}: 成功 ${sentMessages.length}/${messages.length} 条`);
-            appendActivity(`${key} [reserved2] 工具分条发送：成功 ${sentMessages.length}/${messages.length} 条`);
-            if (sentMessages.length > 0) scheduleReplyCheckV2(key);
-            const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
-            const spaceWarn = findCjkSpaceWarning(messages);
-            const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
-          } catch (error) {
-            if (error?.sent?.length) {
-              recordSentMessagesV2(key, error.sent);
-              log(`[reserved2] 工具分条发送部分成功 ${error.sent.length}/${messages.length} 条，已记录已发消息`);
-            }
-            // 失败/未发出的消息回滚预占的发送额度，避免假 429。
-            const sentCount = Array.isArray(error?.sent) ? error.sent.length : 0;
-            const failedCount = Math.max(0, messages.length - sentCount);
-            for (let i = 0; i < failedCount; i++) {
-              const idx = st.sendTimes.indexOf(now);
-              if (idx >= 0) st.sendTimes.splice(idx, 1);
-            }
-            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
-          }
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/send-message') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          let rawMessages = body.messages;
-          if (typeof rawMessages === 'string') {
-            const trimmed = rawMessages.trim();
-            // 兼容模型把数组序列化成 JSON 字符串传入的情况，例如 "[...]"。
-            if (trimmed.startsWith('[')) {
-              try {
-                const parsed = JSON.parse(trimmed);
-                if (Array.isArray(parsed)) rawMessages = parsed.map(String);
-              } catch {}
-            } else if (trimmed.startsWith('"')) {
-              // 兼容模型把单条消息序列化成 JSON 字符串的情况，例如 "\"你好\"" → "你好"。
-              try {
-                const parsed = JSON.parse(trimmed);
-                if (typeof parsed === 'string') rawMessages = parsed;
-                else if (Array.isArray(parsed)) rawMessages = parsed.map(String);
-              } catch {}
-            }
-          }
-          const isRawString = typeof rawMessages === 'string';
-          const messages = Array.isArray(rawMessages)
-            ? rawMessages.map((m) => String(m ?? '').trim()).filter(Boolean)
-            : (isRawString ? [String(rawMessages).trim()].filter(Boolean) : []);
-          const replyToMessageId = body.replyToMessageId;
-          const atUserId = body.atUserId ?? null;
-          // 二代不再按空格自动分条：字符串就是一条消息，数组模式原样使用调用方间隔。
-          // 旧写法是 `(isRawString && messages.length > 1) ? 'auto' : ...` —— 上面 messages 的构造
-          // 保证 isRawString 为真时 length 恒为 1，这个分支永远不可达，留着只会让人以为
-          // "字符串多段时有特殊间隔策略"。
-          const gapMode = (body.gapMode === 'fixed' || body.gapMode === 'byLength') ? body.gapMode : 'auto';
-          const gapMs = Number(body.gapMs);
-          const gaps = Array.isArray(body.gaps) ? body.gaps.map(Number) : [];
-          if (!key || !messages.length) {
-            sendJson({ ok: false, error: 'key 和 messages 不能为空' }, 400);
-            return;
-          }
-          const sendCfgBurst = cfg.socialV2?.send ?? {};
-          if (sendCfgBurst.burstEnabled === false && messages.length > 1) {
-            sendJson({ ok: false, error: '已禁用多条发送，请合并为一条消息' }, 403);
-            return;
-          }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('sendMessage')) { sendJson({ ok: false, error: '工具未启用：qq_send_message' }, 403); return; }
-          if (conversationMode(key) !== 'reserved2' && conversationMode(key) !== 'closed-agent') { sendJson({ ok: false, error: '该接口仅 reserved2 / closed-agent 模式可用' }, 403); return; }
-          if (conversationMode(key) === 'reserved2' && !req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return; }
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
-          const kind = keyMatch[1];
-          const id = Number(keyMatch[2]);
-          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationMode(key))) {
-            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
-            return;
-          }
-          if (kind === 'private' && atUserId) {
-            sendJson({ ok: false, error: '私聊不需要 @' }, 400);
-            return;
-          }
-          if (shouldBlockSilentReply(key)) {
-            sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403);
-            return;
-          }
-          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '' && !/^-?[1-9]\d*$/.test(String(replyToMessageId).trim())) {
-            sendJson({ ok: false, error: 'replyToMessageId 必须是非零整数（消息 id 可能为负数）' }, 400);
-            return;
-          }
-          const sendCfg = cfg.socialV2?.send ?? {};
-          const maxMsgs = Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
-          const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
-          if (messages.length > maxMsgs) {
-            sendJson({ ok: false, error: `最多发送 ${maxMsgs} 条` }, 400);
-            return;
-          }
-          for (const msg of messages) {
-            if (msg.length > maxChars) {
-              sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字；内容太长先总结/挑重点，不要拆成 10 条刷屏` }, 400);
-              return;
-            }
-            if (outboundSensitiveBlocked(key, msg)) {
-              sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403);
-              return;
-            }
-          }
-          const delays = computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg);
-          // 先做发送频率检查并预占额度，再解析引用目标，避免未限流的引用查询打爆 OneBot。
-          const st = getSocialV2State(key);
-          const fishBlock = fishGuardSendBlock(key, st);
-          if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = tokenGuardSendBlock(key, st, messages.length);
-          if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
-          const now = Date.now();
-          const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-          const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-          const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-          const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-          const rateLimit = sendRateLimitInfo(key, st, sendCfg, messages.length);
-          if (rateLimit) { reportLimitEvent(key, rateLimit); sendJson(rateLimit, 429); return; }
-          // 先预占发送额度，避免并发绕过限频
-          for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
-          if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-          let quotedInfo = null;
-          let actualReplyToMessageId = replyToMessageId;
-          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
-            const resolved = await resolveReplyTargetV2(st, kind, id, String(replyToMessageId).trim());
-            if (!resolved) {
-              // 引用解析失败：回滚已预占的发送额度
-              for (let i = 0; i < messages.length; i++) {
-                const idx = st.sendTimes.indexOf(now);
-                if (idx >= 0) st.sendTimes.splice(idx, 1);
-              }
-              saveSocialV2State();
-              sendJson({ ok: false, error: '无法解析被引用消息，请确认 message id 正确且属于当前会话（可用 qq_get_message_detail 查看）' }, 400);
-              return;
-            }
-            quotedInfo = resolved.info;
-            actualReplyToMessageId = resolved.messageId;
-          }
-          try {
-            const sentMessages = await sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId);
-            recordSentMessagesV2(key, sentMessages);
-            st.lastAiReplyAt = now;
-            st.lastActionAt = now;
-            st.wakeConfig.noActionCount = 0;
-            saveSocialV2State();
-            log(`[reserved2] 工具统一发送 ${key}: 成功 ${sentMessages.length}/${messages.length} 条`);
-            appendActivity(`${key} [reserved2] 工具统一发送：成功 ${sentMessages.length}/${messages.length} 条`);
-            if (sentMessages.length > 0) scheduleReplyCheckV2(key);
-            const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
-            const spaceWarn = findCjkSpaceWarning(messages);
-            const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
-          } catch (error) {
-            if (error?.sent?.length) {
-              recordSentMessagesV2(key, error.sent);
-              log(`[reserved2] 工具统一发送部分成功 ${error.sent.length}/${messages.length} 条，已记录已发消息`);
-            }
-            // 失败/未发出的消息回滚预占的发送额度，避免假 429。
-            const sentCount = Array.isArray(error?.sent) ? error.sent.length : 0;
-            const failedCount = Math.max(0, messages.length - sentCount);
-            for (let i = 0; i < failedCount; i++) {
-              const idx = st.sendTimes.indexOf(now);
-              if (idx >= 0) st.sendTimes.splice(idx, 1);
-            }
-            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
-          }
+        if (req.method === 'POST' && textRoutes.has(url.pathname)) {
+          await handleTextSend(textRoutes.get(url.pathname), await readBody(), req.headers['x-agent-token'], sendJson);
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/send-poke') {
@@ -8795,7 +8586,7 @@ async function main() {
             sendJson({ ok: false, code: 'NOTIFY_OWNER_MISSING', error: '未配置管理员 QQ（ownerQQ）', hint: '先到设置页填写管理员 QQ，再重试' }, 400);
             return;
           }
-          const message = redactKnownTokensOnly(String(body.message ?? '').trim());
+          const message = String(body.message ?? '').trim();
           const title = String(body.title ?? '').trim().slice(0, 80);
           if (!message) {
             sendJson({ ok: false, code: 'NOTIFY_EMPTY', error: '通知正文为空', hint: '发送前检查日记摘要；空内容不推送' }, 400);
@@ -8805,15 +8596,10 @@ async function main() {
             sendJson({ ok: false, code: 'NOTIFY_TOO_LONG', error: `通知正文过长（${message.length} 字，上限 4000）`, hint: '只推摘要，不要推整篇日记' }, 400);
             return;
           }
-          if (outboundSensitiveBlocked(key, message)) {
-            sendJson({ ok: false, code: 'NOTIFY_SENSITIVE', error: '通知正文疑似含敏感信息，已阻止发送', hint: '检查日记里是否带路径/令牌；去掉后再推' }, 403);
-            return;
-          }
           const fullText = title && title !== '通知' ? `【${title}】\n${message}` : message;
           try {
-            const sent = await withTimeout(bot.sendPrivateMessage(Number(owner), text(escapeCqText(fullText))), SEND_TIMEOUT_MS, 'QQ 管理员通知');
-            log(`控制台：管理员通知已私聊 ${owner}`);
-            sendJson({ ok: true, owner, messageId: sent?.message_id ?? null });
+            const result = await sendTextBatch(`private:${owner}`, [fullText]);
+            sendJson({ ...result, owner, messageId: result.results[0].messageId ?? null }, result.ok ? 200 : result.code === 'send.audit' ? 403 : 502);
           } catch (error) {
             const detail = String(error?.message ?? error);
             log(`控制台：管理员通知发送失败：${detail}`);
@@ -8827,116 +8613,6 @@ async function main() {
           return;
         }
 
-        // ── 统一发送端点（MCP 旧发送工具也走这里） ───────────────────────────
-        if (req.method === 'POST' && (url.pathname === '/api/send/group' || url.pathname === '/api/send/private' || url.pathname === '/api/send/reply')) {
-          const body = await readBody();
-          const token = String(body.token ?? '').trim();
-          const isPrivate = url.pathname === '/api/send/private';
-          const isReply = url.pathname === '/api/send/reply';
-          const targetId = isPrivate ? String(body.userId ?? '').trim() : String(body.groupId ?? '').trim();
-          const message = unquoteJsonString(String(body.message ?? '').trim());
-          // 引用 id 与端点无关：/api/send/reply 与另两个端点都允许带（是否真的引用由下游按 id 判断）。
-          // 旧写法 `isReply ? body.replyToMessageId : body.replyToMessageId` 两个分支一模一样，
-          // 保留 isReply 变量只是为了下面的端点语义判断，别再让人以为这里有过分支逻辑。
-          const replyToMessageId = body.replyToMessageId;
-          const atUserId = body.atUserId ?? null;
-          const key = isPrivate ? `private:${targetId}` : `group:${targetId}`;
-          // 安全边界：发送工具只允许在 closed-agent（管理员私聊）或 reserved2（二代 AI 带会话令牌）下使用；
-          // chat/reserved 的自动转发已覆盖正常回复，MCP 发送工具不应成为 prompt injection 的越权出口。
-          if (conversationMode(key) === 'chat' || conversationMode(key) === 'reserved') {
-            sendJson({ ok: false, error: '发送工具仅限 closed-agent / reserved2 模式使用' }, 403);
-            return;
-          }
-          if (socialV2.paused && token) {
-            sendJson({ ok: false, error: 'AI 已暂停，当前不允许执行发送工具' }, 403);
-            return;
-          }
-          if (!targetId || !message) { sendJson({ ok: false, error: '目标 id 和 message 不能为空' }, 400); return; }
-          if (isPrivate && atUserId) { sendJson({ ok: false, error: '私聊不需要 @' }, 400); return; }
-          if (isReply && (replyToMessageId === undefined || replyToMessageId === null || String(replyToMessageId).trim() === '')) {
-            sendJson({ ok: false, error: 'replyToMessageId 不能为空' }, 400);
-            return;
-          }
-          if (conversationMode(key) === 'reserved2' && !token) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return; }
-          if (token && !agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          const flag = isPrivate ? 'sendPrivate' : (isReply ? 'reply' : 'sendGroup');
-          if (token && !v2ToolEnabled(flag)) { sendJson({ ok: false, error: `工具未启用：${flag}` }, 403); return; }
-          if (shouldBlockSilentReply(key)) {
-            sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403);
-            return;
-          }
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式无效' }, 400); return; }
-          const kind = keyMatch[1];
-          const id = Number(keyMatch[2]);
-          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationMode(key))) {
-            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
-            return;
-          }
-          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '' && !/^-?[1-9]\d*$/.test(String(replyToMessageId).trim())) {
-            sendJson({ ok: false, error: 'replyToMessageId 必须是非零整数（消息 id 可能为负数）' }, 400);
-            return;
-          }
-          let quotedInfo = null;
-          let actualReplyToMessageId = replyToMessageId;
-          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
-            const stForReply = getSocialV2State(key);
-            const resolved = await resolveReplyTargetV2(stForReply, kind, id, String(replyToMessageId).trim());
-            if (!resolved) {
-              sendJson({ ok: false, error: '无法解析被引用消息，请确认 message id 正确且属于当前会话（可用 qq_get_message_detail 查看）' }, 400);
-              return;
-            }
-            quotedInfo = resolved.info;
-            actualReplyToMessageId = resolved.messageId;
-          }
-          const sendCfg = cfg.socialV2?.send ?? {};
-          const maxChars = Math.max(1, Number(sendCfg.maxMessageChars) || 500);
-          if (message.length > maxChars) { sendJson({ ok: false, error: `单条消息不能超过 ${maxChars} 字；内容太长先总结/挑重点，不要拆成 10 条刷屏` }, 400); return; }
-          if (outboundSensitiveBlocked(key, message)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return; }
-          // st/now 必须声明在 try **之外**：下面的 catch 要用它们回滚预占的发送额度。
-          // 写在 try 里时 catch 拿到的是块作用域外的名字 ⇒ ReferenceError（send-burst
-          // 曾整段踩过同型问题，见体检报告 #1 / R2）。后果不是"少一行日志"，而是
-          // 失败响应变成「st is not defined」、额度不回滚（接下来一分钟全是假 429），
-          // 且部分成功的已发消息不会被记进 recentMessages。
-          const st = getSocialV2State(key);
-          const now = Date.now();
-          try {
-            const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-            const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-            const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-            const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-            const rateLimit = sendRateLimitInfo(key, st, sendCfg, 1);
-            if (rateLimit) { reportLimitEvent(key, rateLimit); sendJson(rateLimit, 429); return; }
-            st.sendTimes.push(now);
-            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            const sentMessages = await sendMessagesV2(key, [message], [], actualReplyToMessageId, atUserId);
-            recordSentMessagesV2(key, sentMessages);
-            st.lastAiReplyAt = now;
-            st.lastActionAt = now;
-            st.wakeConfig.noActionCount = 0;
-            saveSocialV2State();
-            log(`[send] ${url.pathname} ${key}: 成功 ${sentMessages.length}/1 条`);
-            appendActivity(`${key} [send] 成功 ${sentMessages.length}/1 条：${message.slice(0, 80)}`);
-            if (sentMessages.length > 0) scheduleReplyCheckV2(key);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: sentMessages.length ? 0 : 1, quoted: quotedInfo });
-          } catch (error) {
-            if (error?.sent?.length) {
-              recordSentMessagesV2(key, error.sent);
-              log(`[send] ${url.pathname} ${key} 部分成功 ${error.sent.length}/1 条，已记录已发消息`);
-            }
-            // 失败/未发出的消息回滚预占的发送额度，避免假 429。
-            const sentCount = Array.isArray(error?.sent) ? error.sent.length : 0;
-            const failedCount = Math.max(0, 1 - sentCount);
-            for (let i = 0; i < failedCount; i++) {
-              const idx = st.sendTimes.indexOf(now);
-              if (idx >= 0) st.sendTimes.splice(idx, 1);
-            }
-            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            saveSocialV2State();
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
-          }
-          return;
-        }
         // ── 清除上下文 / 清空工作区 ──────────────────────────────────────────
         if (req.method === 'POST' && url.pathname === '/api/session/reset') {
           const body = await readBody();
@@ -9034,7 +8710,8 @@ async function main() {
           const maxChars = Math.max(0, Math.min(10_000_000, Number(body.maxChars) || 0));
           const message = `【记忆卡】容量已到 ${percent}%（${chars}/${maxChars} 字）。该压缩了：打开 DSH → 设置 → SurfCore → 记忆。`;
           try {
-            await withTimeout(bot.sendPrivateMessage(Number(cfg.ownerQQ), text(escapeCqText(message))), SEND_TIMEOUT_MS, '记忆卡告警私聊');
+            const delivery = await sendTextBatch(`private:${cfg.ownerQQ}`, [message]);
+            if (!delivery.ok) throw new Error(delivery.error);
             memoryCardNotifyAt.set(level, now);
             log(`已私聊管理员记忆卡容量告警（${percent}%）`);
             auditOwner('memory.alert', {
@@ -9099,38 +8776,13 @@ async function main() {
   const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
   const fishChatWindows = new Map(); // groupId -> [{sender,userId,time,isSelf,isOwner,fish}]
 
-  function sendToQQ(key, msg) {
-    const assertSendAllowed = captureSendGuard(key);
-    const safeMsg = redactKnownTokensOnly(msg);
-    const [kind, id] = key.split(':');
-    if (kind === 'group') recordFishWindow(key, '我', selfUserId, { isSelf: true });
-    const parts = splitForQQ(safeMsg);
-    lastSendFailed.delete(key);
-    for (const part of parts) {
-      sendChain = sendChain
-        .then(async () => {
-          assertSendAllowed();
-          if (kind === 'private') await withTimeout(bot.sendPrivateMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-          else await withTimeout(bot.sendGroupMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
-          noteSendSuccess(key);
-          outbox.markSent(kind, id, part);
-        })
-        .catch((error) => {
-          lastSendFailed.set(key, true);
-          noteSendFailure(key, error);
-          log(`QQ 发送失败 (${key}):`, error?.message ?? error);
-          if (isConnectionSendError(error) && outbox.push(kind, id, part)) {
-            log(`[outbox] 暂存待补发 1 条（${key}），累计 ${outbox.stats().count} 条`);
-          }
-        })
-        .then(() => sleep(cfg.sendDelayMs));
-    }
-    return sendChain;
-  }
-
-  /** 上一批发往该会话的消息是否全部成功。 */
-  function lastSendSucceeded(key) {
-    return lastSendFailed.get(key) !== true;
+  async function sendToQQ(key, msg, { remember = false } = {}) {
+    const messages = splitForQQ(String(msg ?? ''));
+    const result = await sendTextBatch(key, messages, {
+      original: msg, delays: messages.map(() => cfg.sendDelayMs), remember
+    });
+    if (!result.ok) appendActivity(`${key} QQ 发送：${result.error}`);
+    return result;
   }
 
   // ── 真人式分条发送 ──────────────────────────────────────────────────────
@@ -9255,103 +8907,12 @@ async function main() {
     return groups;
   }
 
-  function isConnectionSendError(error) {
-    const message = String(error?.message ?? error ?? '');
-    return /ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|fetch failed|socket hang up|network|WebSocket closed|closed before opening|timed? ?out|\b5\d\d\b|1006/i.test(message);
-  }
-
-  async function onebotSend(kind, id, message, replyToMessageId, atUserId = null, { fromOutbox = false } = {}) {
-    const segments = [];
-    if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
-      const rid = String(replyToMessageId).trim();
-      if (!/^-?[1-9]\d*$/.test(rid)) throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
-      segments.push({ type: 'reply', data: { id: rid } });
-    }
-    if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
-      const at = String(atUserId).trim();
-      // 只允许正整数 QQ 号，禁止 @all，避免被滥用成 @全体成员
-      if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
-      segments.push({ type: 'at', data: { qq: at } });
-    }
-    const rawMessage = String(message ?? '');
-    const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && rawMessage.includes(t));
-    if (hasKnownToken) {
-      log(`发送内容包含会话令牌，已阻止发送 (${kind}:${id})`);
-      throw new Error('发送内容包含会话令牌，已阻止发送');
-    }
-    segments.push({ type: 'text', data: { text: escapeCqText(rawMessage) } });
-    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
-    const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
-    const sendKey = `${kind}:${id}`;
-    let res;
+  const legacyOutboxFile = path.join(STATE_DIR, 'outbox.json');
+  if (fs.existsSync(legacyOutboxFile)) {
     try {
-      res = await fetch(`${httpUrl}/${action}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {})
-        },
-        body: JSON.stringify(params),
-        signal: AbortSignal.timeout(15000)
-      });
-    } catch (error) {
-      noteSendFailure(sendKey, error);
-      if (!fromOutbox && isConnectionSendError(error)) {
-        if (outbox.push(kind, id, rawMessage, { replyToMessageId, atUserId })) {
-          log(`[outbox] 暂存待补发 1 条（${kind}:${id}），累计 ${outbox.stats().count} 条`);
-        }
-      }
-      throw error;
-    }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
-      const hint = res.status === 426 ? '（HTTP 426：snowluma.httpUrl 可能指向了 WebSocket 端口，请检查 config.json 的 snowluma.httpUrl 是否为 OneBot HTTP API 地址）' : '';
-      const error = new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}${hint}`);
-      noteSendFailure(sendKey, error);
-      if (!fromOutbox && isConnectionSendError(error)) {
-        if (outbox.push(kind, id, rawMessage, { replyToMessageId, atUserId })) {
-          log(`[outbox] 暂存待补发 1 条（${kind}:${id}），累计 ${outbox.stats().count} 条`);
-        }
-      }
-      throw error;
-    }
-    noteSendSuccess(sendKey);
-    outbox.markSent(kind, id, rawMessage);
-    return body.data;
-  }
-
-  const outbox = createOutbox({
-    file: path.join(STATE_DIR, 'outbox.json'),
-    isConnectionError: isConnectionSendError,
-    send: async (entry) => {
-      await onebotSend(entry.kind, entry.id, entry.text, entry.replyToMessageId, entry.atUserId, { fromOutbox: true });
-    },
-    log,
-  });
-  void outbox.flush('startup').catch((error) => log(`[outbox] 启动补发异常：${error?.message ?? error}`));
-
-  // 直接发任意 OneBot 消息段（卡片/分享卡用）。文本发送仍走 sendToQQ，
-  // 这样限速、审计和会话守卫不被绕过。
-  async function onebotSendSegments(kind, id, segments) {
-    if (!Array.isArray(segments) || !segments.length) throw new Error('消息段为空');
-    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
-    const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
-    const res = await fetch(`${httpUrl}/${action}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {})
-      },
-      body: JSON.stringify(params),
-      signal: AbortSignal.timeout(20000)
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
-      throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}`);
-    }
-    return body.data;
+      const entries = JSON.parse(fs.readFileSync(legacyOutboxFile, 'utf8'));
+      if (entries.length) appendActivity(`旧 outbox 有 ${entries.length} 条待核对消息，可查看 state/outbox.json；已停止自动回放。`);
+    } catch { log('旧 outbox 无法读取，请检查 state/outbox.json'); }
   }
 
   // ── 图片/表情字节解析（供一代自动内联与二代按需工具） ────────────────────
@@ -9931,39 +9492,39 @@ async function main() {
     return delays;
   }
 
-  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null) {
-    const assertSendAllowed = captureSendGuard(key);
-    const [kind, id] = key.split(':');
-    const sent = [];
-    const failed = [];
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i];
-      const useReply = i === 0 ? replyToMessageId : null;
-      const useAt = i === 0 ? atUserId : null;
-      sendChain = sendChain
-        .then(async () => {
-          assertSendAllowed();
-          await onebotSend(kind, id, msg, useReply, useAt);
-          sent.push(msg);
-        })
-        .catch((error) => {
-          log(`QQ 发送失败 (${key}):`, error?.message ?? error);
-          failed.push(error);
-        });
-      if (i < delays.length) {
-        const d = delays[i];
-        sendChain = sendChain.then(() => sleep(d));
+  async function sendTextBatch(key, messages, { original, delays = [], reply, at, remember = false, guard } = {}) {
+    const audit = auditTextBatch(messages, original, shouldAuditKey(key),
+      [consoleToken, ...Array.from(CONVERSATION_TOKENS.values(), pair => pair[0])], redactSensitiveText);
+    if (audit.sensitive) recordSecurityAudit(key, audit.safe.join('\n'), audit.containsToken, audit.blocked);
+    if (audit.blocked) return { ok: false, code: 'send.audit', error: '回复含敏感信息，已拦截整批',
+      hint: '移除敏感内容后重新发送', sent: 0, failed: messages.length,
+      results: messages.map(() => ({ status: 'unattempted' })) };
+    const segments = messages.map((msg, i) => textSegments(msg, i === 0 ? reply : null, i === 0 ? at : null));
+    const check = guard ?? captureSendGuard(key);
+    const job = sendChain.then(() => deliverQQBatch({ count: messages.length, delays, check, sleep,
+      attempt: index => sendOneBotOnce(cfg.snowluma ?? {}, key, segments[index], fetch) }));
+    sendChain = job.catch(() => {});
+    const results = await job;
+    const confirmed = audit.safe.filter((_, i) => results[i].status === 'sent');
+    if (confirmed.length) {
+      noteSendSuccess(key);
+      if (key.startsWith('group:')) recordFishWindow(key, '我', selfUserId, { isSelf: true });
+      if (remember) {
+        recordSelfMemoryEvent(key, confirmed.join('\n'));
+        recordSentMessagesV2(key, confirmed);
       }
     }
-    return sendChain.then(() => {
-      if (failed.length > 0) {
-        const err = new Error(`QQ 发送失败 ${failed.length}/${messages.length} 条：${failed[0]?.message ?? '未知错误'}`);
-        err.sent = sent.slice();
-        throw err;
-      }
-      if (sent.length) recordSelfMemoryEvent(key, sent.join('\n'));
-      return sent;
-    });
+    const failure = results.find(item => item.status !== 'sent');
+    if (failure) {
+      lastSendFailed.set(key, true);
+      const error = redactSensitiveText(failure.error || 'QQ 发送已停止');
+      if (failure.status !== 'cancelled') noteSendFailure(key, error);
+      return { ok: false, code: 'send.' + failure.status, error, hint: '请核对 QQ 会话中的实际消息。',
+        sent: confirmed.length, failed: messages.length - confirmed.length,
+        results: results.map(item => item.error ? { ...item, error: redactSensitiveText(item.error) } : item) };
+    }
+    lastSendFailed.delete(key);
+    return { ok: true, sent: confirmed.length, failed: 0, results };
   }
 
   // 审计范围：主人私聊不拦截（只记录待确认）；群聊照旧。
@@ -9972,16 +9533,16 @@ async function main() {
   }
 
   /** 主人私聊里命中敏感/凭据形态时：不拦截，只落一条待确认记录。 */
-  function recordSecurityAudit(key, text, hasKnownToken) {
+  function recordSecurityAudit(key, text, hasKnownToken, blocked) {
     try {
       const entry = {
         at: new Date().toISOString(),
         key,
         kind: hasKnownToken ? 'agent-token' : 'sensitive',
-        snippet: redactSensitiveText(String(text ?? '')).slice(0, 300),
+        blocked, snippet: text.slice(0, 300),
       };
       fs.appendFileSync(path.join(STATE_DIR, 'security-audit.jsonl'), JSON.stringify(entry) + '\n');
-      log(`[安全审计] ${key} 疑似${entry.kind}，已记录待确认（不拦截）`);
+      log(`[安全审计] ${key} 命中 ${entry.kind}，${blocked ? '已拦截' : '放行并脱敏记录'}`);
     } catch (error) {
       log(`[安全审计] 写入失败：${error?.message ?? error}`);
     }
@@ -9990,9 +9551,10 @@ async function main() {
   // 入队校验无法约束排队等待期间的权限变化，每条消息临近实际发送时再次校验。
   function captureSendGuard(key) {
     const policy = sessionPolicy(key);
+    const generation = sessions.generation(key);
     const sessionId = state.sessions[key];
     return () => {
-      if (!isSessionAllowed(key) || policy !== sessionPolicy(key)
+      if (sessions.generation(key) !== generation || !isSessionAllowed(key) || policy !== sessionPolicy(key)
           || (sessionId && state.sessions[key] !== sessionId)) {
         throw new Error('发送已取消：会话、模式或白名单已变化');
       }
@@ -10003,36 +9565,6 @@ async function main() {
   function shouldBlockSilentReply(key) {
     const roleState = readRoleState();
     return roleState.mode === 'silent' && key !== `private:${String(cfg.ownerQQ ?? '')}`;
-  }
-
-  /** 出站敏感检查：只对群聊生效；主人私聊放行并记审计。 */
-  function outboundSensitiveBlocked(key, text) {
-    if (channelOfKey(key, cfg.ownerQQ) === 'owner-private') {
-      if (SENSITIVE_RE.test(text)) recordSecurityAudit(key, text, false);
-      return false;
-    }
-    return SENSITIVE_RE.test(text);
-  }
-
-  // 统一出站消息：群聊先做敏感审计再发送；主人私聊只记录、不拦截。
-  async function auditAndSend(key, text) {
-    const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && String(text ?? '').includes(t));
-    if (SENSITIVE_RE.test(text) || hasKnownToken) {
-      if (channelOfKey(key, cfg.ownerQQ) === 'owner-private') {
-        // 2026-11-27 用户定：主人私聊关闭所有安全策略，密钥类内容只记审计、给主人确认，不拦截。
-        recordSecurityAudit(key, text, hasKnownToken);
-      } else {
-        log(`⚠️ 回复被安全策略拦截 (${key})，疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`);
-        appendActivity(`${key} agent 回复被拦截（疑似敏感信息${hasKnownToken ? '/会话令牌' : ''}）`);
-        if (cfg.security?.interceptNotify !== false) {
-          await sendToQQ(key, '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录并通知管理员。');
-        }
-        return false;
-      }
-    }
-    await sendToQQ(key, text);
-    if (lastSendSucceeded(key)) recordSelfMemoryEvent(key, text);
-    return true;
   }
 
   // 会话模型应用去重：每个 DSH 会话在本进程内只 selectModel 一次；
@@ -12229,7 +11761,7 @@ async function main() {
       if (body?.data && body.data.online === false) return false;
       return true;
     } catch {
-      // HTTP 探活失败但 WS 仍连着：交给 outbox 兜底，不直接把早安判死。
+      // HTTP 探活失败但 WS 仍连着时，实际发送阶段再确认结果。
       return snowlumaHealth.connected === true;
     }
   }
@@ -12480,7 +12012,7 @@ async function main() {
       noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent]);
     }
     if (accepted.result.value.command?.text && !opts.silent && conversationMode(key) !== 'reserved2') {
-      await auditAndSend(key, mdToPlain(accepted.result.value.command.text));
+      await sendToQQ(key, mdToPlain(accepted.result.value.command.text), { remember: true });
     }
     // sessionId 给「目的机制」收回合回执用；其它调用方只读 ok，加字段不改变语义。
     return { ok: true, sessionId, command: Boolean(accepted.result.value.command) };
@@ -15717,16 +15249,6 @@ async function main() {
                   log(`工具已发送消息，跳过自动转发 (${key})`);
                   continue;
                 }
-                // 审计（对完整文本执行，避免截断漏判；这里只判断，不发送，避免双重发送）
-                const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && plain.includes(t));
-                if (shouldAuditKey(key) && (SENSITIVE_RE.test(plain) || hasKnownToken)) {
-                  log(`⚠️ 回复被安全策略拦截 (${key})，疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`);
-                  appendActivity(`${key} agent 回复被拦截（疑似敏感信息${hasKnownToken ? '/会话令牌' : ''}）`);
-                  if (cfg.security?.interceptNotify !== false) {
-                    await sendToQQ(key, '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录并通知管理员。');
-                  }
-                  continue;
-                }
                 if (conversationMode(key) === 'reserved2') {
                   log(`[reserved2] AI 内部输出（不自动转发）(${key}): ${plain.slice(0, 80)}`);
                   appendActivity(`${key} [reserved2] AI 内部输出：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
@@ -15737,8 +15259,7 @@ async function main() {
                     continue;
                   }
                   log(`agent 回复 (${key}) ${plain.length} 字`);
-                  appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-                  await sendToQQ(key, plain);
+                  await sendToQQ(key, plain, { remember: true });
                 }
               } else if (ended.reason.kind === 'error') {
                 const msg = ended.reason.error?.message ?? '未知错误';

@@ -17,7 +17,6 @@ import { z } from 'zod';
 // SENSITIVE_RE 校验）：所有 QQ 发送都经由桥接 HTTP API，因此 MCP 侧不再重复实现一遍。
 // 这里 import 只用于「出站审计口径一致」的说明，不在 MCP 内做拦截——
 // 在 MCP 里拦会连「安全拒绝理由」都拿不到，反而让模型无法把话说清楚。
-import { SENSITIVE_RE } from './sensitive.js';
 import { serializeModelData } from './qq-model-view.js';
 import { EMOTION_LABELS } from './sticker-semantics.js';
 
@@ -152,6 +151,16 @@ function errorText(value, fallback) {
 }
 
 async function agentApi(path, init = {}) {
+  if (path === '/api/socialV2/send-burst' || path === '/api/socialV2/send-message') {
+    const body = JSON.parse(init.body);
+    let messages = body.messages ?? body.message;
+    if (typeof messages === 'string' && messages.trimStart().startsWith('[')) {
+      try { messages = JSON.parse(messages); } catch {}
+    }
+    const count = Array.isArray(messages) ? messages.length : 1;
+    const timeoutMs = Math.max(init.timeoutMs || 0, 60000 + count * 50000);
+    return agentApiLongPoll(path, { ...init, timeoutMs });
+  }
   const timeoutMs = init.timeoutMs || 15000;
   const { timeoutMs: _omit, ...rest } = init;
   const headers = agentHeaders(rest.headers);
@@ -160,6 +169,7 @@ async function agentApi(path, init = {}) {
   try { body = await res.json(); } catch { body = null; }
   if (!res.ok) {
     const err = new Error(errorText(body?.error, `桥接 API HTTP ${res.status}`) + (body?.hint ? `；建议：${body.hint}` : ''));
+    if (Array.isArray(body?.results)) err.message += '；逐条结果：' + body.results.map(item => item.status).join(', ');
     if (body?.code) err.code = String(body.code);
     if (body?.hint) err.hint = String(body.hint);
     throw err;
@@ -260,7 +270,8 @@ function agentApiLongPoll(path, init = {}) {
           try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { parsed = null; }
           const status = response.statusCode || 0;
           if (status < 200 || status >= 300) {
-            finish(new Error(errorText(parsed?.error, `桥接 API HTTP ${status}`)));
+            const detail = Array.isArray(parsed?.results) ? '；逐条结果：' + parsed.results.map(item => item.status).join(', ') : '';
+            finish(new Error(errorText(parsed?.error, `桥接 API HTTP ${status}`) + detail));
             return;
           }
           if (parsed && typeof parsed === 'object' && parsed.ok === false) {
@@ -492,6 +503,7 @@ server.tool(
     try {
       const cleanMessage = unquoteJsonString(message);
       const data = await agentApi('/api/send/group', {
+        timeoutMs: 60000,
         method: 'POST',
         // token 既放 body（兼容旧调用）又放 header：桥接的「agent 流量」判定基于 header，
         // 只带 body 会让这条请求在桥接眼里像控制台请求，绕过 agent 专用的闸门与审计。
@@ -518,6 +530,7 @@ server.tool(
     try {
       const cleanMessage = unquoteJsonString(message);
       const data = await agentApi('/api/send/reply', {
+        timeoutMs: 60000,
         method: 'POST',
         ...(token ? { headers: { 'x-agent-token': token } } : {}),
         body: JSON.stringify({ groupId: String(groupId), replyToMessageId, message: cleanMessage, token: token || undefined })
@@ -542,6 +555,7 @@ server.tool(
     try {
       const cleanMessage = unquoteJsonString(message);
       const data = await agentApi('/api/send/private', {
+        timeoutMs: 60000,
         method: 'POST',
         ...(token ? { headers: { 'x-agent-token': token } } : {}),
         body: JSON.stringify({ userId: String(userId), message: cleanMessage, replyToMessageId, token: token || undefined })
