@@ -1,5 +1,5 @@
 type CallId = string | number;
-type TurnEvent = {
+export type TurnEvent = {
   type: string;
   data: {
     turn?: number;

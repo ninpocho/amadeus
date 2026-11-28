@@ -96,7 +96,7 @@ try {
   // 接线契约：桥接必须真的在回合事件里接上 guard，且用 cancel-only 接口。
   const bridgeSource = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
   const dshSource = fs.readFileSync(path.resolve('src/dsh-client.js'), 'utf8');
-  assert.match(bridgeSource, /guardTurnEvent\(frame\.sessionId/, 'bridge 必须在 session/event 接 round guard');
+  assert.match(fs.readFileSync(path.resolve('src/bridge/dsh-event-handler.js'), 'utf8'), /guardTurnEvent\(frame\.sessionId/, 'bridge 必须在 session/event 接 round guard');
   assert.match(bridgeSource, /api\.cancelTurn\(/, '止血必须调用 cancel-only');
   assert.match(dshSource, /async cancelTurn\(/, 'dsh-client 必须提供 cancelTurn');
   // 断线去抖 + 恢复自动确认（2026-10-31：明明连着却弹 L2）

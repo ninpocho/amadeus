@@ -16,6 +16,9 @@ import { extractPresetPrefix, presetPromptBlockers, presetPromptWarnings, render
 import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from './role-card.js';
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
+import { createDshEventHandler } from './bridge/dsh-event-handler.js';
+import { runDshEventStream } from './bridge/dsh-event-stream.js';
+import { createLearnerTurns } from './bridge/learner-turns.js';
 import { createTurnCompletion } from './bridge/turn-completion.js';
 import { createTurnTracker } from './bridge/turn-tracker.js';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
@@ -1559,9 +1562,7 @@ async function main() {
   const slangSubmitTimes = new Map();   // key -> [timestamp]：AI 提交黑话候选限频（内存态）
   const feedbackTimes = new Map();      // key -> [timestamp]：AI 反馈限频（内存态）
   const slangResearchingIds = new Set(); // 正在研究中的候选 id，防止重复排队
-  const learnerSessions = new Set();    // sessionId -> 学习会话（不映射 QQ，不发送）
-  const learnerCollectors = new Map();  // sessionId -> turn collector
-  const learnerWaiters = new Map();     // sessionId -> [{resolve,reject,timer}]
+  const learnerTurns = createLearnerTurns(() => createTurnCollector({ tolerantStart: true }));
   let slangLearnerSessionId = null;
   let slangTaskChain = Promise.resolve();
 
@@ -2434,7 +2435,7 @@ async function main() {
     // 旧记录没有 preset 元数据，无法证明其权限，必须重新创建。
     if (saved?.preset !== preset) invalidateSlangLearnerSession();
     if (slangLearnerSessionId) {
-      learnerSessions.add(slangLearnerSessionId);
+      learnerTurns.follow(slangLearnerSessionId);
       api.events.follow(slangLearnerSessionId);
       return slangLearnerSessionId;
     }
@@ -2450,7 +2451,7 @@ async function main() {
         invalidateSlangLearnerSession();
       } else {
         slangLearnerSessionId = candidate;
-        learnerSessions.add(slangLearnerSessionId);
+        learnerTurns.follow(slangLearnerSessionId);
         api.events.follow(slangLearnerSessionId);
         return slangLearnerSessionId;
       }
@@ -2466,7 +2467,7 @@ async function main() {
     params.agentPreset = preset;
     const value = unwrap(await api.sessions.create(params), 'slang session.create');
     slangLearnerSessionId = value.sessionId;
-    learnerSessions.add(slangLearnerSessionId);
+    learnerTurns.follow(slangLearnerSessionId);
     api.events.follow(slangLearnerSessionId);
     await ensureChatModel(slangLearnerSessionId);
     fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -2476,54 +2477,11 @@ async function main() {
   }
 
   function invalidateSlangLearnerSession() {
-    // 如果在途任务仍在使用旧会话，先保留 learnerSessions 以便事件继续被消费；
-    // 没有等待/收集中的旧会话才从集合移除。
-    const oldId = slangLearnerSessionId;
+    if (slangLearnerSessionId) learnerTurns.retire(slangLearnerSessionId);
     slangLearnerSessionId = null;
-    if (oldId && !learnerWaiters.has(oldId) && !learnerCollectors.has(oldId)) {
-      learnerSessions.delete(oldId);
-    }
     try { fs.unlinkSync(SLANG_SESSION_FILE); } catch {}
   }
 
-  function waitLearnerTurn(sessionId, timeoutMs = 120000) {
-    let settled = false;
-    let timer = null;
-    let waiter = null;
-    const removeWaiter = () => {
-      const arr = learnerWaiters.get(sessionId) ?? [];
-      const idx = arr.indexOf(waiter);
-      if (idx >= 0) arr.splice(idx, 1);
-      if (arr.length === 0) learnerWaiters.delete(sessionId);
-    };
-    const promise = new Promise((resolve, reject) => {
-      waiter = {
-        timer: null,
-        resolve: (text) => { if (settled) return; settled = true; clearTimeout(timer); removeWaiter(); resolve(text); },
-        reject: (error) => { if (settled) return; settled = true; clearTimeout(timer); removeWaiter(); reject(error); },
-      };
-      timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        removeWaiter();
-        const error = new Error(`等待学习会话 turn 超时(${timeoutMs}ms)`);
-        error.code = 'LEARNER_TURN_TIMEOUT';
-        reject(error);
-      }, timeoutMs);
-      waiter.timer = timer;
-      const arr = learnerWaiters.get(sessionId) ?? [];
-      arr.push(waiter);
-      learnerWaiters.set(sessionId, arr);
-    });
-    // 调用方在 prompt 失败时取消，别让一个永远不会来的 waiter 拖 120 秒。
-    promise.cancel = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      removeWaiter();
-    };
-    return promise;
-  }
 
   async function runSlangExtraction(key) {
     if (cfg.slang?.enabled === false) return;
@@ -2545,7 +2503,7 @@ async function main() {
     // 关键顺序：先注册 waiter，再发 prompt。
     // DSH 可能在 prompt 的 HTTP 响应返回前就发出 turn/start、turn/end；
     // 旧顺序会先收完答案、再注册等待者，答案直接丢失，只能等 120 秒超时。
-    const turnWait = waitLearnerTurn(sessionId);
+    const turnWait = learnerTurns.wait(sessionId);
     // prompt 本身如果慢过 120s，turnWait 会先 reject；先挂一个空 catch 防止
     // Node 把它当成 unhandled rejection。真正的 await 仍在下面，错误照常处理。
     turnWait.catch(() => {});
@@ -2622,7 +2580,7 @@ async function main() {
       return;
     }
     const promptText = buildResearchPrompt(targets);
-    const turnWait = waitLearnerTurn(sessionId);
+    const turnWait = learnerTurns.wait(sessionId);
     // prompt 本身如果慢过 120s，turnWait 会先 reject；先挂一个空 catch 防止
     // Node 把它当成 unhandled rejection。真正的 await 仍在下面，错误照常处理。
     turnWait.catch(() => {});
@@ -2936,7 +2894,7 @@ async function main() {
     priceTable,
     // 会话 → QQ 会话归属：学习会话单独记账，其余未知会话归入「未归属」。
     resolveKey: (sessionId) => sessions.keyOf(sessionId)
-      ?? (learnerSessions.has(sessionId) || (slangLearnerSessionId && sessionId === slangLearnerSessionId)
+      ?? (learnerTurns.has(sessionId) || (slangLearnerSessionId && sessionId === slangLearnerSessionId)
         ? 'internal:黑话学习'
         : undefined)
   });
@@ -2992,23 +2950,18 @@ async function main() {
    * 重连时该帧会重新下发，账本内部按 (turn, step, retry) + seq 做幂等折叠，不会翻倍。
    */
   function recordSessionSnapshot(sessionId, snapshot) {
-    try {
-      if (!snapshot) return;
-      const selection = snapshot.projections?.values?.modelSelection;
-      rememberModel(sessionId, selection?.lastUsed ?? selection?.pending ?? null);
-      const known = sessionModels.get(sessionId);
-      tokenLedger.ingestBaseline({
-        sessionId,
-        projection: snapshot.projections,
-        at: Date.now(),
-        model: known?.model ?? nominalModel(),
-        provider: known?.provider ?? cfg.dsh?.provider
-      });
-      tokenLedger.ingestSnapshotRecords({ sessionId, records: snapshot.records });
-      turnTracker.restore(sessionId, snapshot.records);
-    } catch (error) {
-      log('token 账本：处理会话快照失败', error?.message ?? error);
-    }
+    if (!snapshot) return;
+    const selection = snapshot.projections?.values?.modelSelection;
+    rememberModel(sessionId, selection?.lastUsed ?? selection?.pending ?? null);
+    const known = sessionModels.get(sessionId);
+    tokenLedger.ingestBaseline({
+      sessionId,
+      projection: snapshot.projections,
+      at: Date.now(),
+      model: known?.model ?? nominalModel(),
+      provider: known?.provider ?? cfg.dsh?.provider
+    });
+    tokenLedger.ingestSnapshotRecords({ sessionId, records: snapshot.records });
   }
 
   // 唤醒“防卡死”租约：正常应在 turn/end 时删除 pendingWakeKeys；若 DSH 接受了但一直没回合结束，
@@ -13594,182 +13547,119 @@ async function main() {
     return false;
   }
 
-  async function pumpMux() {
-    // 事件流重连退避：DSH 侧流被立刻关闭时（例如版本不兼容，见 issue #34），
-    // 固定 3 秒重连会以每分钟 20 行的速度刷屏，真正有用的错误反而被淹没。
-    let retryMs = 3000;
-    let failureStreak = 0;
-    let snapshotNoticeLogged = false;
-    for (;;) {
-      let framesThisStream = 0;
-      try {
-        log('连接 DSH 事件流…');
-        const stream = api.events.mux({});
-        if (api.eventTransport === 'snapshot' && !snapshotNoticeLogged) {
-          snapshotNoticeLogged = true;
-          log('⚠️ 宿主没有 /api/remote.mux，已降级为 /api/events 快照轮询：事件最多延迟约 1.5 秒；审批/提问若不在快照里仍可能收不到。');
+  function recordMappedTelemetry(key, frame) {
+    try {
+      const wakeId = sessionWakeIds.get(frame.sessionId) ?? '';
+      const characterId = sessionCharacterIds.get(frame.sessionId) ?? '';
+      contextTelemetry.ingestEvent({ id: frame.sessionId }, frame.event, { wakeId, key, characterId });
+      if (frame.event.type === 'turn/end') {
+        sessionWakeIds.delete(frame.sessionId);
+        sessionCharacterIds.delete(frame.sessionId);
+      }
+    } catch {}
+  }
+
+  async function handleQQTurn(key, frame) {
+    if (frame.event.type === 'tool/call') {
+      const toolName = String(frame.event.data?.name ?? '');
+      const args = sanitizeToolArgs(frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data);
+      appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
+    }
+    if (frame.event.type === 'tool/result') {
+      const callId = frame.event.data?.message?.source?.callId;
+      const toolName = turnTracker.toolName(frame.sessionId, callId);
+      const resultBlock = frame.event.data?.message?.content?.[0];
+      const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
+      const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
+      appendToolLog({
+        type: 'result',
+        time: new Date().toISOString(),
+        key,
+        sessionId: frame.sessionId,
+        tool: toolName,
+        ok: !resultError,
+        error: errorText ? sanitizeToolArgs(errorText) : null
+      });
+    }
+    const ended = turnTracker.handleEvent(frame.sessionId, frame.event);
+    if (ended) await completeTurn(key, frame.sessionId, ended);
+  }
+
+  async function respondToLearner(frame) {
+    try {
+      if (frame.type === 'question/requested') {
+        await api.respond({
+          clientId: frame.clientId,
+          eventId: frame.eventId,
+          outcome: { kind: 'result', value: { answers: frame.questions.map((q) => ({ id: q.id, selected: [], custom: '' })) } }
+        });
+      } else {
+        await api.respond({
+          clientId: frame.clientId,
+          eventId: frame.eventId,
+          outcome: { kind: 'result', value: 'rejected' }
+        });
+      }
+      log('黑话学习会话自动跳过提问/审批');
+    } catch (error) {
+      log('自动响应学习会话提问/审批失败:', error?.message ?? error);
+    }
+  }
+
+  async function presentInteraction(key, frame, rpcId) {
+    if (frame.type === 'question/requested') {
+      const lines = frame.questions.map((q, i) => {
+        const qText = String(q.question ?? '');
+        const sensitive = shouldAuditKey(key) && SENSITIVE_RE.test(qText);
+        if (sensitive) log(`⚠️ 提问文本含敏感信息，已隐藏 (${key})`);
+        const safeQuestion = sensitive ? '（含敏感信息，已隐藏）' : qText;
+        let s = `${i + 1}. ${safeQuestion}`;
+        if (q.options?.length) {
+          const opts = q.options.map((o) => {
+            const label = String(o.label ?? '');
+            const optSensitive = shouldAuditKey(key) && SENSITIVE_RE.test(label);
+            if (optSensitive) log(`⚠️ 提问选项含敏感信息，已隐藏 (${key})`);
+            return `「${optSensitive ? '（含敏感信息，已隐藏）' : label}」`;
+          });
+          s += '\n   ' + opts.join(' ');
         }
-        for await (const envelope of stream) {
-          framesThisStream += 1;
-          const frame = envelope.payload;
-          // 会话开场快照：只喂 token 账本。它含**历史** turn/end，绝不能让它们走
-          // session/event 通道 —— 否则桥接会把早已结束的回合当成新回合去发 QQ 回复。
-          if (frame.type === 'session/snapshot') {
-            recordSessionSnapshot(frame.sessionId, frame.snapshot);
-            continue;
-          }
-          if (frame.type === 'session/event') {
-            // Token 记账放在最前面：无论会话是否仍属当前模式/是否学习会话，
-            // 花掉的钱都是真的，都必须入账（归属由 resolveKey 决定）。
-            recordSessionUsage(frame.sessionId, frame.event);
-            const key = sessions.keyOf(frame.sessionId);
-            if (key) {
-              try {
-                const wakeId = sessionWakeIds.get(frame.sessionId) ?? '';
-                const characterId = sessionCharacterIds.get(frame.sessionId) ?? '';
-                contextTelemetry.ingestEvent({ id: frame.sessionId }, frame.event, { wakeId, key, characterId });
-                if (frame.event.type === 'turn/end') {
-                  sessionWakeIds.delete(frame.sessionId);
-                  sessionCharacterIds.delete(frame.sessionId);
-                }
-              } catch {}
-            }
-            if (key && guardTurnEvent(frame.sessionId, key, frame.event)) continue;
-            if (!key) {
-              // 黑话学习会话：只收集 turn，不发送 QQ，并唤醒等待中的学习任务。
-              if (learnerSessions.has(frame.sessionId)) {
-                // 与主 collector 同样的道理（issue #26 的补充）：**只有 turn/start 才建** collector。
-                // 迟到事件（session/end-seed、session/title、model/selection…）不会有 turn/end，
-                // 若在这里顺手建一个，它会永远留在 learnerCollectors 里并吞掉后续 turn 事件，
-                // 等待者要么拿不到结果、要么拿到错位的文本。
-                let learnerCollector = learnerCollectors.get(frame.sessionId) ?? null;
-                if (!learnerCollector && frame.event.type === 'turn/start') {
-                  learnerCollector = createTurnCollector({ tolerantStart: true });
-                  learnerCollectors.set(frame.sessionId, learnerCollector);
-                }
-                // 兼容重连快照/事件顺序：只要还有学习 waiter，assistant/message 或 turn/end
-                // 本身就是充分证据，不能因为缺 turn/start 就让 waiter 空等 120 秒。
-                if (!learnerCollector
-                  && learnerWaiters.has(frame.sessionId)
-                  && (frame.event.type === 'assistant/message' || frame.event.type === 'turn/end')) {
-                  learnerCollector = createTurnCollector({ tolerantStart: true });
-                  learnerCollectors.set(frame.sessionId, learnerCollector);
-                }
-                const learnerEnded = learnerCollector ? learnerCollector.push(frame.event) : null;
-                if (learnerEnded) {
-                  learnerCollectors.delete(frame.sessionId);
-                  const waiters = learnerWaiters.get(frame.sessionId) ?? [];
-                  const waiter = waiters.shift();
-                  if (waiters.length === 0) learnerWaiters.delete(frame.sessionId);
-                  if (waiter) {
-                    clearTimeout(waiter.timer);
-                    if (learnerEnded.reason.kind === 'completed' && learnerEnded.text.trim()) {
-                      waiter.resolve(learnerEnded.text);
-                    } else {
-                      waiter.reject(new Error(`学习会话 turn 未正常完成：${learnerEnded.reason.kind}`));
-                    }
-                  }
-                  // 旧学习会话 turn 结束后从集合移除，避免残留
-                  if (frame.sessionId !== slangLearnerSessionId) learnerSessions.delete(frame.sessionId);
-                }
-              }
-              continue;
-            }
-            // 追踪当前 turn 是否成功调用过 MCP 发送类工具：
-            if (!isCurrentSession(key, frame.sessionId)) continue;
-            if (frame.event.type === 'tool/call') {
-              const toolName = String(frame.event.data?.name ?? '');
-              const args = sanitizeToolArgs(frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data);
-              appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
-            }
-            if (frame.event.type === 'tool/result') {
-              const callId = frame.event.data?.message?.source?.callId;
-              const toolName = turnTracker.toolName(frame.sessionId, callId);
-              const resultBlock = frame.event.data?.message?.content?.[0];
-              const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
-              const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
-              appendToolLog({
-                type: 'result',
-                time: new Date().toISOString(),
-                key,
-                sessionId: frame.sessionId,
-                tool: toolName,
-                ok: !resultError,
-                error: errorText ? sanitizeToolArgs(errorText) : null
-              });
-            }
-            const ended = turnTracker.handleEvent(frame.sessionId, frame.event);
-            if (ended) await completeTurn(key, frame.sessionId, ended);
-          } else if ((frame.type === 'question/requested' || frame.type === 'approval/requested') && learnerSessions.has(frame.sessionId)) {
-            // 黑话学习会话不应向用户提问/请求审批；自动跳过，避免阻塞学习任务。
-            try {
-              if (frame.type === 'question/requested') {
-                await api.respond({
-                  clientId: frame.clientId,
-                  eventId: frame.eventId,
-                  outcome: { kind: 'result', value: { answers: frame.questions.map((q) => ({ id: q.id, selected: [], custom: '' })) } }
-                });
-              } else {
-                await api.respond({
-                  clientId: frame.clientId,
-                  eventId: frame.eventId,
-                  outcome: { kind: 'result', value: 'rejected' }
-                });
-              }
-              log('黑话学习会话自动跳过提问/审批');
-            } catch (error) {
-              log('自动响应学习会话提问/审批失败:', error?.message ?? error);
-            }
-          } else if (frame.type === 'question/requested') {
-            const key = sessions.keyOf(frame.sessionId);
-            if (!key) continue;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'question' }); continue; }
-            const lines = frame.questions.map((q, i) => {
-              const qText = String(q.question ?? '');
-              const sensitive = shouldAuditKey(key) && SENSITIVE_RE.test(qText);
-              if (sensitive) log(`⚠️ 提问文本含敏感信息，已隐藏 (${key})`);
-              const safeQuestion = sensitive ? '（含敏感信息，已隐藏）' : qText;
-              let s = `${i + 1}. ${safeQuestion}`;
-              if (q.options?.length) {
-                const opts = q.options.map((o) => {
-                  const label = String(o.label ?? '');
-                  const optSensitive = shouldAuditKey(key) && SENSITIVE_RE.test(label);
-                  if (optSensitive) log(`⚠️ 提问选项含敏感信息，已隐藏 (${key})`);
-                  return `「${optSensitive ? '（含敏感信息，已隐藏）' : label}」`;
-                });
-                s += '\n   ' + opts.join(' ');
-              }
-              return s;
-            });
-            await sendToQQ(key, '❓ agent 需要你回答：\n' + lines.join('\n') + '\n（直接回复选项文字或输入你的回答）');
-            await registerPending(key, { kind: 'question', rpcId: envelope.rpcId, sessionId: frame.sessionId, clientId: frame.clientId, eventId: frame.eventId, questions: frame.questions });
-          } else if (frame.type === 'approval/requested') {
-            const key = sessions.keyOf(frame.sessionId);
-            if (!key) continue;
-            if (!isCurrentSession(key, frame.sessionId)) { await cancelPendingEntry({ ...frame, kind: 'approval' }); continue; }
-            const rawReason = frame.reason ?? '';
-            const sensitiveReason = shouldAuditKey(key) && SENSITIVE_RE.test(rawReason);
-            if (sensitiveReason) log(`⚠️ 审批理由含敏感信息，已隐藏 (${key})`);
-            const safeReason = sensitiveReason ? '（含敏感信息，已隐藏）' : rawReason;
-            const reason = safeReason ? `\n理由：${safeReason}` : '';
-            const rawToolName = frame.toolName ?? '';
-            const sensitiveTool = shouldAuditKey(key) && SENSITIVE_RE.test(rawToolName);
-            if (sensitiveTool) log(`⚠️ 审批工具名含敏感信息，已隐藏 (${key})`);
-            const safeToolName = sensitiveTool ? '（含敏感信息，已隐藏）' : rawToolName;
-            await sendToQQ(key, `🔐 agent 请求审批：${safeToolName}${reason}\n回复「通过」或「拒绝」`);
-            await registerPending(key, { kind: 'approval', rpcId: envelope.rpcId, sessionId: frame.sessionId, clientId: frame.clientId, eventId: frame.eventId, toolName: frame.toolName });
-          } else if (frame.type === 'stream/error') {
-            log('事件流错误:', frame.error);
-          }
-        }
-        // 流正常关闭（服务端主动断开）不会抛错。以前这里什么都不打，日志看起来
-        // 就像「连上了、然后又连一次」，完全看不出 DSH 把流关了。
-        log(`DSH 事件流已结束（本次收到 ${framesThisStream} 帧）`);
-      } catch (error) {
-        log('事件流中断:', error?.message ?? error);
-      } finally {
-        // WebSocket 正常关闭和异常中断都会走到这里；必须清掉旧 turn 相关状态，
-        // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
+        return s;
+      });
+      await sendToQQ(key, '❓ agent 需要你回答：\n' + lines.join('\n') + '\n（直接回复选项文字或输入你的回答）');
+      await registerPending(key, { kind: 'question', rpcId, sessionId: frame.sessionId, clientId: frame.clientId, eventId: frame.eventId, questions: frame.questions });
+    } else {
+      const rawReason = frame.reason ?? '';
+      const sensitiveReason = shouldAuditKey(key) && SENSITIVE_RE.test(rawReason);
+      if (sensitiveReason) log(`⚠️ 审批理由含敏感信息，已隐藏 (${key})`);
+      const safeReason = sensitiveReason ? '（含敏感信息，已隐藏）' : rawReason;
+      const reason = safeReason ? `\n理由：${safeReason}` : '';
+      const rawToolName = frame.toolName ?? '';
+      const sensitiveTool = shouldAuditKey(key) && SENSITIVE_RE.test(rawToolName);
+      if (sensitiveTool) log(`⚠️ 审批工具名含敏感信息，已隐藏 (${key})`);
+      const safeToolName = sensitiveTool ? '（含敏感信息，已隐藏）' : rawToolName;
+      await sendToQQ(key, `🔐 agent 请求审批：${safeToolName}${reason}\n回复「通过」或「拒绝」`);
+      await registerPending(key, { kind: 'approval', rpcId, sessionId: frame.sessionId, clientId: frame.clientId, eventId: frame.eventId, toolName: frame.toolName });
+    }
+  }
+
+  const handleDshEnvelope = createDshEventHandler({
+    keyOf: id => sessions.keyOf(id),
+    isCurrentSession, learnerTurns, recordSessionSnapshot, recordSessionUsage,
+    restoreTurn: (id, records) => turnTracker.restore(id, records),
+    recordMappedTelemetry, guardTurnEvent, handleQQTurn,
+    cancelPendingEntry, respondToLearner, presentInteraction, log,
+  });
+
+  function pumpMux() {
+    return runDshEventStream({
+      open: () => api.events.mux({}),
+      transport: () => api.eventTransport,
+      handle: handleDshEnvelope,
+      reportFrameFailure(message, detail) {
+        log(message, detail);
+        appendActivity(`${message}。请查看桥接日志中的同一会话。`);
+      },
+      disconnect() {
         turnTracker.clear();
         silentTurns.clear(); // 清除未消费的摘要静默名额，避免重连后吞掉正常回复
         pendingWakeKeys.clear();
@@ -13777,20 +13667,9 @@ async function main() {
         // 长轮询（qq_wait_for_messages）的租约也要清：它的 req.on('close') 在事件流
         // 断开时不一定触发，残留租约会用 429 卡住该会话最长 15 分钟的等待工具。
         activeWaits.clear();
-      }
-      if (framesThisStream > 0) {
-        failureStreak = 0;
-        retryMs = 3000;
-      } else {
-        failureStreak += 1;
-        retryMs = Math.min(30000, retryMs * 2);
-        if (failureStreak === 3) {
-          log('⚠️ 连续多次连上 DSH 事件流后一帧都没收到就断开：多半是 DSH 侧事件流协议/版本不匹配'
-            + '（可在 DSH 里核对版本，或查看 issue #34）。已改为指数退避重连，不再每 3 秒刷屏。');
-        }
-      }
-      await sleep(retryMs);
-    }
+      },
+      log, sleep,
+    });
   }
 
   // QQ 侧（SnowLuma OneBot WebSocket 客户端）

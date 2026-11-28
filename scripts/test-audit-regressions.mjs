@@ -25,6 +25,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
+import { runDshEventStream } from '../src/bridge/dsh-event-stream.js';
 import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { mdToPlain } from '../src/md-to-plain.js';
 import { extractJsonArray } from '../src/slang-learner.js';
@@ -528,6 +529,51 @@ await test('回合收尾按顺序处理摘要、唤醒和 QQ 输出', async () =
   assert.deepEqual(await finish('group', '', error), ['purpose', 'wake', 'activity']);
   assert.deepEqual(await finish('owner-private', '', error), ['purpose', 'wake', 'activity', '⚠️ agent 处理出错：已隐藏']);
   assert.deepEqual(await finish('group', '', { kind: 'aborted' }), ['purpose', 'wake', '⏹️ 已停止']);
+});
+
+await test('事件流隔离单群失败，正常关闭与读取中断均清理后重连', async () => {
+  const seen = [];
+  const delays = [];
+  const logs = [];
+  let connections = 0;
+  let cleanups = 0;
+  const stop = new Error('模拟结束');
+  await assert.rejects(runDshEventStream({
+    async *open() {
+      if (++connections === 2) throw new Error('模拟断线');
+      for (const sessionId of ['A', 'B']) yield { payload: { type: 'session/event', sessionId } };
+    },
+    transport: () => 'mux',
+    async handle({ payload }) {
+      if (payload.sessionId === 'A') throw new Error('群 A 处理失败');
+      seen.push([payload.sessionId, connections, cleanups]);
+    },
+    reportFrameFailure: message => logs.push(message),
+    disconnect: () => { cleanups++; },
+    log: message => logs.push(message),
+    sleep: async ms => { delays.push(ms); if (connections === 2) throw stop; },
+  }), error => error === stop);
+  assert.deepEqual(seen, [['B', 1, 0]]);
+  assert.deepEqual(delays, [3000, 6000]);
+  assert.equal(cleanups, 2);
+  assert.ok(logs.some(line => line.includes('A, session/event')));
+});
+
+await test('快照恢复在途 QQ 回合，历史回复不重发', async () => {
+  const h = await bridgeHarness();
+  try {
+    const sessionId = await h.ensureSession('private:123');
+    const start = turn => ({ type: 'turn/start', data: { turn } });
+    const text = (turn, value) => ({ type: 'assistant/message', data: { turn, message: { content: [{ type: 'text', text: value }] } } });
+    const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } });
+    const records = [start(1), text(1, '历史'), end(1), start(2), text(2, '在途')];
+    await h.handleDshEnvelope({ payload: { type: 'session/snapshot', sessionId, snapshot: { records } } });
+    assert.equal(h.calls.sent.length, 0);
+    const envelope = { payload: { type: 'session/event', sessionId, event: end(2) } };
+    await h.handleDshEnvelope(envelope);
+    await h.handleDshEnvelope(envelope);
+    assert.deepEqual(h.calls.sent.map(item => item.text), ['在途']);
+  } finally { await h.close(); }
 });
 
 if (failures) {

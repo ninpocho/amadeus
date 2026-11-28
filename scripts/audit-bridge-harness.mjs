@@ -13,6 +13,9 @@ import * as sensitive from '../src/sensitive.js';
 import * as wait from '../src/v2-wait.js';
 import * as safeFetch from '../src/safe-fetch.js';
 import * as groupParticipation from '../src/conversation-policy/group-participation.js';
+import { createDshEventHandler } from '../src/bridge/dsh-event-handler.js';
+import { runDshEventStream } from '../src/bridge/dsh-event-stream.js';
+import { createLearnerTurns } from '../src/bridge/learner-turns.js';
 import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { createTurnTracker } from '../src/bridge/turn-tracker.js';
 import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
@@ -223,7 +226,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
     currentRoleHint, currentRoleHintV2, adminPromptLine, ownerMessageTag,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
-    modeAllowed, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
+    modeAllowed, handleDshEnvelope, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
     // 人的黑名单（deny.users）：入站按发送者拦截，见 test-blacklist.mjs
     senderBlocked, handlePokeNotice,
     getInitialPrompt, setInitialPrompt, loadInitialPrompts, formatInitialPromptV2,
@@ -272,7 +275,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     isLoopbackBaseUrl,
     probeDshBaseUrl: async () => true,
     discoverDshBaseUrl: async () => null,
-    ...markdown, ...sensitive, ...wait, ...safeFetch, createTurnCompletion, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
+    ...markdown, ...sensitive, ...wait, ...safeFetch, createDshEventHandler, runDshEventStream, createLearnerTurns, createTurnCompletion, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...fishGuard, ...tokenGuard,
     ...qqAt,
     ...modelOptions,
