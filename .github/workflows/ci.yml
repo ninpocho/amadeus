@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Windows verify
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.13.0'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build bridge modules
+        run: npm run build:bridge
+
+      - name: Verify generated bridge modules are committed
+        shell: pwsh
+        run: |
+          $untracked = git ls-files --others --exclude-standard -- src/bridge
+          if ($untracked) {
+            throw "Untracked generated files:`n$untracked"
+          }
+          git diff --ignore-cr-at-eol --exit-code -- src/bridge
+          if ($LASTEXITCODE -ne 0) {
+            throw "Generated bridge files are out of sync with the TypeScript sources."
+          }
+
+      # test:audit includes the bridge regression suite.
+      - name: Run audit suite
+        run: npm run test:audit
+
+      - name: Run plugin tests
+        working-directory: plugins/surfcore
+        run: npm test
+
+      - name: Verify release manifest
+        run: node scripts/release-manifest.mjs --verify-ref HEAD
