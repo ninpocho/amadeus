@@ -1,16 +1,21 @@
-import type { Caller, CallerKind } from './http.js';
+import type { Caller, CallerKind, Route } from './http.js';
 
 const legacy: CallerKind[] = ['console', 'session', 'legacy'];
 const session: CallerKind[] = ['console', 'session'];
-type TextRoute = { tool: string; callers: CallerKind[] };
+type SendToolText = (command: Command, token: string) => Promise<Outcome>;
 
-export const textRoutes = new Map<string, TextRoute>([
-  ['POST /api/send/group', { tool: 'sendGroup', callers: legacy }],
-  ['POST /api/send/private', { tool: 'sendPrivate', callers: legacy }],
-  ['POST /api/send/reply', { tool: 'reply', callers: legacy }],
-  ['POST /api/socialV2/send-burst', { tool: 'sendBurst', callers: session }],
-  ['POST /api/socialV2/send-message', { tool: 'sendMessage', callers: session }],
-]);
+export function createTextRoutes(sendToolText: SendToolText) {
+  function text(tool: string, callers: CallerKind[]): Route {
+    return { callers, handle: async ({ caller, readBody }) => dispatchText(tool, await readBody(), caller, sendToolText) };
+  }
+  return new Map<string, Route>([
+    ['POST /api/send/group', text('sendGroup', legacy)],
+    ['POST /api/send/private', text('sendPrivate', legacy)],
+    ['POST /api/send/reply', text('reply', legacy)],
+    ['POST /api/socialV2/send-burst', text('sendBurst', session)],
+    ['POST /api/socialV2/send-message', text('sendMessage', session)],
+  ]);
+}
 
 function parseTextRequest(tool: string, body: Record<string, unknown>) {
   const social = tool === 'sendBurst' || tool === 'sendMessage';
@@ -37,9 +42,8 @@ type Command = ReturnType<typeof parseTextRequest> & {
 };
 type Outcome = { reason?: 'invalid' | 'denied' | 'limited'; body: { ok: boolean; code?: string } };
 
-export async function dispatchText(route: TextRoute, body: Record<string, unknown>, caller: Caller,
-  sendToolText: (command: Command, token: string) => Promise<Outcome>) {
-  const { tool } = route;
+async function dispatchText(tool: string, body: Record<string, unknown>, caller: Caller,
+  sendToolText: SendToolText) {
   const command = parseTextRequest(tool, body);
   const { key, messages, social, at, reply } = command;
   const reject = (status: number, error: string) => ({ status, body: { ok: false, error } });

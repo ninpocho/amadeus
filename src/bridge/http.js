@@ -124,10 +124,14 @@ export function openHttpRequest(req, res, port, auth, routes) {
         return;
     }
     if (route && !route.callers.includes(caller.kind)) {
+        if (caller.kind === 'session' && route.callers.length === 1 && route.callers[0] === 'console') {
+            sendJson({ ok: false, code: 'CONSOLE_ONLY', error: '该接口仅控制台可用', hint: '请用设置页/控制台（x-console-token）；AI 请走对应的 v2 工具面' }, 403);
+            return;
+        }
         sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
         return;
     }
-    if (!route && caller.kind === 'legacy' && url.pathname !== '/api/status'
+    if (!route && caller.kind === 'legacy'
         && !url.pathname.startsWith('/api/send/') && !url.pathname.startsWith('/api/images/')) {
         sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
         return;

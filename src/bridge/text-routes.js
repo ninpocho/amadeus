@@ -1,12 +1,17 @@
 const legacy = ['console', 'session', 'legacy'];
 const session = ['console', 'session'];
-export const textRoutes = new Map([
-    ['POST /api/send/group', { tool: 'sendGroup', callers: legacy }],
-    ['POST /api/send/private', { tool: 'sendPrivate', callers: legacy }],
-    ['POST /api/send/reply', { tool: 'reply', callers: legacy }],
-    ['POST /api/socialV2/send-burst', { tool: 'sendBurst', callers: session }],
-    ['POST /api/socialV2/send-message', { tool: 'sendMessage', callers: session }],
-]);
+export function createTextRoutes(sendToolText) {
+    function text(tool, callers) {
+        return { callers, handle: async ({ caller, readBody }) => dispatchText(tool, await readBody(), caller, sendToolText) };
+    }
+    return new Map([
+        ['POST /api/send/group', text('sendGroup', legacy)],
+        ['POST /api/send/private', text('sendPrivate', legacy)],
+        ['POST /api/send/reply', text('reply', legacy)],
+        ['POST /api/socialV2/send-burst', text('sendBurst', session)],
+        ['POST /api/socialV2/send-message', text('sendMessage', session)],
+    ]);
+}
 function parseTextRequest(tool, body) {
     const social = tool === 'sendBurst' || tool === 'sendMessage';
     const id = String((tool === 'sendPrivate' ? body.userId : body.groupId) ?? '').trim();
@@ -28,8 +33,7 @@ function parseTextRequest(tool, body) {
     return { key, social, messages, reply: String(body.replyToMessageId ?? '').trim(),
         at: tool === 'sendBurst' ? '' : String(body.atUserId ?? '').trim() };
 }
-export async function dispatchText(route, body, caller, sendToolText) {
-    const { tool } = route;
+async function dispatchText(tool, body, caller, sendToolText) {
     const command = parseTextRequest(tool, body);
     const { key, messages, social, at, reply } = command;
     const reject = (status, error) => ({ status, body: { ok: false, error } });

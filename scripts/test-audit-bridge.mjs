@@ -407,6 +407,22 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
     // 允许面：AI 真正需要的只读接口不应被误伤
     const allowed = await call('/api/status', 'GET', asAgent);
     assert.equal(allowed.status, 200, '/api/status 应对 agent token 放行');
+    const fields = ['dshReady', 'role', 'roleMode', 'socialV2Paused'];
+    for (const headers of [asAgent, { ...adminOnly, 'x-agent-call': '1' }]) {
+      const status = await call('/api/status', 'GET', headers);
+      assert.deepEqual(Object.keys(JSON.parse(status.body)).sort(), fields);
+      for (const path of ['/api/sessions', '/api/pending', '/api/session/reset']) {
+        const method = path.endsWith('/reset') ? 'POST' : 'GET';
+        const denied = await call(path, method, headers, method === 'POST' ? { key: 'private:123' } : undefined);
+        assert.equal(denied.status, 403, path);
+      }
+    }
+    for (const name of ['sessions', 'pending']) {
+      const res = await call('/api/' + name, 'GET', adminOnly);
+      assert.equal(res.status, 200);
+      assert.ok(Array.isArray(JSON.parse(res.body)[name]));
+    }
+    assert.ok('ownerQQ' in JSON.parse((await call('/api/status', 'GET', adminOnly)).body));
     // 同一批管理端点，管理员（仅控制台令牌）应可正常访问
     const adminOk = await call('/api/dsh/model', 'GET', adminOnly);
     assert.equal(adminOk.status, 200, '管理员应能访问 /api/dsh/model');

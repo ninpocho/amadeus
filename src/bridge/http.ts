@@ -12,6 +12,13 @@ type Response = {
 export type CallerKind = 'console' | 'session' | 'legacy';
 export type Caller = { kind: CallerKind; token?: string };
 
+type RouteRequest = { caller: Caller; url: URL; readBody(): Promise<Record<string, unknown>> };
+type Reply = { status: number; body: unknown };
+export type Route = {
+  callers: readonly CallerKind[];
+  handle(request: RouteRequest): Reply | Promise<Reply>;
+};
+
 export const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
@@ -77,7 +84,7 @@ function readJsonBody(req: Request) {
   });
 }
 
-export function openHttpRequest<Route extends { callers: CallerKind[] }>(
+export function openHttpRequest(
   req: Request, res: Response, port: number,
   auth: { consoleTokenMatches(token: string): boolean; isLiveAgentToken(token: string): boolean },
   routes: ReadonlyMap<string, Route>
@@ -123,10 +130,14 @@ export function openHttpRequest<Route extends { callers: CallerKind[] }>(
     return;
   }
   if (route && !route.callers.includes(caller.kind)) {
+    if (caller.kind === 'session' && route.callers.length === 1 && route.callers[0] === 'console') {
+      sendJson({ ok: false, code: 'CONSOLE_ONLY', error: '该接口仅控制台可用', hint: '请用设置页/控制台（x-console-token）；AI 请走对应的 v2 工具面' }, 403);
+      return;
+    }
     sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
     return;
   }
-  if (!route && caller.kind === 'legacy' && url.pathname !== '/api/status'
+  if (!route && caller.kind === 'legacy'
       && !url.pathname.startsWith('/api/send/') && !url.pathname.startsWith('/api/images/')) {
     sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
     return;

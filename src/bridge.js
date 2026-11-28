@@ -59,7 +59,9 @@ import { catalogChoices, findCatalogModel, pickCatalogFallback } from './model-o
 import { sendOneBotOnce, textSegments } from './bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from './bridge/qq-send.js';
 import { openHttpRequest, SECURITY_HEADERS } from './bridge/http.js';
-import { textRoutes, dispatchText } from './bridge/text-routes.js';
+import { createTextRoutes } from './bridge/text-routes.js';
+import { createStatusRoutes } from './bridge/status-routes.js';
+import { createSessionRoutes } from './bridge/session-routes.js';
 import {
   DEFAULT_QQ_FISH_GUARD, appendFishGuardTrigger, assessFishDensity, fishGuardPromptLine, fishGuardReasonText,
   isFishName, normalizeQqFishGuard,
@@ -4260,6 +4262,84 @@ async function main() {
     }
   }
 
+  function readAgentStatus() {
+    const rs = readRoleState();
+    return { role: rs.role ?? null, roleMode: rs.mode ?? 'active', dshReady, socialV2Paused: socialV2.paused };
+  }
+
+  function readConsoleStatus() {
+    return {
+      ...readAgentStatus(),
+      root: ROOT,
+      dshBaseUrl: cfg.dsh.baseUrl,
+      ownerQQ: cfg.ownerQQ ?? null,
+      ownerAudit: ownerAudit.health,
+      allowGroups: cfg.allow?.groups ?? [],
+      allowPrivate: cfg.allow?.private ?? [],
+      purpose: {
+        enabled: cfg.purpose?.enabled !== false,
+        ...summarizePurposeState(purposeState, { config: cfg.purpose }),
+      },
+      // 对话收尾：给设置页卡片看「最近一次收在哪 / 下次怎么接 / 当前判断」。
+      // 只放管理端状态（含会话 key），不进 agent 的受限视图。
+      closure: (() => {
+        const config = closureConfigV2();
+        let latest = null;
+        for (const [key, st] of socialV2.conversations) {
+          if (!st?.closure?.at) continue;
+          if (!latest || Number(st.closure.at) > Number(latest.record.at)) {
+            latest = { key, record: st.closure };
+          }
+        }
+        const assessment = latest ? assessClosureV2(latest.key, getSocialV2State(latest.key)) : null;
+        return {
+          enabled: config.enabled,
+          config,
+          active: latest ? {
+            key: latest.key,
+            ...closureStatus(latest.record, Date.now()),
+            verdict: assessment?.verdict ?? null,
+            score: assessment?.score ?? null,
+            reasons: assessment?.reasons ?? [],
+          } : null,
+          recentlyClosed: [...socialV2.conversations.entries()]
+            .filter(([, st]) => st?.closure?.at)
+            .sort((a, b) => Number(b[1].closure.at) - Number(a[1].closure.at))
+            .slice(0, 3)
+            .map(([key, st]) => ({ key, ...closureStatus(st.closure, Date.now()) })),
+        };
+      })(),
+      // 上游健康只给操作者看：它包含网关诊断信息（good/hint），
+      // 属于管理侧观测，不该进 QQ 会话里那个受限的智能体视图。
+      snowluma: snowlumaHealthSnapshot(),
+      // 今日唤醒额度：设置页靠它显示「今天还能叫醒它几次」，体检靠它给出可执行提示。
+      wakeGuard: wakeGuardSnapshot(),
+      activity: readActivityTail(100)
+    };
+  }
+
+  function listSessions() {
+    const list = [];
+    for (const [key, sessionId] of Object.entries(state.sessions)) {
+      list.push({ key, sessionId, owner: key === `private:${String(cfg.ownerQQ ?? '')}` });
+    }
+    return list;
+  }
+
+  function listPending() {
+    const list = [];
+    for (const [key, p] of pending.entries()) {
+      list.push({
+        key,
+        kind: p.kind,
+        sessionId: p.sessionId,
+        ...(p.kind === 'approval' ? { toolName: p.toolName, reason: p.reason, approvalId: p.approvalId } : {}),
+        ...(p.kind === 'question' ? { questions: p.questions } : {})
+      });
+    }
+    return list;
+  }
+
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
     // 控制台鉴权：优先用 config.consoleToken，未配置则自动生成并持久化，不再默认无鉴权。
@@ -4295,12 +4375,17 @@ async function main() {
       return vpCache.vp;
     }
 
+    const routes = new Map([
+      ...createTextRoutes(sendToolText),
+      ...createStatusRoutes(readAgentStatus, readConsoleStatus),
+      ...createSessionRoutes({ listSessions, listPending, resetOwnerSession }),
+    ]);
     const server = http.createServer(async (req, res) => {
       const request = openHttpRequest(req, res, server.address()?.port ?? port, {
         consoleTokenMatches: supplied => tokenEq(supplied, consoleToken), isLiveAgentToken
-      }, textRoutes);
+      }, routes);
       if (!request) return;
-      const { url, sendJson, readBody, route, caller } = request;
+      const { url, sendJson, readBody, route } = request;
       try {
         // 空 agent token 一律拒绝，防止 MCP 传入空字符串时被当作“管理端/无 token”绕过校验
         if (req.headers['x-agent-token'] === '') {
@@ -4318,7 +4403,7 @@ async function main() {
           return;
         }
         if (route) {
-          const response = await dispatchText(route, await readBody(), caller, sendToolText);
+          const response = await route.handle(request);
           sendJson(response.body, response.status);
           return;
         }
@@ -4346,8 +4431,7 @@ async function main() {
             sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
             return;
           }
-          const agentAllowed = url.pathname === '/api/status'
-            || url.pathname.startsWith('/api/socialV2/')
+          const agentAllowed = url.pathname.startsWith('/api/socialV2/')
             || url.pathname.startsWith('/api/send/')
             || url.pathname.startsWith('/api/images/')
             || url.pathname === '/api/authorize/read'
@@ -4394,77 +4478,6 @@ async function main() {
         if (req.method === 'GET' && url.pathname === '/api/owner-audit') {
           const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit')) || 50));
           sendJson({ ok: true, entries: ownerAudit.readTail(limit), health: ownerAudit.health, path: ownerAudit.path });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/status') {
-          const rs = readRoleState();
-          // 带 agent token 的调用来自 QQ 群里的 AI：只能拿到它自己该知道的运行状态。
-          // activity 是**全局**收发摘要（含其它群的发言片段与告警），ownerQQ/白名单属于管理信息，
-          // 都不能给到会话级主体，否则 A 群的 AI 能读到 B 群的内容。
-          // 判定「是不是智能体调用」必须同时看 x-agent-call：无令牌的智能体调用
-          // （旧只读工具的模式探测）不带 x-agent-token，但它同样**绝不能**拿到管理端字段
-          // —— ownerQQ / 白名单 / activity（含其它群的发言片段）是跨群管理信息。
-          // 只认 token 会让这类请求落到下面的完整对象上，等于把 A 群的 AI 变成管理端。
-          if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
-            sendJson({
-              role: rs.role ?? null,
-              roleMode: rs.mode ?? 'active',
-              dshReady,
-              socialV2Paused: socialV2.paused,
-            });
-            return;
-          }
-          sendJson({
-            root: ROOT,
-            dshBaseUrl: cfg.dsh.baseUrl,
-            role: rs.role ?? null,
-            roleMode: rs.mode ?? 'active',
-            dshReady,
-            ownerQQ: cfg.ownerQQ ?? null,
-            ownerAudit: ownerAudit.health,
-            allowGroups: cfg.allow?.groups ?? [],
-            allowPrivate: cfg.allow?.private ?? [],
-            socialV2Paused: socialV2.paused,
-            purpose: {
-              enabled: cfg.purpose?.enabled !== false,
-              ...summarizePurposeState(purposeState, { config: cfg.purpose }),
-            },
-            // 对话收尾：给设置页卡片看「最近一次收在哪 / 下次怎么接 / 当前判断」。
-            // 只放管理端状态（含会话 key），不进 agent 的受限视图。
-            closure: (() => {
-              const config = closureConfigV2();
-              let latest = null;
-              for (const [key, st] of socialV2.conversations) {
-                if (!st?.closure?.at) continue;
-                if (!latest || Number(st.closure.at) > Number(latest.record.at)) {
-                  latest = { key, record: st.closure };
-                }
-              }
-              const assessment = latest ? assessClosureV2(latest.key, getSocialV2State(latest.key)) : null;
-              return {
-                enabled: config.enabled,
-                config,
-                active: latest ? {
-                  key: latest.key,
-                  ...closureStatus(latest.record, Date.now()),
-                  verdict: assessment?.verdict ?? null,
-                  score: assessment?.score ?? null,
-                  reasons: assessment?.reasons ?? [],
-                } : null,
-                recentlyClosed: [...socialV2.conversations.entries()]
-                  .filter(([, st]) => st?.closure?.at)
-                  .sort((a, b) => Number(b[1].closure.at) - Number(a[1].closure.at))
-                  .slice(0, 3)
-                  .map(([key, st]) => ({ key, ...closureStatus(st.closure, Date.now()) })),
-              };
-            })(),
-            // 上游健康只给操作者看：它包含网关诊断信息（good/hint），
-            // 属于管理侧观测，不该进 QQ 会话里那个受限的智能体视图。
-            snowluma: snowlumaHealthSnapshot(),
-            // 今日唤醒额度：设置页靠它显示「今天还能叫醒它几次」，体检靠它给出可执行提示。
-            wakeGuard: wakeGuardSnapshot(),
-            activity: readActivityTail(100)
-          });
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/presets') {
@@ -4975,30 +4988,6 @@ async function main() {
           }
           log('控制台：黑话系统配置已更新');
           sendJson({ ok: true, config: cfg.slang });
-          return;
-        }
-        // ── 会话查看 ──────────────────────────────────────────────────────────
-        if (req.method === 'GET' && url.pathname === '/api/sessions') {
-          const list = [];
-          for (const [key, sessionId] of Object.entries(state.sessions)) {
-            list.push({ key, sessionId, owner: key === `private:${String(cfg.ownerQQ ?? '')}` });
-          }
-          sendJson({ sessions: list });
-          return;
-        }
-        // ── 挂起审批 / 提问 ───────────────────────────────────────────────────
-        if (req.method === 'GET' && url.pathname === '/api/pending') {
-          const list = [];
-          for (const [key, p] of pending.entries()) {
-            list.push({
-              key,
-              kind: p.kind,
-              sessionId: p.sessionId,
-              ...(p.kind === 'approval' ? { toolName: p.toolName, reason: p.reason, approvalId: p.approvalId } : {}),
-              ...(p.kind === 'question' ? { questions: p.questions } : {})
-            });
-          }
-          sendJson({ pending: list });
           return;
         }
         // ── 白名单可视化编辑（写 config.json + 热更新内存） ───────────────────
@@ -8444,13 +8433,6 @@ async function main() {
         }
 
         // ── 清除上下文 / 清空工作区 ──────────────────────────────────────────
-        if (req.method === 'POST' && url.pathname === '/api/session/reset') {
-          const body = await readBody();
-          const key = String(body.key ?? '');
-          const result = await resetOwnerSession(key);
-          sendJson(result, result.ok ? 200 : result.code === 'session.owner-only' ? 403 : 502);
-          return;
-        }
         if (req.method === 'POST' && url.pathname === '/api/workspace/reset') {
           sessions.invalidateAll();
           let archivedCount = 0;

@@ -63,7 +63,9 @@ import * as modelOptions from '../src/model-options.js';
 import { sendOneBotOnce, textSegments } from '../src/bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from '../src/bridge/qq-send.js';
 import { openHttpRequest, SECURITY_HEADERS } from '../src/bridge/http.js';
-import { textRoutes, dispatchText } from '../src/bridge/text-routes.js';
+import { createTextRoutes } from '../src/bridge/text-routes.js';
+import { createStatusRoutes } from '../src/bridge/status-routes.js';
+import { createSessionRoutes } from '../src/bridge/session-routes.js';
 import { isLoopbackBaseUrl } from '../src/dsh-port.js';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
 
@@ -272,7 +274,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...modelOptions,
     ...dshModelFollow,
     ...commandSpam,
-    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, textRoutes, dispatchText, openHttpRequest, SECURITY_HEADERS,
+    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, openHttpRequest, SECURITY_HEADERS,
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
