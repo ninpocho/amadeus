@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "version": "0.8.9",
   "source": "git:HEAD",
-  "generatedAt": "2026-11-28T12:20:32.046Z",
+  "generatedAt": "2026-11-28T12:22:20.027Z",
   "files": {
     ".gitignore": "7999eeae654e6f1e9fd6565ea48496ffd32b2f5fbf657ac8e03f5c659e8584cd",
     ".npmrc": "a093bb2fed59d699b7f9a62a5203cc196054c624e9c39c6d908c9e7db5dd2464",
@@ -308,7 +308,7 @@
     "scripts/test-token-budget-service.mjs": "00d00572ac27de576b80c8190e668d136cad2b32780cd71299dde52e5dc121f2",
     "scripts/test-token-budget.mjs": "c7187ba0603bdc28490b4413bada19deda140b3e9f103741b68d39727b3f06b7",
     "scripts/test-token-economy.mjs": "074c8ee544b6b0c82f2061334e8c0a37f9d2e93561ba3ed278a4faa334f2a5ce",
-    "scripts/test-token-guard.mjs": "b19f8102d045c68163178a387b337dfbd1f29d820781c6217500570047ce3315",
+    "scripts/test-token-guard.mjs": "d7269040174ee94198cd513c0fde960c388eea4fedf8113d7eb336ea59401bd0",
     "scripts/test-token-usage.mjs": "1cd78f519018f4a191ace34f3c709c4ab5222a15c0e9b6b72d7477e1a83425d2",
     "scripts/test-update-apply-result.mjs": "09a563e4160daaa06f5c742c931de3afce57812de2e17638d555e7ee221484f3",
     "scripts/test-update-version-fallback.mjs": "393c257b84ceb0ffdf3025855f9a58ce58536728da198b0acdcab6f691ca43c7",
