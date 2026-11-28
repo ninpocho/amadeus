@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { extractPresetPrefix, presetPromptBlockers, presetPromptWarnings, renderPresetPromptYaml } from './preset-prompt.js';
-import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from './role-card.js';
+import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport } from './role-card.js';
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
 import { createDshEventHandler } from './bridge/dsh-event-handler.js';
@@ -91,7 +91,6 @@ import { createTurnGuard } from './turn-guard.js';
 import { createGateEventStore } from './gate-events.js';
 import { normalizeAllowlist, pickBacklogSessions } from './allowlist.js';
 import { pickPeerAlias, buildPeerAliasTag } from './callname.js';
-import { buildPersonaIdentity, personaNameFromCard } from './persona-identity.js';
 import { evaluateWakeBudget, evaluateOutbound, isFreeWakeReason, localDayStart } from './token-guard.js';
 import {
   blockMessage, evaluateBudget, localDayKey, readBudget, readDailyUsage,
@@ -107,7 +106,7 @@ import {
   activeMemoryPaths, activePersonaFile, characterPaths, readCurrentCharacter,
   readPersonaLayerText,
 } from './character-persona.js';
-import { composePersonaLayers, personaSceneFromKey } from './persona-layers.js';
+import { createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName } from './bridge/persona-prompt.js';
 import { isHardDirectWakeReason, hasStrictDirectUnread } from './wake-policy.js';
 import { DEFAULT_GROUP_POLICY, normalizeGroupPolicy, groupTier } from './group-policy.js';
 import { buildContextSnapshot, DEFAULT_SNAPSHOT_CAPS } from './context-snapshot.js';
@@ -764,10 +763,6 @@ function readRoleState() {
 function writeRoleState(role, mode) {
   atomicWriteJson(ROLE_STATE_FILE, { role: role ?? null, mode: mode ?? 'active' });
 }
-function sanitizeRoleName(name) {
-  return String(name ?? '').replace(/[^\w\u4e00-\u9fff-]/g, '');
-}
-
 // 管理员 QQ（ownerQQ）规范化：空值=未设置；必须是正整数 QQ 号。
 function normalizeOwnerQQ(value) {
   if (value === undefined || value === null) return null;
@@ -5601,7 +5596,7 @@ async function main() {
             role: (() => {
               const personaMode = url.searchParams.get('mode') === 'full'
                 ? 'full'
-                : (personaInjectionMode() === 'split' ? 'tone' : 'full');
+                : personaPrompt.defaultMode();
               return { name: roleState.role ?? null, mode: personaMode, hint: conversationChannel(key) === 'group' ? currentRoleHintV2(key, personaMode) : currentRoleHint(key, personaMode) };
             })(),
             memoryCard: memoryMode() === 'vector' ? '' : memoryCardPromptBlock(key),
@@ -10276,28 +10271,12 @@ async function main() {
     });
   }
 
-  function purposePersonaText() {
-    let core = '';
-    const file = activePersonaFile();
-    if (file) {
-      try { core = fs.readFileSync(file, 'utf8').trim(); } catch {}
-    }
-    // 没有角色包时回退旧布局的人格卡读取（roleRawContent 是桥接已有的缓存实现）。
-    if (!core) {
-      try { core = String(roleRawContent() ?? '').trim(); } catch {}
-    }
-    const coreText = selectRoleText(core, 'v2');
-    const toneText = selectRoleText(readPersonaLayerText('tone'), 'v2');
-    // 目的/主动搭话也要带语气层；tone 与 core 相同则只留一份。
-    return [...new Set([coreText, toneText].filter(Boolean))].join('\n\n');
-  }
-
   function purposeContextBlocks(key = '') {
     const roleState = readRoleState();
     const roleLine = roleState.role ? `【当前角色】${roleState.role}（完整角色卡请调用 qq_get_prompt 查看）` : '';
     const identityLine = selfIdentityTextV2();
     const adminText = adminPromptLine(true);
-    const personaText = purposePersonaText();
+    const personaText = personaPrompt.forPurpose();
     const memoryCardText = memoryCardPromptBlock(key);
     return [
       roleLine,
@@ -10334,7 +10313,7 @@ async function main() {
     const materials = packet.items;
     const pending = Array.isArray(purposeState.pending) ? purposeState.pending : [];
     // 人格卡是动机先验；有它/有记忆卡骨架时，即使今天没有新 QQ 素材也能形成动机。
-    const persona = analyzePersona(purposePersonaText());
+    const persona = analyzePersona(personaPrompt.forPurpose());
     const hasSelfSource = Boolean(persona.hasText)
       || materials.some((m) => m.kind === 'memory' || m.kind === 'thought');
     // 驱动状态：主人多久没说话、最近总看到什么、人格底色，决定这次更想「陪 / 玩 / 装 / 分享」。
@@ -11006,7 +10985,7 @@ async function main() {
       } catch {}
     }
     if (opts.ownerMessage) {
-      const hint = roleHintForMode('v1', key, '', { skipMemory: state.freshOwner === key });
+      const hint = currentRoleHint(key, undefined, { skipMemory: state.freshOwner === key });
       if (hint) promptText = hint + '\n\n' + promptText;
     }
     let content = [{ type: 'text', text: withSlangContext(promptText) }];
@@ -11058,51 +11037,6 @@ async function main() {
     return promptQueue.enqueue(key, promptText, opts);
   }
 
-  // 当前角色扮演提示：读 state/current-role.json + roles/<角色>.md，
-  // 由桥接注入到 QQ 群消息（群友无法通过对话修改，只能由管理端写该文件）。
-  // 缓存 key 为两个文件的 mtime，mtime 未变时直接返回，避免每次同步读文件。
-  let roleHintCache = { key: '', raw: '' };
-  // 原始人格卡（按 mtime 缓存，不截断）。
-  function roleRawContent() {
-    try {
-      // 角色人格系统：当前角色包里的人格卡优先，不与 roles/*.md 混读。
-      const characterPersona = activePersonaFile();
-      if (characterPersona) {
-        const stat = fs.statSync(characterPersona);
-        const cacheKey = `character:${characterPersona}:${stat.mtimeMs}:${stat.size}`;
-        if (roleHintCache.key === cacheKey) return roleHintCache.raw;
-        const raw = fs.readFileSync(characterPersona, 'utf8');
-        roleHintCache = { key: cacheKey, raw };
-        return raw;
-      }
-      const rs = readRoleState();
-      if (!rs.role) return '';
-      // 读取点也必须校验人格名：写入点（控制台 /role 命令）都过 sanitizeRoleName，
-      // 但 state/current-role.json 是**用户可直接编辑**的文件。没有这道校验时，
-      // {"role":"../../../../Users/Public/x"} 会让 roles/ 之外的文件被读进来并注入每一条提示词。
-      const safeName = sanitizeRoleName(rs.role);
-      if (!safeName || safeName.includes('..')) return '';
-      const roleFile = path.join(ROLES_DIR, safeName + '.md');
-      const resolved = path.resolve(roleFile);
-      if (!resolved.startsWith(path.resolve(ROLES_DIR) + path.sep)) return '';
-      if (!fs.existsSync(resolved)) return '';
-      const stateStat = fs.statSync(ROLE_STATE_FILE);
-      const roleStat = fs.statSync(roleFile);
-      // 缓存 key 必须带上**文件名与文件大小**，不能只看 mtime：
-      // ① 有些文件系统 mtime 只有秒级粒度（或时钟回拨），同一 tick 内把角色卡重写成新人格，
-      //    两个 mtime 完全相同 → 缓存命中 → 注入的还是旧人格，而且是每条提示词都错；
-      //    带上名字后，切换角色（例如 a.md → b.md）永远不会误命中。
-      // ② 同名的原地重写若长度变了（大多数编辑都会变），size 变化也能击穿缓存。
-      // 代价只是多几次 stat，比"热注入路径上一直发旧人格"划算得多。
-      const cacheKey = `${safeName}:${stateStat.mtimeMs}:${stateStat.size}:${roleStat.mtimeMs}:${roleStat.size}`;
-      if (roleHintCache.key === cacheKey) return roleHintCache.raw;
-      const raw = fs.readFileSync(roleFile, 'utf8');
-      roleHintCache = { key: cacheKey, raw };
-      return raw;
-    } catch {
-      return '';
-    }
-  }
   // 管理员在提示词里的存在感：
   //   · 角色提示块：随人格卡一起注入（v1/chat 每条消息都能看到，v2 由 qq_get_prompt 带出）；
   //   · 唤醒提示块：v2 每次醒来第一屏就能看到（compact，省 token）；
@@ -11288,18 +11222,6 @@ async function main() {
     }
   }
 
-  // 按仿真模式取用：先用标题里的 〔一代〕/〔二代〕 标记筛掉另一模式的专属小节，
-  // **再**按上限截断——这样另一模式的内容不会白白占掉本次的注入预算。
-  function personaIdentityText() {
-    // 2026-11-27：以前 owner 只取 adminIdentity().displayName，没配就退化成字面量「主人」，
-    // 于是身份底座变成「你的主人是主人」——等于什么都没说，她因此不认人。
-    // 这里只补**称呼**（配置了才写），不写 QQ 号：QQ 号由 ownerPresenceTag() 在
-    // 「这条消息是主人发的」时随消息下发，避免把账号身份注入到每个群的唤醒提示里。
-    let owner = '主人';
-    try { owner = String(adminIdentity()?.displayName || '主人').trim() || '主人'; } catch {}
-    return buildPersonaIdentity({ name: personaNameFromCard(roleRawContent(), selfDisplayName || '这个角色'), owner });
-  }
-
   /**
    * 「这一条是主人本人发的」——每条主人消息都带，避免模型靠猜。
    *
@@ -11335,77 +11257,29 @@ async function main() {
       + `公式密集的 PDF（文字层会把公式拆碎）改用 "${formulaTool}" 逐页让本地视觉模型转 Markdown+LaTeX。\n`;
   }
 
-  function personaInjectionMode() {
-    try {
-      const raw = readJsonSafe(path.join(SURFCORE_DIR, 'config.json'), {});
-      return raw?.persona?.mode === 'split' ? 'split' : 'full';
-    } catch { return 'full'; }
+  const personaPrompt = createPersonaPrompt({
+    rolesDir: ROLES_DIR, roleStateFile: ROLE_STATE_FILE, readRoleState, activePersonaFile, readPersonaLayerText,
+    readInjectionMode: () => readJsonSafe(path.join(SURFCORE_DIR, 'config.json'), {})?.persona?.mode,
+    getIdentity() {
+      // 人格身份只使用主人称呼，QQ 号随发言者或管理员规则按通道组装。
+      let owner = '主人';
+      try { owner = String(adminIdentity()?.displayName || '主人').trim() || '主人'; } catch {}
+      return { owner, fallbackName: selfDisplayName || '这个角色' };
+    },
+    getMaxChars: () => roleInjectMaxChars,
+  });
+
+  function currentRoleHint(key = '', personaMode, { skipMemory = false } = {}) {
+    const card = personaPrompt.render('v1', key, personaMode);
+    const admin = adminPromptLine(false);
+    const memory = skipMemory ? '' : memoryCardPromptBlock(key);
+    return [card, admin, memory, voiceStatusLine()].filter(Boolean).join('\n\n');
   }
 
-  function roleHintForMode(mode, key = '', personaMode = '', opts = {}) {
-    const resolvedMode = personaMode || (personaInjectionMode() === 'split' ? 'tone' : 'full');
-    const split = resolvedMode === 'tone';
-    const core = split ? roleRawContent() : (readPersonaLayerText('full') || roleRawContent());
-    const sceneId = personaSceneFromKey(key);
-    const scene = split && sceneId ? readPersonaLayerText('scene', sceneId) : '';
-    const daily = split ? readPersonaLayerText('daily') : '';
-    const tone = split ? readPersonaLayerText('tone') : '';
-    const identity = personaIdentityText();
-    const composed = composePersonaLayers({
-      core, scene, daily, tone, identity, personaMode: resolvedMode, mode, maxChars: roleInjectMaxChars, sceneId,
-    });
-    const base = composed.text || '';
-    // personaOnly：只要人格卡正文（唤醒提示词用）。管理员规则 / 记忆卡
-    // 唤醒侧自己已经各拼过一遍，这里再拼会让同一段内容在一张纸条上出现两次。
-    if (opts.personaOnly) return base;
-    // 管理员规则放在人格卡之后、记忆之前：优先级高于人格卡，又不会被长记忆挤掉。
-    const adminBlock = adminPromptLine(false);
-    // 记忆卡：自己的长期记忆（角色卡是人设，记忆卡是经历）。插件已按 QQ 预算裁剪。
-    const memoryBlock = opts.skipMemory ? '' : memoryCardPromptBlock(key);
-    return [base, adminBlock, memoryBlock, voiceStatusLine()].filter(Boolean).join('\n\n');
-  }
-  function currentRoleHint(key = '', personaMode = '') {
-    return roleHintForMode('v1', key, personaMode);
-  }
-
-  // 二代仿真模式专用角色提示
-  // 为了不削减原角色卡内容，示例节不整体删除，而是把“用空格分条”的示范改写成“用逗号表示停顿”，
-  // 让二代 AI 既保留原有人格示例，又不会照抄单条消息里的中文空格。
-  function isCjkLikeChar(ch) {
-    if (!ch) return false;
-    const code = ch.codePointAt(0);
-    return (
-      (code >= 0x4E00 && code <= 0x9FFF) ||
-      (code >= 0x3400 && code <= 0x4DBF) ||
-      (code >= 0xF900 && code <= 0xFAFF) ||
-      (code >= 0x3000 && code <= 0x303F)
-    );
-  }
-
-  // 仅用于二代角色卡“回复示例”节：把示例里用于分条的中文空格改写成中文逗号。
-  // 空格两侧只要有一侧是中文/中文标点，且另一侧不是 / \ ( ) [ ] { } " ' < > | 等符号，就转成逗号。
-  // 这样能保留示例内容，同时避免把英文/URL/斜杠周围的空间改坏。
-  function convertExampleSpacesToComma(line) {
-    const chars = Array.from(String(line ?? ''));
-    const NO_REPLACE = new Set(['/', '\\', '(', ')', '[', ']', '{', '}', '"', "'", '<', '>', '|', '&', '=', ':', ';', ',', '.', '。', '，', '、']);
-    let out = '';
-    for (let i = 0; i < chars.length; i++) {
-      const ch = chars[i];
-      if (ch === ' ' || ch === '\t') {
-        const prev = chars[i - 1];
-        const next = chars[i + 1];
-        const prevCjk = !!prev && isCjkLikeChar(prev);
-        const nextCjk = !!next && isCjkLikeChar(next);
-        const prevBlocked = !!prev && NO_REPLACE.has(prev);
-        const nextBlocked = !!next && NO_REPLACE.has(next);
-        if ((prevCjk || nextCjk) && !prevBlocked && !nextBlocked) {
-          out += '，';
-          continue;
-        }
-      }
-      out += ch;
-    }
-    return out;
+  function currentRoleHintV2(key = '', personaMode) {
+    const card = personaPrompt.render('v2', key, personaMode);
+    const hint = [card, adminPromptLine(false), memoryCardPromptBlock(key), voiceStatusLine()].filter(Boolean).join('\n\n');
+    return formatGroupPersonaHint(hint);
   }
 
   // 检测二代发送内容里“中文之间用空格”的不自然写法，用于给 AI 返回软提醒。
@@ -11453,36 +11327,6 @@ async function main() {
     }
     if (!bad.length) return null;
     return `第 ${bad.join('，')} 条之间像是把同一句话拆开了；如果两条拼起来才完整，请合并成一条，或把断点移到完整句子的边界。`;
-  }
-
-  function currentRoleHintV2(key = '', personaMode = '') {
-    // 先按 〔二代〕/〔一代〕 标记筛小节；下面的逐行过滤只是给「没标记的老卡片」兜底。
-    const raw = roleHintForMode('v2', key, personaMode);
-    if (!raw) return '';
-    // 一代仿真模式专用指令整行过滤，避免污染二代工具协议。
-    // 用 role-card.js 导出的那份（文件顶部已 import）：这里原先又抄了一份同源正则，
-    // 两份"哪行算一代指令"的安全相关过滤器一旦漂移，就会出现"selectRoleText 认为是二代内容、
-    // 这里却把一代指令漏进二代提示词"这种只在特定角色卡上复现的错。
-    const lines = raw.split('\n');
-    const kept = [];
-    let inExampleSection = false;
-    for (const line of lines) {
-      if (/^##\s*.*回复示例/.test(line)) {
-        inExampleSection = true;
-        // 保留标题，但把“空格代表分条”的一代语义改写成二代语义
-        kept.push(line.replace(/（空格代表前后分两条消息回答）/, '（示例中已用逗号表示停顿；想分多条请用数组）'));
-        continue;
-      }
-      if (inExampleSection && /^##\s/.test(line)) {
-        inExampleSection = false;
-      }
-      if (inExampleSection) {
-        kept.push(convertExampleSpacesToComma(line));
-      } else if (!GEN1_ROLE_LINE_RE.test(line)) {
-        kept.push(line);
-      }
-    }
-    return kept.join('\n');
   }
 
   // QQ 群成员名片/昵称缓存：@ 段解析用，避免每条消息都调一次 OneBot API。
@@ -12228,18 +12072,12 @@ async function main() {
     }
   }
 
-  // 唤醒提示词里的「随身身份证」。
-  // 背景（2026-11-01）：以前这里只有一句「完整角色卡请调用 qq_get_prompt 查看」，
-  // 实测模型几乎不调这个工具（state/tool-calls.jsonl：1830 次工具调用里只有 10 次，
-  // 2026-11-01 当天 0 次），于是「她不知道自己是谁」成了常态。
-  // 现在改走 A1：唤醒侧直接印一份人格卡正文，和 qq_get_prompt 同源
-  // （都经 composePersonaLayers 组装），不是手抄两遍 —— 改卡不会漂。
-  // 预算沿用 role.maxInjectChars（默认 6000 字）；全量 / 场景语气 / 推荐值仍由工具提供。
+  // 每次唤醒带上按预算裁剪的人格正文，和 qq_get_prompt 共用人格组装。
   function personaWakeBlockV2(key) {
     const roleState = readRoleState();
     let card = '';
     try {
-      card = roleHintForMode('v2', key, '', { personaOnly: true });
+      card = personaPrompt.render('v2', key);
     } catch (error) {
       log(`唤醒人格卡组装失败（降级为指针）：${error?.message ?? error}`);
     }

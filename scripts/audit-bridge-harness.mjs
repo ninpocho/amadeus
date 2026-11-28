@@ -30,7 +30,6 @@ import * as voiceLib from '../src/send-voice-lib.js';
 import * as voiceDiagnostics from '../src/voice-diagnostics.js';
 import * as allowlist from '../src/allowlist.js';
 import * as callname from '../src/callname.js';
-import * as personaIdentity from '../src/persona-identity.js';
 import { synthesizeToFile } from '../src/voice-tts.js';
 import * as presetPrompt from '../src/preset-prompt.js';
 import * as fishGuard from '../src/fish-guard.js';
@@ -44,7 +43,7 @@ import * as adminIdentity from '../src/admin-identity.js';
 import * as questionAnswers from '../src/question-answers.js';
 import * as ownerAudit from '../src/owner-audit.js';
 import * as roleCard from '../src/role-card.js';
-import * as personaLayers from '../src/persona-layers.js';
+import { createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName } from '../src/bridge/persona-prompt.js';
 import * as wakePolicy from '../src/wake-policy.js';
 import * as groupPolicy from '../src/group-policy.js';
 import * as actionPlanner from '../src/action-planner.js';
@@ -286,11 +285,11 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
-    ...personaIdentity,
+    createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName,
     ...dshHealth,
     synthesizeToFile,
     ...tokenBudget,
-    ...adminIdentity, ...roleCard, ...personaLayers, ...wakePolicy, ...groupPolicy, ...actionPlanner, ...sessionMap, ...contextTelemetry, ...memoryCard, ...vectorMemory, ...characterStore, ...historyCatchup,
+    ...adminIdentity, ...roleCard, ...wakePolicy, ...groupPolicy, ...actionPlanner, ...sessionMap, ...contextTelemetry, ...memoryCard, ...vectorMemory, ...characterStore, ...historyCatchup,
     ...questionAnswers, ...ownerAudit, ...turnGuard, ...gateEvents,
     ...purposeEngine,
     ...conversationClosure,

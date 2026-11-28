@@ -37,6 +37,8 @@
 
 场景只有两种：`qq-group`（QQ 群聊）、`qq-private`（QQ 私聊）。人格卡分层是**可选**的：没有分层文件时只用 `persona.md`。
 
+QQ 桥接在投递主人私聊和构造群聊唤醒时，按会话场景取用人格卡。`qq_get_prompt` 共用人格组装逻辑，并支持请求整卡。桥接按模式筛选小节，再应用 `role.maxInjectChars` 的字符预算。未启用角色包时，桥接会按 `state/current-role.json` 选择 `roles/` 里的旧版人格文件。
+
 **为什么不把全部内容塞进一个字面意义的单文件**：全量记忆默认上限 10GB，且是 append-only JSONL；
 单 JSON 每次保存都要整份重写，迟早写坏。需要单文件时请用目录包导出（以后加 zip 导出）。
 

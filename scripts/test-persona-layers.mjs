@@ -77,9 +77,6 @@ const duplicateToneMode = composePersonaLayers({ core: '同一段正文', tone: 
 assert.equal((duplicateToneMode.text.match(/同一段正文/g) || []).length, 1, 'tone 模式 identical 也只能出现一次');
 assert.ok(duplicateToneMode.text.includes('同一段正文'), 'tone 模式仍要保留正文');
 
-// 目的/主动搭话路径也必须带 tone，不能只读 core。
-const bridgeSource = fs.readFileSync('src/bridge.js', 'utf8');
-assert.match(bridgeSource, /function purposePersonaText\(\)[\s\S]*?readPersonaLayerText\('tone'\)/, 'purposePersonaText 没接语气层');
 
 // 回归（2026-10-31）：没拆分的旧角色 + 身份底座 → tone 模式也必须带上核心人设。
 const unsplitCompose = composePersonaLayers({
@@ -98,21 +95,11 @@ const dailyOnly = composePersonaLayers({
 });
 assert.ok(dailyOnly.text.includes('核心正文ABC'), '没有语气层时必须带核心（不能只剩日常）');
 
-// 两个注入点都必须走同一套分层逻辑。
-const bridge = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
-assert.ok(bridge.includes('composePersonaLayers'), 'bridge 没有接人格分层组合');
-assert.ok(bridge.includes('readPersonaLayerText'), 'bridge 没有读人格分层文件');
-assert.ok(bridge.includes('currentRoleHintV2(key, personaMode)'), 'QQ qq_get_prompt 必须按会话 key + 人格模式选场景');
-assert.ok(bridge.includes('currentRoleHint(key, personaMode)'), 'QQ 角色提示必须按会话 key + 人格模式选场景');
-assert.ok(bridge.includes('personaSceneFromKey'), 'QQ 没有按群聊/私聊选择场景');
-
 // 身份底座必须在各处注入，且不依赖用户是否拆分人格（2026-10-31 用户要求）。
 const { buildPersonaIdentity } = await import('../src/persona-identity.js');
 const idLine = buildPersonaIdentity({ name: '小咪', owner: '雨雨' });
 assert.ok(idLine.includes('你是小咪') && idLine.includes('雨雨'), '身份句包含角色与主人');
 assert.ok(buildPersonaIdentity({}).includes('这个角色'), '缺省角色名有兜底');
-assert.ok(/buildPersonaIdentity\(/.test(bridge), 'bridge 没有注入身份底座');
-assert.ok(/identity:/.test(bridge), 'bridge 的 compose 调用必须传 identity');
 
 // 回归（2026-10-31）：保存全部不能把语气层写进人格核心。
 {
@@ -128,12 +115,10 @@ assert.ok(/identity:/.test(bridge), 'bridge 的 compose 调用必须传 identity
 {
   const cp = fs.readFileSync(path.resolve('src/character-persona.js'), 'utf8');
   const index = fs.readFileSync(path.resolve('plugins/surfcore/lib/index.js'), 'utf8');
-  const bridge = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
   const store = fs.readFileSync(path.resolve('plugins/surfcore/lib/store.js'), 'utf8');
   const client2 = fs.readFileSync(path.resolve('plugins/surfcore/lib/client.js'), 'utf8');
   assert.ok(cp.includes('persona.full.md') && cp.includes("kind === 'full'"), '人格系统必须支持整卡文件与 full 层读取');
   assert.ok(index.includes("layer === 'full'") && index.includes('full: { path: paths.full'), 'API 必须支持保存/读取整卡层');
-  assert.ok(bridge.includes('personaInjectionMode()') && bridge.includes("mode === 'split'"), '桥接必须按 persona.mode 选择整卡/拆分注入');
   assert.ok(store.includes("mode: 'full'"), 'persona.mode 默认必须是 full');
   assert.ok(client2.includes('人格注入方式') && client2.includes('整个人格卡注入') && client2.includes('拆分人格卡（省 token）'), '角色页必须有整卡/拆分两个 Tab 和通道选择');
 }
