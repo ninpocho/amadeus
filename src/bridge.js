@@ -68,6 +68,7 @@ import { createTextRoutes } from './bridge/text-routes.js';
 import { createStatusRoutes } from './bridge/status-routes.js';
 import { createMessageRoutes } from './bridge/message-routes.js';
 import { createSessionRoutes } from './bridge/session-routes.js';
+import { createAllowlistRoutes } from './bridge/allowlist-routes.js';
 import {
   DEFAULT_QQ_FISH_GUARD, appendFishGuardTrigger, assessFishDensity, fishGuardPromptLine, fishGuardReasonText,
   isFishName, normalizeQqFishGuard,
@@ -4100,6 +4101,52 @@ async function main() {
     return { ok: true, key, markedCount, unreadCount: st.unread.length, readThroughSeq: readThroughSeqV2(st) };
   }
 
+  function readAllowlist() {
+    return {
+      allow: cfg.allow ?? { private: [], groups: [] },
+      deny: cfg.deny ?? { users: [], private: [], groups: [] },
+      ownerQQ: cfg.ownerQQ ?? null,
+    };
+  }
+
+  function updateAllowlist(body) {
+    const toNum = (arr) => {
+      if (!Array.isArray(arr)) return undefined;
+      return [...new Set(arr.map((x) => Number(String(x).trim())).filter(Number.isFinite))];
+    };
+    const configFile = path.join(ROOT, 'config.json');
+    const file = readConfigObject(configFile);
+    const allow = {
+      private: toNum(body.allow?.private) ?? (file.allow?.private ?? []),
+      groups: toNum(body.allow?.groups) ?? (file.allow?.groups ?? []),
+    };
+    const deny = {
+      // 旧控制台省略 users 时保留已保存的发言人黑名单。
+      users: toNum(body.deny?.users) ?? (file.deny?.users ?? []),
+      private: toNum(body.deny?.private) ?? (file.deny?.private ?? []),
+      groups: toNum(body.deny?.groups) ?? (file.deny?.groups ?? []),
+    };
+    let ownerQQ = cfg.ownerQQ ?? null;
+    if (body.ownerQQ !== undefined) {
+      try {
+        ownerQQ = normalizeOwnerQQ(body.ownerQQ);
+      } catch (error) {
+        return { ok: false, error: error?.message ?? 'ownerQQ 无效' };
+      }
+    }
+    const normalized = normalizeAllowlist({ allow, ownerQQ, selfUserId });
+    file.allow = normalized.allow;
+    file.deny = deny;
+    file.ownerQQ = ownerQQ;
+    atomicWriteJson(configFile, file);
+    cfg.allow = normalized.allow;
+    cfg.deny = deny;
+    cfg.ownerQQ = ownerQQ;
+    reconcileSessionPolicies();
+    log(`控制台：白名单已更新（群: ${cfg.allow.groups.join(',') || '无'}，私聊: ${cfg.allow.private.join(',') || '无'}，黑名单人: ${deny.users.join(',') || '无'}，管理员: ${ownerQQ ?? '未设置'}）`);
+    return { ok: true, allow: normalized.allow, deny, ownerQQ, warnings: normalized.warnings };
+  }
+
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
     // 控制台鉴权：优先用 config.consoleToken，未配置则自动生成并持久化，不再默认无鉴权。
@@ -4141,6 +4188,7 @@ async function main() {
       ...createStatusRoutes(readAgentStatus, readConsoleStatus),
       ...createSessionRoutes({ listSessions, listPending, resetOwnerSession }),
     ]);
+    const allowlistRoutes = createAllowlistRoutes(readAllowlist, updateAllowlist);
     const server = http.createServer(async (req, res) => {
       const request = openHttpRequest(req, res, server.address()?.port ?? port, {
         consoleTokenMatches: supplied => tokenEq(supplied, consoleToken), isLiveAgentToken
@@ -4750,52 +4798,11 @@ async function main() {
           return;
         }
         // ── 白名单可视化编辑（写 config.json + 热更新内存） ───────────────────
-        if (req.method === 'GET' && url.pathname === '/api/whitelist') {
-          sendJson({ allow: cfg.allow ?? { private: [], groups: [] }, deny: cfg.deny ?? { users: [], private: [], groups: [] }, ownerQQ: cfg.ownerQQ ?? null });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/whitelist') {
-          const body = await readBody();
-          const toNum = (arr) => Array.isArray(arr) ? [...new Set(arr.map((x) => Number(String(x).trim())).filter((n) => Number.isFinite(n)))] : undefined;
-          const configFile = path.join(ROOT, 'config.json');
-          // fail-fast：配置文件损坏时直接 500，绝不回写，避免把整个配置清成只剩 allow/deny/ownerQQ
-          const file = readConfigObject(configFile);
-          const allow = {
-            private: toNum(body.allow?.private) ?? (file.allow?.private ?? []),
-            groups: toNum(body.allow?.groups) ?? (file.allow?.groups ?? [])
-          };
-          const deny = {
-            // 人的黑名单也要能在这个接口里保存；请求里没带 users 时**保留原值**而不是清空——
-            // 旧控制台（public/console.html 的白名单表单）只提交 private/groups，
-            // 直接覆盖会让「在设置页拉黑的人」被一次旧页面保存悄悄抹掉。
-            users: toNum(body.deny?.users) ?? (file.deny?.users ?? []),
-            private: toNum(body.deny?.private) ?? (file.deny?.private ?? []),
-            groups: toNum(body.deny?.groups) ?? (file.deny?.groups ?? [])
-          };
-          // 管理员 QQ 可在控制台输入；空值=清除管理员（fail-closed），非法值拒绝写入。
-          let ownerQQ = cfg.ownerQQ ?? null;
-          if (body.ownerQQ !== undefined) {
-            try {
-              ownerQQ = normalizeOwnerQQ(body.ownerQQ);
-            } catch (error) {
-              sendJson({ ok: false, error: error?.message ?? 'ownerQQ 无效' }, 400);
-              return;
-            }
-          }
-          // 归一化：去掉机器人自己、确保主人在私聊白名单里、去重（与启动自愈同一套规则）
-          const normalized = normalizeAllowlist({ allow, ownerQQ, selfUserId });
-          allow.private = normalized.allow.private;
-          allow.groups = normalized.allow.groups;
-          file.allow = allow;
-          file.deny = deny;
-          file.ownerQQ = ownerQQ;
-          atomicWriteJson(configFile, file);
-          cfg.allow = { private: allow.private, groups: allow.groups };
-          cfg.deny = { users: deny.users, private: deny.private, groups: deny.groups };
-          cfg.ownerQQ = ownerQQ;
-          reconcileSessionPolicies();
-          log(`控制台：白名单已更新（群: ${allow.groups.join(',') || '无'}，私聊: ${allow.private.join(',') || '无'}，黑名单人: ${deny.users.join(',') || '无'}，管理员: ${ownerQQ ?? '未设置'}）`);
-          sendJson({ ok: true, allow, deny, ownerQQ, warnings: normalized.warnings });
+        // 白名单接口沿用旧分派的鉴权与请求校验顺序。
+        const allowlistRoute = allowlistRoutes.get(req.method + ' ' + url.pathname);
+        if (allowlistRoute) {
+          const response = await allowlistRoute(request);
+          sendJson(response.body, response.status);
           return;
         }
 

@@ -70,12 +70,11 @@ const FRIEND = '2602648498';
   for (const [, st] of entries) if (st.pendingWakeTimer) clearTimeout(st.pendingWakeTimer);
 }
 
-// 7) 接线：桥接必须调用自愈 + 补唤醒；三处写入必须用归一化
+// 7) 启动自愈、补唤醒与插件接线。控制台保存由 test-blacklist.mjs 走真实 HTTP 验证。
 {
   const bridge = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
   ok(bridge.includes('reconcileAllowlist'), '桥接启动自愈接线');
   ok(bridge.includes('wakeBacklogConversations'), '桥接启动补唤醒接线');
-  ok(bridge.includes("normalizeAllowlist({ allow, ownerQQ, selfUserId })"), '控制台白名单保存也归一化');
   const index = fs.readFileSync(path.resolve('plugins/surfcore/lib/index.js'), 'utf8');
   ok(index.includes('normalizeAllowlist'), '插件写入使用同一套归一化');
   ok(!/const priv = owner \\? \\[owner\\]/.test(index), 'install-apply 不再用 [owner] 整体替换');

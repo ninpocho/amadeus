@@ -157,29 +157,38 @@ await test('群聊：黑名单的人拍一拍不入库、不触发唤醒', async
   assert.equal(h.calls.created.length, 0, '拍一拍不能建会话');
 }, { config: { deny: { users: ['999'] } } });
 
-// ── 控制台：旧页面保存不能把黑名单抹掉 ──────────────────────────────────────
-{
-  const h = await bridgeHarness({ config: { deny: { users: ['999'] } } });
+async function withConsole(h, run) {
   const server = h.startConsoleServer();
   try {
     if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
     const port = server.address().port;
-    const call = (method, p, body) => new Promise((resolve, reject) => {
+    const call = (method, pathname, body, headers = {}) => new Promise((resolve, reject) => {
       const request = http.request(
-        { host: '127.0.0.1', port, path: p, method, headers: { 'content-type': 'application/json', 'x-console-token': 'fixture-console-token' } },
+        { host: '127.0.0.1', port, path: pathname, method, headers: { 'content-type': 'application/json', 'x-console-token': 'fixture-console-token', ...headers } },
         (response) => {
           let data = '';
           response.on('data', (chunk) => { data += chunk; });
-          response.on('end', () => resolve({ status: response.statusCode, body: data }));
+          response.on('end', () => {
+            try { resolve({ status: response.statusCode, body: JSON.parse(data) }); }
+            catch (error) { reject(error); }
+          });
         },
       );
       request.on('error', reject);
       request.setTimeout(3000, () => request.destroy(new Error('request hung')));
       request.end(body === undefined ? undefined : JSON.stringify(body));
     });
+    await run(call);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+await test('旧表单保留发言人黑名单，显式名单按请求保存', (h) =>
+  withConsole(h, async (call) => {
     const viaGet = await call('GET', '/api/whitelist');
     assert.equal(viaGet.status, 200);
-    assert.deepEqual(JSON.parse(viaGet.body).deny.users, ['999'], 'GET 要能读出人的黑名单');
+    assert.deepEqual(viaGet.body.deny.users, ['999']);
     // public/console.html 的白名单表单只提交 private/groups（它是旧界面）：
     // 这次保存绝不能把 deny.users 清空。
     const saved = await call('POST', '/api/whitelist', {
@@ -190,18 +199,87 @@ await test('群聊：黑名单的人拍一拍不入库、不触发唤醒', async
     assert.equal(saved.status, 200);
     const onDisk = JSON.parse(fs.readFileSync(path.join(h.temp, 'config.json'), 'utf8'));
     assert.deepEqual(onDisk.deny.users, ['999'], '旧控制台保存必须保留 deny.users');
-    assert.deepEqual(JSON.parse(saved.body).deny.users.map(String), ['999'], '响应里也要带回黑名单');
+    assert.deepEqual(saved.body.deny.users.map(String), ['999']);
     // 显式改黑名单（设置页走的就是这个接口语义）
     const changed = await call('POST', '/api/whitelist', {
       allow: { private: ['123'], groups: ['456'] },
       deny: { users: ['777'], private: [], groups: [] },
       ownerQQ: '123',
     });
-    assert.deepEqual(JSON.parse(changed.body).deny.users.map(String), ['777'], '带了 users 就以请求为准');
-    console.log('PASS 旧控制台保存白名单不会清空 deny.users，显式提交则以请求为准');
-  } catch (error) { failures++; console.error('FAIL 控制台白名单接口保留 deny.users:', error.message); }
-  finally { await new Promise((resolve) => server.close(resolve)); await h.close(); }
-}
+    assert.equal(changed.status, 200);
+    assert.deepEqual(changed.body.deny.users.map(String), ['777']);
+    const cleared = await call('POST', '/api/whitelist', { deny: { users: [] } });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual(cleared.body.deny.users, []);
+  }), { config: { deny: { users: ['999'] } } });
+
+const OWNER = 100001;
+const SELF = 100002;
+const REMOVED_GROUP = 200001;
+const KEPT_GROUP = 200002;
+const accessConfig = { ownerQQ: OWNER, allow: { groups: [REMOVED_GROUP, KEPT_GROUP], private: [OWNER] } };
+
+await test('白名单写入归一化并立即撤销被移除群的会话权限', async (h) => {
+  h.setPresets(['qq-chat-v2', 'qq-chat', 'standard']);
+  h.setSelfIdentity('机器人', SELF);
+  const removedKey = `group:${REMOVED_GROUP}`;
+  const keptKey = `group:${KEPT_GROUP}`;
+  const removedSession = await h.ensureSession(removedKey);
+  const keptSession = await h.ensureSession(keptKey);
+  const removedToken = h.getSocialV2State(removedKey).agentToken;
+  const keptToken = h.getSocialV2State(keptKey).agentToken;
+  const previousCalls = h.calls.cancelled.length;
+  await withConsole(h, async (call) => {
+    const agent = { 'x-agent-token': removedToken, 'x-agent-call': '1' };
+    assert.equal((await call('GET', '/api/whitelist', undefined, agent)).status, 403);
+    const denied = await call('POST', '/api/whitelist', {}, agent);
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.code, 'CONSOLE_ONLY');
+    const badType = await call('POST', '/api/whitelist', {}, { ...agent, 'content-type': 'text/plain' });
+    assert.equal(badType.status, 415);
+    assert.equal((await call('POST', '/api/whitelist', {}, { 'x-agent-token': '' })).status, 403);
+    assert.equal((await call('GET', '/api/whitelist', undefined, { 'x-agent-call': '1' })).status, 403);
+
+    const saved = await call('POST', '/api/whitelist', { allow: { private: [SELF], groups: [KEPT_GROUP, KEPT_GROUP] } });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.body.allow, { private: [OWNER], groups: [KEPT_GROUP] });
+    assert.deepEqual(saved.body.warnings.map(warning => warning.code), ['ALLOW_SELF_REMOVED', 'ALLOW_OWNER_ADDED']);
+    const configFile = path.join(h.temp, 'config.json');
+    assert.deepEqual(JSON.parse(fs.readFileSync(configFile, 'utf8')).allow, saved.body.allow);
+    assert.deepEqual((await call('GET', '/api/whitelist')).body.allow, saved.body.allow);
+    assert.equal(h.state.sessions[removedKey], undefined);
+    assert.equal(h.state.sessions[keptKey], keptSession);
+    assert.deepEqual(h.calls.cancelled.slice(previousCalls), [removedSession]);
+    assert.deepEqual(h.calls.archived, [removedSession]);
+    const unread = (key, token) => call('GET', `/api/socialV2/unread?key=${encodeURIComponent(key)}`, undefined,
+      { 'x-agent-token': token, 'x-agent-call': '1' });
+    assert.equal((await unread(removedKey, removedToken)).status, 403);
+    assert.equal((await unread(keptKey, keptToken)).status, 200);
+  });
+}, { config: accessConfig });
+
+const failingConfigWrite = {
+  ...fs,
+  renameSync(source, target) {
+    if (path.basename(target) === 'config.json') throw new Error('fixture config write failed');
+    return fs.renameSync(source, target);
+  },
+};
+
+await test('主人号无效或落盘失败时继续使用原名单', (h) =>
+  withConsole(h, async (call) => {
+    const configFile = path.join(h.temp, 'config.json');
+    const before = fs.readFileSync(configFile, 'utf8');
+    const initial = (await call('GET', '/api/whitelist')).body;
+    const invalid = await call('POST', '/api/whitelist', { ownerQQ: 'invalid', allow: { groups: [] } });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.ok, false);
+    const failed = await call('POST', '/api/whitelist', { allow: { groups: [] } });
+    assert.equal(failed.status, 500);
+    assert.match(failed.body.error, /fixture config write failed/);
+    assert.equal(fs.readFileSync(configFile, 'utf8'), before);
+    assert.deepEqual((await call('GET', '/api/whitelist')).body, initial);
+  }), { config: accessConfig, globals: { fs: failingConfigWrite } });
 
 if (failures) process.exitCode = 1;
 console.log(failures ? `\n${failures} 项失败` : '\nblacklist tests OK');
