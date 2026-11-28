@@ -52,6 +52,16 @@ async function test(name, run, { observe = false } = {}) {
   finally { await new Promise((resolve) => server.close(resolve)); await h.close(); }
 }
 
+await test('context snapshot honors the requested window without advancing the model watermark', async ({ request, append }) => {
+  append('first');
+  append('second');
+  const snapshot = await request('snapshot', { query: '&include=unread&afterSeq=1&unreadLimit=1' });
+  assert.equal(snapshot.status, 200, JSON.stringify(snapshot.data));
+  assert.deepEqual(seqs(snapshot.data.unread.items), [2]);
+  assert.equal(snapshot.data.recent, undefined);
+  assert.equal((await request('mark-read', { body: { throughSeq: 2 } })).status, 400);
+});
+
 await test('mark-read acknowledges only the displayed watermark and preserves a message arriving afterwards', async ({ st, request, append }) => {
   append('first displayed message');
   const read = await request('unread');

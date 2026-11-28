@@ -61,6 +61,7 @@ import { auditTextBatch, deliverQQBatch } from './bridge/qq-send.js';
 import { openHttpRequest, SECURITY_HEADERS } from './bridge/http.js';
 import { createTextRoutes } from './bridge/text-routes.js';
 import { createStatusRoutes } from './bridge/status-routes.js';
+import { createMessageRoutes } from './bridge/message-routes.js';
 import { createSessionRoutes } from './bridge/session-routes.js';
 import {
   DEFAULT_QQ_FISH_GUARD, appendFishGuardTrigger, assessFishDensity, fishGuardPromptLine, fishGuardReasonText,
@@ -4340,6 +4341,86 @@ async function main() {
     return list;
   }
 
+  function readSnapshot(key, options) {
+    const st = getSocialV2State(key);
+    const configured = cfg.socialV2?.snapshot ?? {};
+    const caps = {
+      unread: options.caps.unread ?? configured.unread,
+      recent: options.caps.recent ?? configured.recent,
+      activeMembers: options.caps.activeMembers ?? configured.activeMembers,
+      textChars: options.caps.textChars ?? configured.textChars,
+    };
+    const snapshot = buildContextSnapshot({
+      key,
+      st,
+      groupName: groupProfile(key, st).name || '',
+      include: options.include,
+      caps,
+      afterSeq: options.afterSeq,
+    });
+    return { ...snapshot, ...(unreadNoticeV2(st) || {}) };
+  }
+
+  function readUnread(key, limit, afterSeq, agent) {
+    const st = getSocialV2State(key);
+    // Preserve the old tail read by default; cursor paging lets a backlog
+    // larger than one response be read completely, even outside recent.
+    const messages = afterSeq === null ? st.unread.slice(-limit)
+      : st.unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
+    const readThroughSeq = agent ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
+    // 翻未读是最常见的新消息入口，同样带上表情推荐
+    const stickerMatch = stickerMatchDueV2(key) ? stickerMatchFor(messages) : null;
+    return { ok: true, key, unreadCount: st.unread.length, ...(stickerMatch ? { stickerMatch } : {}), messages, readThroughSeq, ...(unreadNoticeV2(st) || {}) };
+  }
+
+  function readRecent(key, limit, offset, agent) {
+    const st = getSocialV2State(key);
+    const start = Math.max(0, st.recentMessages.length - offset - limit);
+    const end = Math.max(0, st.recentMessages.length - offset);
+    const messages = st.recentMessages.slice(start, end);
+    const readThroughSeq = agent ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
+    return { ok: true, key, messages, readThroughSeq, ...(unreadNoticeV2(st) || {}) };
+  }
+
+  function markRead(key, body, agent) {
+    const st = getSocialV2State(key);
+    // 注意：不带 throughSeq 的调用会清空全部未读，这是**有意保留的兼容语义**
+    // （旧 preset 与「没有水位」的收尾调用；见 acknowledgeMessagesV2 的注释与
+    // test-token-economy 的 legacy 用例）。当前 preset 会明确要求带上 readThroughSeq 水位。
+    const throughSeq = requestedReadThroughSeqV2(st, body, agent);
+    // 如果当前已经是“潜水”唤醒配置，且最近还有对话/刚被唤醒，不允许用 mark_read 直接回到潜水；
+    // 必须先等够沉睡前观察窗口，避免“聊两句又去潜水”。
+    if (isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st)) {
+      const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
+      const remaining = Math.max(0, preSleepMs - ((st.lastIncomingAt || 0) ? Date.now() - st.lastIncomingAt : 0));
+      const remainMin = Math.ceil(remaining / 60000);
+      return {
+        ok: false,
+        code: 'PRE_SLEEP_WAIT_REQUIRED',
+        error: `还不能通过 qq_mark_read 直接回到潜水：还需等待约 ${remainMin} 分钟无新消息，或调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察。如果等待期间有人发新消息，请先查看返回的 newMessages；判断不需要你参与就可以直接收尾沉睡，若你参与了则需下次再等观察窗口。`,
+        hint: '不要重复 mark_read；先 wait，等返回 shouldSleep=true 后再设置唤醒/收尾。',
+        nextStep: 'qq_wait_for_messages',
+        preSleepWaitMs: preSleepMs,
+        preSleepWaitRemainingMs: remaining,
+        retryAfterMs: remaining
+      };
+    }
+    const markedCount = acknowledgeMessagesV2(st, throughSeq);
+    st.lastActionAt = Date.now();
+    st.wakeConfig.noActionCount = 0;
+    // 防止“有限潜水被 timeout 唤醒后 sleepUntil 被清空、又 mark_read 收尾”导致无定时器无触发条件的静默态。
+    if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) {
+      st.wakeConfig.infinite = true;
+    }
+    ensureWakeableV2(st, { key });
+    st.wakeConfig.confirmedAt = Date.now();
+    st.wakeConfig.confirmedBy = 'mark_read';
+    markReadCalledKeys.add(key);
+    saveSocialV2State();
+    log(`[reserved2] 控制台/工具标记 ${key} 未读已读：${markedCount} 条，已确认下一次唤醒配置`);
+    return { ok: true, key, markedCount, unreadCount: st.unread.length, readThroughSeq: readThroughSeqV2(st), wakeGuaranteed: computeWakeSafetyV2(st.wakeConfig).guaranteed, wakeSafety: computeWakeSafetyV2(st.wakeConfig), wakeConfig: st.wakeConfig };
+  }
+
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
     // 控制台鉴权：优先用 config.consoleToken，未配置则自动生成并持久化，不再默认无鉴权。
@@ -4376,6 +4457,7 @@ async function main() {
     }
 
     const routes = new Map([
+      ...createMessageRoutes({ agentTokenOk, isSessionAllowed, v2ToolEnabled, readSnapshot, readUnread, readRecent, markRead }),
       ...createTextRoutes(sendToolText),
       ...createStatusRoutes(readAgentStatus, readConsoleStatus),
       ...createSessionRoutes({ listSessions, listPending, resetOwnerSession }),
@@ -5937,118 +6019,6 @@ async function main() {
               hint: '可用 qq_list_voices 查看语音库，再用 qq_send_voice 把其中一个当语音发出去'
             }
           });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/snapshot') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('getSnapshot')) { sendJson({ ok: false, error: '工具未启用：qq_get_context_snapshot' }, 403); return; }
-          const include = String(url.searchParams.get('include') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
-          const st = getSocialV2State(key);
-          const configured = cfg.socialV2?.snapshot ?? {};
-          const caps = {
-            unread: url.searchParams.get('unreadLimit') ?? configured.unread,
-            recent: url.searchParams.get('recentLimit') ?? configured.recent,
-            activeMembers: url.searchParams.get('activeLimit') ?? configured.activeMembers,
-            textChars: url.searchParams.get('textChars') ?? configured.textChars,
-          };
-          const snapshot = buildContextSnapshot({
-            key,
-            st,
-            groupName: groupProfile(key, st).name || '',
-            include,
-            caps,
-            afterSeq: Number(url.searchParams.get('afterSeq') ?? 0) || 0,
-          });
-          sendJson({ ...snapshot, ...(unreadNoticeV2(st) || {}) });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/unread') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 30));
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('getUnread')) { sendJson({ ok: false, error: '工具未启用：qq_get_unread_messages' }, 403); return; }
-          const afterRaw = url.searchParams.get('afterSeq');
-          const afterSeq = afterRaw === null ? null : Number(afterRaw);
-          if (afterRaw !== null && (!/^\d+$/.test(afterRaw) || !Number.isSafeInteger(afterSeq) || afterSeq < 0)) {
-            sendJson({ ok: false, error: 'afterSeq 必须是非负安全整数；从最早未读开始请传 0' }, 400);
-            return;
-          }
-          const st = getSocialV2State(key);
-          // Preserve the old tail read by default; cursor paging lets a backlog
-          // larger than one response be read completely, even outside recent.
-          const messages = afterSeq === null ? st.unread.slice(-limit)
-            : st.unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
-          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
-          // 翻未读是最常见的新消息入口，同样带上表情推荐
-          const stickerMatch = stickerMatchDueV2(key) ? stickerMatchFor(messages) : null;
-          sendJson({ ok: true, key, unreadCount: st.unread.length, ...(stickerMatch ? { stickerMatch } : {}), messages, readThroughSeq, ...(unreadNoticeV2(st) || {}) });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/recent') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 20));
-          const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('getRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_recent_messages' }, 403); return; }
-          const st = getSocialV2State(key);
-          const start = Math.max(0, st.recentMessages.length - offset - limit);
-          const end = Math.max(0, st.recentMessages.length - offset);
-          const messages = st.recentMessages.slice(start, end);
-          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
-          sendJson({ ok: true, key, messages, readThroughSeq, ...(unreadNoticeV2(st) || {}) });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/mark-read') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('markRead')) { sendJson({ ok: false, error: '工具未启用：qq_mark_read' }, 403); return; }
-          const st = getSocialV2State(key);
-          // 注意：不带 throughSeq 的调用会清空全部未读，这是**有意保留的兼容语义**
-          // （旧 preset 与「没有水位」的收尾调用；见 acknowledgeMessagesV2 的注释与
-          // test-token-economy 的 legacy 用例）。当前 preset 会明确要求带上 readThroughSeq 水位。
-          const throughSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
-          // 如果当前已经是“潜水”唤醒配置，且最近还有对话/刚被唤醒，不允许用 mark_read 直接回到潜水；
-          // 必须先等够沉睡前观察窗口，避免“聊两句又去潜水”。
-          if (isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st)) {
-            const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-            const remaining = Math.max(0, preSleepMs - ((st.lastIncomingAt || 0) ? Date.now() - st.lastIncomingAt : 0));
-            const remainMin = Math.ceil(remaining / 60000);
-            sendJson({
-              ok: false,
-              code: 'PRE_SLEEP_WAIT_REQUIRED',
-              error: `还不能通过 qq_mark_read 直接回到潜水：还需等待约 ${remainMin} 分钟无新消息，或调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察。如果等待期间有人发新消息，请先查看返回的 newMessages；判断不需要你参与就可以直接收尾沉睡，若你参与了则需下次再等观察窗口。`,
-              hint: '不要重复 mark_read；先 wait，等返回 shouldSleep=true 后再设置唤醒/收尾。',
-              nextStep: 'qq_wait_for_messages',
-              preSleepWaitMs: preSleepMs,
-              preSleepWaitRemainingMs: remaining,
-              retryAfterMs: remaining
-            }, 400);
-            return;
-          }
-          const markedCount = acknowledgeMessagesV2(st, throughSeq);
-          st.lastActionAt = Date.now();
-          st.wakeConfig.noActionCount = 0;
-          // 防止“有限潜水被 timeout 唤醒后 sleepUntil 被清空、又 mark_read 收尾”导致无定时器无触发条件的静默态。
-          if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) {
-            st.wakeConfig.infinite = true;
-          }
-          ensureWakeableV2(st, { key });
-          st.wakeConfig.confirmedAt = Date.now();
-          st.wakeConfig.confirmedBy = 'mark_read';
-          markReadCalledKeys.add(key);
-          saveSocialV2State();
-          log(`[reserved2] 控制台/工具标记 ${key} 未读已读：${markedCount} 条，已确认下一次唤醒配置`);
-          sendJson({ ok: true, key, markedCount, unreadCount: st.unread.length, readThroughSeq: readThroughSeqV2(st), wakeGuaranteed: computeWakeSafetyV2(st.wakeConfig).guaranteed, wakeSafety: computeWakeSafetyV2(st.wakeConfig), wakeConfig: st.wakeConfig });
           return;
         }
         // 对话自然收尾：不发消息，只记「收在哪 / 下次怎么接」。
