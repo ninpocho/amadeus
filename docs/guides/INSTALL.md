@@ -1,50 +1,6 @@
-# 手把手安装（Windows）
+# 在 Windows 安装 SurfCore
 
-> 目标：从一台干净的 Windows 电脑，到"她在群里回第一句话"。
-> 全程约 **20 分钟**，其中 10 分钟是等下载。
->
-> 如果卡住，先看最后的 [§9 出错怎么办](#9-出错怎么办)，那里覆盖了 90% 的失败。
-
----
-
-## 0. 最省事：用安装包（推荐给"完全没接触过"的人）
-
-把 `surfcore-install-kit-vX.Y.Z.zip` 发过去，对方解压后：
-
-1. 双击 **2-安装.bat** —— 自动检查环境、下载 SurfCore、装依赖、装进 DSH、生成配置；
-2. 完全退出 DSH 再打开；
-3. 设置 → SurfCore → 诊断 → **一键安装（全部）**，填主人 QQ、勾群；
-4. 群里 @ 她。
-
-出问题让 TA 双击 **3-自检.bat**，把生成的 `诊断报告.txt` 发回来。
-
-> 安装包不需要 git，但**仍需要**先装好 Node ≥22.13、DSH、SnowLuma（第三方，不能代装）。
-
-## 0.1 手动安装：开始前，先确认这四样
-
-打开 PowerShell（开始菜单搜 `pwsh` 或 `powershell`），逐条粘贴：
-
-```powershell
-node -v          # 需要 >= v22.13.0
-git --version    # 需要能输出 git version 2.x
-```
-
-再看两样：
-
-| 需要 | 怎么确认 |
-| --- | --- |
-| **Windows 10/11** | 设置 → 系统 → 关于 |
-| **DeepSeek Harness（DSH）** | 能打开 DSH 的 Web 界面；版本需 **0.2.1-rc.2 或更新（rc.3 已能安装，功能未完整回归）** |
-
-少哪个装哪个：
-
-- Node：<https://nodejs.org/> 下 **LTS**（≥22.13），装完**重开终端**再 `node -v`；
-- DSH：按你拿到的方式安装，能进 Web GUI 就行；
-- SnowLuma：见第 2 步。
-
-> ⚠️ 不要把 git 链接直接丢给 DSH。原因见 [§10 为什么不支持](#10-为什么不能把-git-链接丢给-dsh)。
-
----
+准备 Node.js 22.13 或更新版本、DSH 和 SnowLuma。已有本地工作区时，从安装依赖继续。
 
 ## 1. 装 SnowLuma（收 QQ 必需）
 
@@ -72,7 +28,7 @@ SnowLuma 是第三方的 QQ 运行时，**本项目不打包、不代装**（EUL
 
 ```powershell
 cd D:\
-git clone https://github.com/Mieksido/surfcore.git
+git clone https://github.com/phlzy/Amadeus.git surfcore
 cd surfcore
 npm install
 ```
@@ -86,7 +42,7 @@ npm install
 ## 3. 生成配置
 
 ```powershell
-copy config.example.json config.json
+if (!(Test-Path config.json)) { Copy-Item config.example.json config.json }
 ```
 
 然后用记事本 / VS Code 打开 `config.json`，**只改这 4 处**：
@@ -111,12 +67,12 @@ copy config.example.json config.json
 
 ```jsonc
 "allow": {
-  "private": [1000000001],               // 允许私聊她的 QQ 号
+  "private": [],                         // 主人由 ownerQQ 指定，此旧名单留空
   "groups":  [100000004]                 // 允许她出现的群号
 }
 ```
 
-> **白名单为空 = 谁都不理**。这不是"全放行"，是"谁都不放行"。第一次装最容易卡在这。
+> 保持 `allowAllWhenEmpty` 为 `false`，将需要接入的群列入 `groups`。主人私聊由 `ownerQQ` 单独准入。
 
 ### 3.4 控制台令牌
 
@@ -203,15 +159,7 @@ node scripts\fetch-models.mjs      # 下载模型并校验
 
 ## 8. 升级
 
-**设置 → SurfCore → 概览 → 更新 → 检查更新**。
-
-- 本体与语音包走 git：只做 `--ff-only` 快进，**绝不覆盖你的 `config.json` / `state/`**（实测见下）；
-- 有本地未提交改动时会**拒绝更新**并说明原因，不会强行合并。
-
-> 什么时候会被拒：你改过仓库里**被跟踪**的文件（例如 `config.example.json`、`roles/*.md`）。
-> 角色卡请放 `~/.dsh/surfcore/characters/`（设置页「角色」里新建），不要改仓库里的示例文件。
-
----
+按[当前 fork 的源码更新说明](FORCE_UPDATE_PROMPT.md)更新。
 
 ## 9. 出错怎么办
 
@@ -219,7 +167,7 @@ node scripts\fetch-models.mjs      # 下载模型并校验
 | --- | --- | --- |
 | 设置页没有 SurfCore | 没装进 DSH / 没重启 | 重跑 `node scripts/setup-dsh.mjs`，**完全退出 DSH 再开** |
 | 桥接起来了，但收不到消息 | SnowLuma 没登录 / token 不对 / 端口不对 | 看控制台「运行总览」；核对 `snowluma.*` 与 SnowLuma 界面上的端口 |
-| 群里 @ 她没反应 | 白名单没加群 / 已暂停 / 模式不对 | 设置 → QQ → 白名单；控制台确认没暂停 |
+| 群里 @ 她没反应 | 群名单遗漏或桥接已暂停 | 设置 → QQ → 白名单；控制台确认没暂停 |
 | 她只会聊天，不调工具 | MCP 没挂上 / 工具被安全守卫限制 | 重跑 setup；看设置页工具开关 |
 | 控制台 401 | 没带 token | 地址后面加 `?token=…` |
 | `npm install` 后启动报 ESM 错 | postinstall 没跑完 | `npm rebuild`，或手动 `node scripts/patch-snowluma-sdk.mjs` |
@@ -237,25 +185,7 @@ npm run test:audit
 
 ---
 
-## 10. 为什么不能把 git 链接丢给 DSH
-
-DSH 能装"纯前端插件/技能"，但 SurfCore 不是那种东西：
-
-| 它需要 | DSH 直接装链接做不到 |
-| --- | --- |
-| `npm install`（含 postinstall 补丁） | 需要在本机跑一遍依赖安装 |
-| 一个**独立进程**（`src/bridge.js`） | 需要能起子进程、写 pid、单实例锁 |
-| 往 profile 写 **preset + MCP + bundle** | 需要跑 `setup-dsh.mjs` |
-| 一份**要你填的配置** | 链接里没有你的 QQ 号/白名单/端口 |
-| SnowLuma 扫码 | 只能你自己扫 |
-
-所以它走的是"**克隆 → 安装 → 配置 → 装进 DSH**"这四步，不是"点一下装好"。
-
-未来会做：把它打成 npm 包 + DSH bundle，让 `dsh plugin add surfcore` 一条命令搞定；在那之前，按本文档走。
-
----
-
-## 11. 安全须知（三句话）
+## 10. 安全须知（三句话）
 
 1. **白名单只加你要的群**，别图省事全放行；
 2. **`config.json` 里有你的令牌**，别截图、别提交、别发给别人；
