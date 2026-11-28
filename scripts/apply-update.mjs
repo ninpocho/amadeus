@@ -81,7 +81,8 @@ function copyZip(staging, target) {
   const exFiles = ['config.json', 'updates-pending.json'];
   const argv = [
     staging, target,
-    '/E',
+    // ZIP entries can match the installed size and timestamp despite different contents.
+    '/E', '/IS',
     '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:2', '/W:1',
     '/XD', ...exDirs,
     '/XF', ...exFiles,
