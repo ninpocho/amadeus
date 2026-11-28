@@ -46,8 +46,10 @@ try {
 
   console.log('## 1. 没更新时：available + behind=0');
   {
-    const r = await inspectComponent({ id: 'core', name: '本体', dir: work }, { fetch: true });
-    ok(r.available === true, '能识别为 git 工作区');
+    const alias = path.join(base, 'work-alias');
+    fs.symlinkSync(work, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const r = await inspectComponent({ id: 'core', name: '本体', dir: alias }, { fetch: true });
+    assert.equal(r.available, true, `能识别为 git 工作区：${r.reason ?? ''}`);
     ok(r.behind === 0 && r.updateAvailable === false, 'behind=0、无更新');
     ok(r.branch === 'main', '分支识别为 main');
   }

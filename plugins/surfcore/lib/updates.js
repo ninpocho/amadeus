@@ -104,6 +104,16 @@ function normalizeDir(dir) {
   }
 }
 
+// Git can expand a Windows short path or junction when reporting its worktree root.
+function isRepositoryRoot(dir, gitRoot) {
+  if (!gitRoot) return false;
+  try {
+    return path.relative(fs.realpathSync.native(dir), fs.realpathSync.native(gitRoot)) === '';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 检查单个组件（只读；`fetch` 时才会碰网络）。
  *
@@ -605,7 +615,7 @@ export async function inspectComponent(component, opts = {}) {
     const inside = await runGit(['-C', dir, 'rev-parse', '--is-inside-work-tree']);
     const top = inside.ok ? await runGit(['-C', dir, 'rev-parse', '--show-toplevel']) : { ok: false };
     const isOwnRepo = inside.ok && inside.stdout.trim() === 'true'
-      && top.ok && path.resolve(top.stdout.trim()).toLowerCase() === path.resolve(dir).toLowerCase();
+      && top.ok && isRepositoryRoot(dir, top.stdout.trim());
     if (isOwnRepo) return inspectGitComponent(component, opts);
   }
   if (component?.versionUrl) return inspectReleaseComponent(component, opts);
@@ -653,8 +663,7 @@ export async function inspectGitComponent(component, { fetch = true } = {}) {
   // ⚠️ 子目录在某个仓库里时 rev-parse 也会返回 true（语音包在 <repo>/state/voice-packs 下就会命中），
   // 必须要求“仓库根就是这个目录”，否则会把语音包当成本体仓库、显示同样的提交列表（2026-10-28 反馈）。
   const top = await runGit(['-C', dir, 'rev-parse', '--show-toplevel']);
-  const topDir = top.ok ? path.resolve(top.stdout.trim()) : '';
-  if (!topDir || topDir.toLowerCase() !== path.resolve(dir).toLowerCase()) {
+  if (!top.ok || !isRepositoryRoot(dir, top.stdout.trim())) {
     return { ...base, available: false, reason: '目录在别的 git 仓库里（不是它自己的仓库），改用版本/提交比对' };
   }
   const remoteUrl = await runGit(['-C', dir, 'remote', 'get-url', 'origin']);
