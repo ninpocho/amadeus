@@ -2809,12 +2809,6 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
       json(res, result.status || 200, result.data ?? { ok: result.ok, error: result.error });
       return;
     }
-    // 本地判断（免费漏斗）：设置页开真拦之前先看"会拦掉多少"。
-    if (action === 'local-filter') {
-      const result = await callBridge('/api/socialV2/local-filter', { timeoutMs: 8000 });
-      json(res, result.status || 200, result.data ?? { ok: result.ok, error: result.error });
-      return;
-    }
     // 花费与会话（2026-11-04）：会话页要一张表回答"今天谁在烧钱、要不要换会话"。
     if (action === 'token-summary') {
       const since = Number.isFinite(Number(body.since)) ? Number(body.since) : '';

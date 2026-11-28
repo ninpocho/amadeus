@@ -49,4 +49,17 @@ try {
   assert.equal(st.groupActivity.rounds, 1);
   assert.ok(st.groupActivity.cooldownUntil > Date.now());
 } finally { await h.close(); }
+const limited = await bridgeHarness({ globals: {
+  readBudget: () => ({ total: { tokens: 10 } }),
+  readDailyUsage: (_dir, day) => ({ day, at: Date.now(), qq: { tokens: 10 }, total: { tokens: 10 } }),
+} });
+try {
+  const key = 'group:456';
+  const member = await limited.deliverPrompt(key, '', { wakeReason: 'atMention' });
+  assert.equal(member.skipped, true);
+  assert.equal(limited.calls.prompts.length, 0);
+  await limited.deliverPrompt(key, '', { wakeReason: 'ownerMention' });
+  assert.equal(limited.calls.prompts.length, 1);
+  assert.equal(limited.calls.sent.length, 0);
+} finally { await limited.close(); }
 console.log('群聊参与策略通过');

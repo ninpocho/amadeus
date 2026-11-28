@@ -105,12 +105,6 @@ export function buildContextSnapshot({ key = '', st = {}, include = null, caps =
       summary: String(st.closure.summary || '').slice(0, 200),
       nextOpening: String(st.closure.nextOpening || '').slice(0, 120),
     } : null,
-    wake: st.wakeConfig ? {
-      mode: String(st.wakeConfig.mode || ''),
-      infinite: st.wakeConfig.infinite !== false,
-      sleepUntil: st.wakeConfig.sleepUntil || null,
-      triggers: st.wakeConfig.triggers ?? {},
-    } : null,
   };
   const refs = [];
   for (const item of unread.items) {

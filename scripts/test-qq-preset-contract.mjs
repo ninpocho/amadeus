@@ -49,17 +49,11 @@ test('snapshots are optional, partial snapshots require reading, and watermarks 
   assert.match(prefix, /首次进入会话、角色变化[^。]*qq_get_prompt/);
 });
 
-test('one closing action can acknowledge the read watermark after the full observation', () => {
+test('one closing action can acknowledge the read watermark', () => {
   assert.match(prefix, /qq_mark_read\(throughSeq=/);
-  assert.match(prefix, /qq_set_wake_config\(config=[^)]*throughSeq=/);
-  assert.match(prefix, /不需先 mark_read/);
-  assert.match(prefix, /qq_wait_for_messages\(timeoutMs=300000\)/);
-  assert.match(prefix, /短等待不能代替/);
-  assert.match(prefix, /preSleepWaitRemainingMs[^。]*继续等待/);
-  assert.match(prefix, /若你参与回复[^。]*重新观察/);
 });
 
-test('pre-reply quiet checks, waiting for replies and pre-sleep observation have distinct instructions', () => {
+test('pre-reply quiet checks, waiting for replies have distinct instructions', () => {
   assert.match(prefix, /先理解并处理当前消息/);
   assert.match(prefix, /【首答前】[^\n]*qq_wait_for_messages\(purpose="reply", quietMs=10000\)/);
   assert.match(prefix, /读取和思考花掉的时间也算，已安静足够就立即返回/);
@@ -67,15 +61,11 @@ test('pre-reply quiet checks, waiting for replies and pre-sleep observation have
   assert.match(prefix, /预算到但 quiet=false 不等于对方说完/);
   assert.match(prefix, /【等下文】[^\n]*purpose="messages", timeoutMs=60000~120000/);
   assert.match(prefix, /【回复后】[^\n]*qq_wait_for_messages\(purpose="messages"\)/);
-  assert.match(prefix, /短静默不算沉睡前观察/);
-  assert.match(prefix, /5 分钟观察不是回复的前置条件/);
-  assert.match(prefix, /只有准备潜水时[^。]*preSleepWaitRemainingMs/);
 });
 
 test('conversation closure has a legal exit and stays distinct from diving', () => {
   assert.match(prefix, /【对话收尾：结束不是终止】/);
   assert.match(prefix, /qq_close_conversation/);
-  assert.match(prefix, /自然收尾（qq_close_conversation）不是潜水/);
   assert.match(prefix, /对方明确在提问\/求助时[^。]*先回答/);
   assert.match(prefix, /【回复后】[^\n]*先判断这段是不是已经自然收尾/);
 });
@@ -96,11 +86,9 @@ test('social autonomy and visual, forwarding, sticker and web capabilities remai
   ]) assert.ok(prefix.includes(text), `missing capability or voice rule: ${text}`);
 });
 
-test('autonomy limits and the observation escape hatch stay described', () => {
+test('autonomy limits stay described', () => {
   // These rules were previously unguarded: deleting any of them left every test green.
   for (const text of [
-    // 沉睡前观察唯一的逃生口：明确结束语可以跳过 5 分钟等待。
-    '除非对方明确“不聊了/晚安/下了/拜拜”等结束语',
     // [SILENT] 是桥接的退出标记，误用会静默吞掉回复。
     '不要用 [SILENT]',
     // 记忆面
@@ -111,8 +99,6 @@ test('autonomy limits and the observation escape hatch stay described', () => {
     '普通闲聊约 3~5 轮一张', '别刷屏', '每条只能一张，不能附带文字', '不要频繁拍',
     // 会话令牌是硬前置，漏传会被拒绝。
     '作为 token 参数传入',
-    // 指定成员唤醒
-    'triggers.speakerIds', '不凭记忆乱填',
   ]) assert.ok(prefix.includes(text), `missing rule: ${text}`);
 });
 

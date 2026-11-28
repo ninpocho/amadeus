@@ -6,7 +6,6 @@ import path from 'node:path'
 import assert from 'node:assert/strict'
 
 import { DEFAULT_BATCH_WINDOWS, batchWindowFor, normalizeBatchWindows } from '../src/wake-batch.js'
-import { evaluateLocalFilter, normalizeLocalFilter } from '../src/wake-filter.js'
 import { createTokenLedger } from '../src/token-ledger.js'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -22,11 +21,10 @@ console.log('## 4. 合并窗口分场景')
 {
   const w = DEFAULT_BATCH_WINDOWS
   ok(w.groupMs === 6000 && w.privateMs === 4000 && w.directMs === 3000, '默认 群 6s / 私聊 4s / 点名 3s')
-  ok(batchWindowFor('group:123', 'keyword:梗', {}) === 6000, '群聊普通触发 = 6s')
+  ok(batchWindowFor('group:123', 'probability', {}) === 6000, '群聊普通触发 = 6s')
   ok(batchWindowFor('private:456', 'private', {}) === 4000, '私聊 = 4s（不会被当成点名）')
   ok(batchWindowFor('group:123', 'atMention', {}) === 3000, '@ = 3s')
-  ok(batchWindowFor('group:123', 'nameMention', {}) === 3000, '叫名字 = 3s')
-  ok(batchWindowFor('group:123', 'poke', {}) === 3000, '拍一拍 = 3s')
+  ok(batchWindowFor('group:123', 'ownerMention', {}) === 3000, '主人点名 = 3s')
   ok(batchWindowFor('group:123', 'atMention', { batchWindowDirectMs: 1200 }) === 1200, '点名窗口可配')
   ok(batchWindowFor('group:1', 'x', { batchWindowMs: 100 }) === 1000, '低于 1s 收敛到 1s')
   const n = normalizeBatchWindows({ batchWindowMs: 8000 })
@@ -144,45 +142,6 @@ console.log('## 8. 回合形态 / 峰时 / 等待方式（接线 + 默认值）'
   ok(ui.includes('asset?.size') && ui.includes('安装包'), '检查更新时显示安装包大小')
   ok(/indeterminate: !dl \|\| dl\.percent == null/.test(ui), '更新有百分比时不再使用跑马灯')
   ok(/h\(CostCard, \{ toast, set \}\)/.test(ui), '花费页拿得到配置写入句柄（预设才能真正落地）')
-}
-
-console.log('## 9. 本地判断（免费漏斗）')
-{
-  const f = normalizeLocalFilter({})
-  ok(f.enabled === false, '默认关闭（用户自己开）')
-  ok(f.dryRun === true, '开启后默认 dry-run（只统计不拦）')
-  const on = normalizeLocalFilter({ localFilterEnabled: true, localFilterDryRun: false, localFilterRateWindowMs: 6e5, localFilterRateMax: 3 })
-  ok(on.enabled === true && on.dryRun === false, '可以切到真拦')
-  ok(on.rateWindowMs === 600000 && on.rateMax === 3, '频率阈值可配')
-
-  for (const r of ['atMention', 'nameMention', 'poke', 'private', 'admin']) {
-    ok(evaluateLocalFilter({ reason: r, text: '6', direct: true, filter: on }).blocked === false, `${r} 不拦`)
-  }
-
-  ok(evaluateLocalFilter({ reason: 'probability', text: '6', filter: on }).blocked === true, '纯「6」会被拦')
-  ok(evaluateLocalFilter({ reason: 'probability', text: '？？？', filter: on }).blocked === true, '纯标点会被拦')
-  ok(evaluateLocalFilter({ reason: 'probability', text: '啊啊啊啊', filter: on }).blocked === true, '叠字会被拦')
-  ok(evaluateLocalFilter({ reason: 'probability', text: '这个插件怎么装', filter: on }).blocked === false, '有内容的消息不拦')
-
-  const recent = { ...on, recentReplyMs: 120000 }
-  ok(evaluateLocalFilter({ reason: 'keyword:梗', text: '这个梗笑死我了', recentReplyAt: Date.now() - 30000, filter: recent }).blocked === true, '刚回过就压普通触发')
-  ok(evaluateLocalFilter({ reason: 'keyword:梗', text: '这个梗笑死我了', recentReplyAt: Date.now() - 600000, filter: recent }).blocked === false, '隔久了不压')
-
-  const now = Date.now()
-  ok(evaluateLocalFilter({ reason: 'keyword:梗', text: '这个梗笑死我了', wakeTimes: [now - 1000, now - 2000, now - 3000], now, filter: on }).blocked === true, '窗口内醒够次数就压')
-  ok(evaluateLocalFilter({ reason: 'keyword:梗', text: '这个梗笑死我了', wakeTimes: [now - 1000], now, filter: on }).blocked === false, '没到次数不压')
-  ok(evaluateLocalFilter({ reason: 'probability', text: '6', filter: { ...on, enabled: false } }).blocked === false, '关掉后什么都不拦')
-
-  const bridge = read('src/bridge.js')
-  ok(bridge.includes("from './wake-filter.js'"), 'bridge 引入本地判断模块')
-  ok(bridge.includes('/api/socialV2/local-filter'), '有统计接口给设置页看')
-  ok(bridge.includes("'/api/socialV2/local-filter']"), 'local-filter 只能控制台调（agent token 拒绝，避免跨群统计泄露）')
-
-  const example = JSON.parse(read('config.example.json'))
-  ok(example.socialV2?.wake?.localFilterEnabled === false, '示例配置：本地判断默认关')
-  ok(example.socialV2?.wake?.localFilterDryRun === true, '示例配置：默认 dry-run')
-  const ui = read('plugins/surfcore/lib/client.js')
-  ok(ui.includes('socialV2.wake.localFilterEnabled'), '设置页有本地判断开关')
 }
 
 console.log('## 10. 账本：外部渠道（独立脚本/其它工具）')

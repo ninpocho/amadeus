@@ -1969,7 +1969,7 @@ button:active:not(:disabled) {
 
       <details class="settings-group"><summary>工具开关（关闭后 AI 不再拿到该工具；需重启 DSH 刷新工具清单，重启前仅调用时拒绝）</summary><div class="settings-content">
       <div class="v2-tool-list" id="v2Tools">
-        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getPrompt"> <span><b>qq_get_prompt</b><span class="meta">查看角色卡、推荐值、可用工具、当前唤醒配置</span></span></label>
+        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getPrompt"> <span><b>qq_get_prompt</b><span class="meta">查看角色卡、推荐值、可用工具</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getUnread"> <span><b>qq_get_unread_messages</b><span class="meta">查看未读消息，不自动标记已读</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getRecent"> <span><b>qq_get_recent_messages</b><span class="meta">查看最近消息，支持 offset 扩大范围</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="socialState"> <span><b>qq_social_state</b><span class="meta">查看当前 WakeConfig、未读数、上次唤醒原因等</span></span></label>
@@ -1986,7 +1986,6 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getImages"> <span><b>qq_get_message_images</b><span class="meta">查看消息中的图片/表情内容</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getForwardMsg"> <span><b>qq_get_forward_msg</b><span class="meta">查看当前会话收到的合并转发消息内容</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getActiveMembers"> <span><b>qq_get_active_members</b><span class="meta">查看最近活跃成员列表</span></span></label>
-        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="setWakeConfig"> <span><b>qq_set_wake_config</b><span class="meta">设置唤醒/潜水条件：无限期、有限时间、@/名字/关键词/概率等</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="markRead"> <span><b>qq_mark_read</b><span class="meta">标记当前未读为已读（看过但决定不回复）</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="memory"> <span><b>qq_memory_append / qq_memory_query</b><span class="meta">轻量记忆：话题/想说的话/群友印象</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="slangQuery"> <span><b>qq_slang_query</b><span class="meta">查询已确认黑话/梗/网络表达</span></span></label>
@@ -2024,51 +2023,13 @@ button:active:not(:disabled) {
       </div>
 
       </div></details>
-<details class="settings-group"><summary>唤醒推荐值（仅参考，AI 可不遵守）</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">默认模式</label>
-        <select id="v2WakeDefaultMode" style="width:120px"><option value="diving">潜水</option><option value="active">活跃</option></select>
-        <label style="flex:1">默认下一次唤醒：无限期（永久）</label><input type="checkbox" id="v2RecDefaultInfinite" style="width:auto">
-      </div>
-      <div class="row">
-        <label style="flex:1">推荐潜水时长（分）</label>
-        <input type="number" id="v2RecSleepMin" min="1" style="width:80px"> ~
-        <input type="number" id="v2RecSleepMax" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">推荐普通消息概率</label><input type="number" id="v2RecProb" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">推荐关键词（逗号分隔）</label><input type="text" id="v2RecKeywords" placeholder="小鲸鱼, DeepSeek" style="flex:1">
-      </div>
-      <div class="row">
-        <label style="flex:1">推荐 @ 唤醒</label><input type="checkbox" id="v2RecAt" style="width:auto">
-        <label style="flex:1">推荐名字唤醒</label><input type="checkbox" id="v2RecName" style="width:auto">
-        <label style="flex:1">推荐提问唤醒</label><input type="checkbox" id="v2RecQuestion" style="width:auto">
-        <label style="flex:1">推荐拍一拍唤醒</label><input type="checkbox" id="v2RecPoke" style="width:auto">
-      </div>
-      <label>唤醒推荐提示（给 AI 看的文字）</label>
-      <textarea id="v2WakeHint" rows="2" placeholder="例如：如果你在潜水，推荐 5~120 分钟、普通消息概率 0.05…"></textarea>
-
-      </div></details>
 <details class="settings-group"><summary>唤醒硬限制</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">最小潜水（秒）</label><input type="number" id="v2SleepMinMs" min="0" style="width:90px">
-        <label style="flex:1">最大潜水（秒，0=不限）</label><input type="number" id="v2SleepMaxMs" min="0" style="width:90px">
-      </div>
       <div class="row">
         <label style="flex:1">每分钟最多唤醒</label><input type="number" id="v2MaxWakeMin" min="0" style="width:90px">
         <label style="flex:1">每小时最多唤醒</label><input type="number" id="v2MaxWakeHour" min="0" style="width:90px">
       </div>
       <div class="row">
         <label style="flex:1">合并窗口（毫秒）</label><input type="number" id="v2BatchWindowMs" min="1000" step="500" style="width:100px">
-        <label style="flex:1">无行动兜底次数</label><input type="number" id="v2NoActionLimit" min="1" style="width:80px">
-        <label style="flex:1">唤醒收尾提醒次数</label><input type="number" id="v2MaxWakeConfigReminders" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">启用沉睡前强制等待</label><input type="checkbox" id="v2PreSleepWaitEnabled" style="width:auto">
-        <label style="flex:1">沉睡前强制等待（分）</label><input type="number" id="v2PreSleepWaitMin" min="0" step="1" style="width:80px">
-        <span class="meta" style="flex:2">AI 设置潜水/下一次唤醒前，默认必须先等够这个观察窗口；0 表示不限制。</span>
       </div>
 
       </div></details>
@@ -2219,7 +2180,7 @@ button:active:not(:disabled) {
       <div id="v2MemoryOutput" class="tool-log-table">（空）</div>
 
       </div></details>
-<details class="settings-group"><summary>唤醒状态（AI 当前设置的下一次唤醒条件/倒计时）</summary><div class="settings-content">
+<details class="settings-group"><summary>最近唤醒与未读消息</summary><div class="settings-content">
       <div class="row">
         <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
         <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
@@ -2271,7 +2232,7 @@ button:active:not(:disabled) {
         <button id="v2ConfigSave" style="font-weight:bold;padding:8px 16px">保存当前参数（写入 config.json）</button>
         <span class="meta" id="v2ConfigMsg"></span>
       </div>
-      <div class="meta" style="margin-top:4px">修改上面任意推荐/默认参数后，必须点这个按钮才会持久化；保存后会自动应用到仍使用默认唤醒配置的会话，重启后仍然保留。</div>
+      <div class="meta" style="margin-top:4px">修改上面任意推荐/默认参数后，必须点这个按钮才会持久化。</div>
 
       </div></section>
 <section id="section-slang" data-page="slang" class="card span-all">
@@ -2405,7 +2366,7 @@ button:active:not(:disabled) {
         <tr><td>qq_slang_query</td><td>查询已确认黑话/梗/网络表达（只读）</td></tr>
         <tr><td>qq_slang_submit</td><td>AI 提交陌生词/黑话给管理员筛选</td></tr>
       </table>
-      <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
+      <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
 <section id="section-whitelist" data-page="access" class="card span-all">
       <h2>白名单 / 管理员</h2>
@@ -3232,26 +3193,9 @@ async function loadV2Config() {
       el.checked = (c.tools && c.tools[el.dataset.v2Tool] !== false);
     });
     const w = c.wake || {};
-    document.getElementById('v2WakeDefaultMode').value = w.defaultMode === 'active' ? 'active' : 'diving';
-    document.getElementById('v2RecDefaultInfinite').checked = w.recommendedDefaultInfinite !== false;
-    document.getElementById('v2RecSleepMin').value = Math.round((w.recommendedSleepMinMs || 300000) / 60000);
-    document.getElementById('v2RecSleepMax').value = Math.round((w.recommendedSleepMaxMs || 7200000) / 60000);
-    document.getElementById('v2RecProb').value = w.recommendedProbability ?? 0.05;
-    document.getElementById('v2RecKeywords').value = (w.recommendedKeywords || []).join(', ');
-    document.getElementById('v2RecAt').checked = w.recommendedAtMention !== false;
-    document.getElementById('v2RecName').checked = w.recommendedNameMention !== false;
-    document.getElementById('v2RecQuestion').checked = w.recommendedQuestion !== false;
-    document.getElementById('v2RecPoke').checked = w.recommendedPoke !== false;
-    document.getElementById('v2WakeHint').value = w.recommendedHint || '';
-    document.getElementById('v2SleepMinMs').value = Math.round((w.sleepMinMs || 60000) / 1000);
-    document.getElementById('v2SleepMaxMs').value = Math.round((w.sleepMaxMs || 0) / 1000);
     document.getElementById('v2MaxWakeMin').value = w.maxWakePerMinute ?? 1;
     document.getElementById('v2MaxWakeHour').value = w.maxWakePerHour ?? 12;
     document.getElementById('v2BatchWindowMs').value = w.batchWindowMs ?? 8000;
-    document.getElementById('v2NoActionLimit').value = w.noActionLimit ?? 3;
-    document.getElementById('v2MaxWakeConfigReminders').value = w.maxWakeConfigReminders ?? 2;
-    document.getElementById('v2PreSleepWaitEnabled').checked = w.preSleepWaitEnabled !== false;
-    document.getElementById('v2PreSleepWaitMin').value = Number.isFinite(Number(w.preSleepWaitMs)) ? Math.round(Number(w.preSleepWaitMs) / 60000) : 5;
     const s = c.send || {};
     document.getElementById('v2BurstEnabled').checked = s.burstEnabled !== false;
     document.getElementById('v2BurstMax').value = s.burstMaxMessages ?? 8;
@@ -3320,26 +3264,9 @@ async function saveV2Config() {
     autoReplyCheckMs: Math.round(Number(document.getElementById('v2AutoReplyCheckSec').value) || 30) * 1000,
     tools,
     wake: {
-      defaultMode: document.getElementById('v2WakeDefaultMode').value,
-      recommendedDefaultInfinite: document.getElementById('v2RecDefaultInfinite').checked,
-      preSleepWaitEnabled: document.getElementById('v2PreSleepWaitEnabled').checked,
-      preSleepWaitMs: (Number.isFinite(Number(document.getElementById('v2PreSleepWaitMin').value)) && Number(document.getElementById('v2PreSleepWaitMin').value) >= 0 ? Math.round(Number(document.getElementById('v2PreSleepWaitMin').value)) : 5) * 60000,
-      recommendedSleepMinMs: (Math.round(Number(document.getElementById('v2RecSleepMin').value) || 5)) * 60000,
-      recommendedSleepMaxMs: (Math.round(Number(document.getElementById('v2RecSleepMax').value) || 120)) * 60000,
-      recommendedProbability: Number(document.getElementById('v2RecProb').value) || 0,
-      recommendedKeywords: document.getElementById('v2RecKeywords').value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
-      recommendedAtMention: document.getElementById('v2RecAt').checked,
-      recommendedNameMention: document.getElementById('v2RecName').checked,
-      recommendedQuestion: document.getElementById('v2RecQuestion').checked,
-      recommendedPoke: document.getElementById('v2RecPoke').checked,
-      recommendedHint: document.getElementById('v2WakeHint').value,
-      sleepMinMs: (Math.round(Number(document.getElementById('v2SleepMinMs').value) || 0)) * 1000,
-      sleepMaxMs: (Math.round(Number(document.getElementById('v2SleepMaxMs').value) || 0)) * 1000,
       maxWakePerMinute: Math.round(Number(document.getElementById('v2MaxWakeMin').value) || 0),
       maxWakePerHour: Math.round(Number(document.getElementById('v2MaxWakeHour').value) || 0),
       batchWindowMs: Math.round(Number(document.getElementById('v2BatchWindowMs').value) || 8000),
-      noActionLimit: Math.round(Number(document.getElementById('v2NoActionLimit').value) || 3),
-      maxWakeConfigReminders: Math.round(Number(document.getElementById('v2MaxWakeConfigReminders').value) || 2)
     },
     send: {
       burstEnabled: document.getElementById('v2BurstEnabled').checked,
@@ -3438,27 +3365,7 @@ function summarizeToolArgs(tool, args) {
     parts.push(`${k}=${v}`);
   };
   const t = String(tool || '');
-  if (t.includes('qq_set_wake_config')) {
-    const cfg = (obj.config && typeof obj.config === 'object') ? obj.config : obj;
-    push('mode', cfg.mode);
-    push('infinite', cfg.infinite);
-    const sleepUntil = cfg.sleepUntil || obj.sleepUntil;
-    const sleepMs = cfg.sleepMs !== undefined ? cfg.sleepMs : obj.sleepMs;
-    if (sleepUntil) push('sleepUntil', sleepUntil);
-    else if (sleepMs !== undefined) push('sleepMs', sleepMs + 'ms');
-    else push('sleep', '未设置时间');
-    const tr = (cfg.triggers && typeof cfg.triggers === 'object') ? cfg.triggers : {};
-    const trigs = [];
-    if (tr.atMention) trigs.push('@');
-    if (tr.nameMention) trigs.push('名字');
-    if (tr.question) trigs.push('提问');
-    if (tr.poke) trigs.push('拍一拍');
-    if (Array.isArray(tr.keywords) && tr.keywords.length) trigs.push('关键词:' + tr.keywords.join(','));
-    if (Array.isArray(tr.speakerIds) && tr.speakerIds.length) trigs.push('指定成员:' + tr.speakerIds.join(','));
-    if (tr.anyMessage) trigs.push('anyMessage');
-    if (Number(tr.probability) > 0) trigs.push('概率:' + tr.probability);
-    if (trigs.length) push('triggers', trigs.join('|'));
-  } else if (t.includes('qq_wait_for_messages')) {
+  if (t.includes('qq_wait_for_messages')) {
     push('timeoutMs', obj.timeoutMs != null ? obj.timeoutMs : '默认30000');
     push('minNewMessages', obj.minNewMessages != null ? obj.minNewMessages : 1);
     push('quietMs', obj.quietMs != null ? obj.quietMs : '默认8000');
@@ -3632,46 +3539,8 @@ document.getElementById('v2MemoryOutput').addEventListener('click', async (ev) =
 
 function formatWakeStatus(r) {
   if (!r || !r.ok) return '<span class="meta">加载失败</span>';
-  const wc = r.wakeConfig || {};
   const lines = [];
-  const mode = wc.mode === 'active' ? '活跃（任何消息都会唤醒）' : (wc.mode === 'diving' ? '潜水' : (wc.mode || '未知'));
-  lines.push(`<div><b>模式：</b>${esc(mode)}</div>`);
-  lines.push(`<div><b>无限期：</b>${wc.infinite ? '是' : '否'}</div>`);
-  const safety = r.wakeSafety || {};
-  const badge = safety.guaranteed ? '🟢 已保证' : '🔴 无保证';
-  lines.push(`<div><b>唤醒保证：</b>${badge}${safety.stale ? '（配置较旧，未确认）' : ''}</div>`);
-  let next = '';
-  if (wc.mode === 'active' || wc.triggers?.anyMessage) {
-    next = '任何新消息都会唤醒';
-  } else if (wc.sleepUntil) {
-    const until = new Date(wc.sleepUntil).getTime();
-    const remain = until - Date.now();
-    if (!Number.isFinite(remain)) next = '时间格式无效';
-    else if (remain > 0) next = `约 ${Math.max(1, Math.round(remain / 1000))} 秒后（${new Date(wc.sleepUntil).toLocaleString()}）`;
-    else next = '已到期，等待下一次唤醒';
-  } else if (wc.infinite) {
-    next = '无限期潜水，等待指定条件';
-  } else {
-    next = '未设置时间';
-  }
-  lines.push(`<div><b>下次唤醒：</b>${esc(next)}</div>`);
-  const tr = wc.triggers || {};
-  const conds = [];
-  if (tr.atMention) conds.push('@');
-  if (tr.nameMention) conds.push('名字');
-  if (Array.isArray(tr.keywords) && tr.keywords.length) conds.push('关键词：' + tr.keywords.join('、'));
-  if (Array.isArray(tr.speakerIds) && tr.speakerIds.length) conds.push('指定成员：' + tr.speakerIds.join('、'));
-  if (tr.question) conds.push('提问');
-  if (tr.poke) conds.push('拍一拍');
-  if (tr.anyMessage) conds.push('任何消息');
-  if (Number(tr.probability) > 0) conds.push('普通消息概率 ' + Number(tr.probability));
-  lines.push(`<div><b>提前唤醒条件：</b>${conds.length ? esc(conds.join('；')) : '（无）'}</div>`);
   lines.push(`<div><b>最近唤醒原因：</b>${esc(r.lastWakeReason || '-')}</div>`);
-  lines.push(`<div><b>唤醒次数：</b>${Number(wc.wakeCount) || 0}</div>`);
-  if (wc.confirmedAt) {
-    const ago = Math.max(0, Math.round((Date.now() - wc.confirmedAt) / 60000));
-    lines.push(`<div><b>配置确认：</b>${ago} 分钟前（${esc(wc.confirmedBy || 'unknown')}）</div>`);
-  }
   if (r.lastAiReplyAt) {
     const ago = Math.max(0, Math.round((Date.now() - r.lastAiReplyAt) / 60000));
     lines.push(`<div><b>上次发言：</b>${ago} 分钟前</div>`);
@@ -3865,7 +3734,7 @@ document.getElementById('v2ResumeBtn').addEventListener('click', async () => {
   refreshV2Activity();
 });
 document.getElementById('v2ResetBtn').addEventListener('click', async () => {
-  if (!confirm('确定重置二代 AI 状态？\n将清空所有二代会话、唤醒配置、未读消息和定时器；工具调用日志会保留。')) return;
+  if (!confirm('确定重置二代 AI 状态？\n将清空所有二代会话、未读消息和定时器；工具调用日志会保留。')) return;
   const r = await api('/api/socialV2/reset', 'POST', {});
   const msg = document.getElementById('v2ConfigMsg');
   msg.textContent = r.ok ? '✅ 已重置二代状态' : ('❌ ' + (r.error || '失败'));

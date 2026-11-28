@@ -160,11 +160,7 @@ try {
 
   await test('Second-generation complete save payload, units, zero values and tool switches', async () => {
     await fill('v2AgentPreset', 'contract-v2');
-    await fill('v2RecSleepMin', 7);
-    await fill('v2SleepMinMs', 42);
-    await fill('v2PreSleepWaitMin', 0);
-    await fill('v2RecProb', 0);
-    await fill('v2RecKeywords', '鲸鱼，DeepSeek, 测试');
+    await fill('v2BatchWindowMs', 7000);
     await fill('v2AutoReplyCheckSec', 17);
     await fill('v2WaitDefaultQuietMs', 0);
     await fill('v2MaxSendMin', 0);
@@ -173,11 +169,7 @@ try {
     await reveal('[data-v2-tool]');
     await firstTool.setChecked(false);
     const body = await clickWrite('#v2ConfigSaveTop', '/api/socialV2/config');
-    assert.equal(body.wake.recommendedSleepMinMs, 420000);
-    assert.equal(body.wake.sleepMinMs, 42000);
-    assert.equal(body.wake.preSleepWaitMs, 0);
-    assert.equal(body.wake.recommendedProbability, 0);
-    assert.deepEqual(body.wake.recommendedKeywords, ['鲸鱼', 'DeepSeek', '测试']);
+    assert.equal(body.wake.batchWindowMs, 7000);
     assert.equal(body.autoReplyCheckMs, 17000);
     assert.equal(body.wait.defaultQuietMs, 0);
     assert.equal(body.send.maxSendPerMinute, 0);

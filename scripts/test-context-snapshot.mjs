@@ -7,7 +7,6 @@ import { buildContextSnapshot, DEFAULT_SNAPSHOT_CAPS } from '../src/context-snap
 const st = {
   lastWakeReason: 'question',
   lastAiReplyAt: 1000,
-  wakeConfig: { mode: 'diving', infinite: true, triggers: { atMention: true } },
   unread: [
     { seq: 1, sender: 'A', text: 'x'.repeat(300), time: 1 },
     { seq: 2, sender: 'B', text: 'hello', time: 2, media: [{ type: 'image' }] },

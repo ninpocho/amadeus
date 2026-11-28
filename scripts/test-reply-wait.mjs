@@ -6,7 +6,6 @@ import { bridgeHarness } from './audit-bridge-harness.mjs';
 
 async function fixture(run, cfg = {}) {
   const h = await bridgeHarness({ config: { socialV2: {
-    wake: { preSleepWaitEnabled: true, preSleepWaitMs: 300000 },
     wait: { minMs: 100, maxMs: 600000, minQuietAfterNewMs: 100 },
     proactive: { enabled: false }, sticker: { enabled: false },
     ...cfg,
@@ -60,8 +59,6 @@ test('first reply does not wait out timeout when the snapshot message is already
   assert.equal(result.data.quiet, true);
   assert.equal(result.data.timeout, false);
   assert.equal(result.data.arrived, false);
-  assert.equal(result.data.preSleepWaitObserved, false);
-  assert.equal(result.data.preSleepWaitSatisfied, false);
   assert.equal('preSleepWaitRemainingMs' in result.data, false, 'first reply must not be presented as an unfinished sleep countdown');
 }));
 
@@ -137,7 +134,6 @@ test('each supplement restarts quiet from its actual arrival, and appears exactl
 }));
 
 test('reply timeout is a hard budget and cannot grant sleep observation, even with a long requested budget', () => fixture(async ({ h, st, request, append }) => {
-  h.cfg.socialV2.wake.preSleepWaitMs = 200;
   append('first');
   await request('unread');
   const timer = setTimeout(() => append('supplement near deadline'), 220);
@@ -147,10 +143,6 @@ test('reply timeout is a hard budget and cannot grant sleep observation, even wi
     assert.equal(result.data.quiet, false);
     assert.equal(result.data.speakerLikelyDone, false);
     assert.ok(result.data.waitedMs >= 300 && result.data.waitedMs < 900);
-    assert.equal(result.data.preSleepWaitObserved, false);
-    assert.equal(result.data.preSleepWaitSatisfied, false);
-    assert.equal(st.preSleepWaitObservedAt, 0);
-    assert.equal(st.preSleepWaitSatisfiedAt, 0);
   } finally { clearTimeout(timer); }
 }));
 
@@ -174,7 +166,6 @@ test('reply mode rejects a session permission change during its remaining quiet 
     const result = await request('wait', { purpose: 'reply', timeoutMs: 1000, quietMs: 300 });
     assert.equal(result.status, 403);
     assert.equal(st.modelSeenSeqs.size, 0);
-    assert.equal(st.preSleepWaitObservedAt, 0);
   } finally { clearTimeout(timer); }
 }));
 
@@ -196,7 +187,6 @@ test('invalid purpose is rejected without authorizing history or observation', (
     assert.equal(result.status, 400);
   }
   assert.equal(st.modelSeenSeqs.size, 0);
-  assert.equal(st.preSleepWaitObservedAt, 0);
   assert.equal(st.unread.length, 1);
 }));
 

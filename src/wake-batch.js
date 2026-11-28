@@ -3,7 +3,7 @@
  * 把这几秒里连发的几条收进同一个唤醒包，只醒一次 —— 省的是"整轮上下文"。
  *
  * 2026-11-04 用户要求分场景（原来一律 8 秒）：
- *   · @ / 叫名字 / 拍一拍：3 秒（被点名要立刻应）
+ *   · 群内点名：3 秒（被点名要立刻应）
  *   · 私聊：4 秒（私聊节奏快，8 秒太慢）
  *   · 群聊：6 秒（群聊本来就不该秒回）
  *
@@ -17,7 +17,7 @@ export const DEFAULT_BATCH_WINDOWS = Object.freeze({
 });
 
 /** 被"点名"的唤醒原因：这些走最短窗口，即使在大群里也立刻应。 */
-const DIRECT_REASONS = new Set(['atMention', 'nameMention', 'poke', 'admin']);
+const DIRECT_REASONS = new Set(['atMention', 'ownerMention', 'admin']);
 
 const clampMs = (value, fallback) => {
   const n = Math.round(Number(value));
@@ -47,7 +47,7 @@ function reasonBase(reason) {
 /**
  * 这条唤醒该等多久。
  *
- * 顺序很重要：先看是不是被点名（@/叫名字/拍一拍），再看是不是私聊，
+ * 顺序很重要：先看是不是被点名（群内点名），再看是不是私聊，
  * 最后才是群里的普通触发。私聊的 reason 恒为 `private`，所以不会被误判成 direct。
  */
 export function batchWindowFor(key, reason, wake = {}) {

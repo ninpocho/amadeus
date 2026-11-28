@@ -53,7 +53,6 @@ import * as historyCatchup from '../src/history-catchup.js';
 import * as purposeEngine from '../src/purpose-engine.js';
 import { createSessionRegistry } from '../src/bridge/session-registry.js';
 import * as wakeBatch from '../src/wake-batch.js';
-import * as wakeFilter from '../src/wake-filter.js';
 import * as addressee from '../src/addressee.js';
 import { createPromptQueue } from '../src/bridge/prompt-queue.js';
 import * as channel from '../src/channel.js';
@@ -222,16 +221,14 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
     currentRoleHint, currentRoleHintV2, adminPromptLine, ownerMessageTag,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
-    modeAllowed, trackTurnEvent, wakeScheduler,
+    modeAllowed, trackTurnEvent, wakeScheduler, collectors, settingFromDshNamespace, selfIdentityTextV2,
     // 人的黑名单（deny.users）：入站按发送者拦截，见 test-blacklist.mjs
     senderBlocked, handlePokeNotice,
-    collectors, setupSleepTimerV2,
     getInitialPrompt, setInitialPrompt, loadInitialPrompts, formatInitialPromptV2,
     initialPrompts, initialPromptMaxChars,
     extractMediaFromSegments, segmentsToText, fetchOneBotImage, fetchMediaData, resolveMediaList,
     messageMediaStore, emojiCdnCandidates, getImageDimensions, acceptImageBuffer, MAX_MEDIA_BYTES, bot,
     isConversationBusyV2, v2TurnStartAt, turnLeaseNoted, TURN_BUSY_LEASE_MS,
-    settingFromDshNamespace, selfIdentityTextV2, buildWakeReminderPromptV2,
     setSnowlumaHealth(patch = {}) { Object.assign(snowlumaHealth, patch); },
     setSelfIdentity(display, id) {
       selfDisplayName = String(display ?? '');
@@ -293,7 +290,6 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...conversationClosure,
     createSessionRegistry,
     ...wakeBatch,
-    ...wakeFilter,
     ...addressee,
     ...channel,
     createPromptQueue,

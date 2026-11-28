@@ -1,9 +1,9 @@
 const priority = {
-    ownerMention: 110, private: 100, atMention: 90, question: 80, speaker: 75,
-    nameMention: 70, keyword: 60, anyMessage: 50, replyCheck: 40, timeout: 30,
+    ownerMention: 110, private: 100, atMention: 90,
+    replyCheck: 40,
     history: 25, backlog: 22, proactiveCheck: 20,
 };
-const timerReasons = new Set(['timeout', 'replyCheck', 'proactiveCheck', 'bootstrap', 'admin', 'history', 'backlog']);
+const timerReasons = new Set(['replyCheck', 'proactiveCheck', 'bootstrap', 'admin', 'history', 'backlog']);
 export function isTimerWakeReason(reason) {
     return timerReasons.has(reason.split(':')[0]);
 }
@@ -68,9 +68,7 @@ export function createWakeScheduler(ops) {
         for (const wake of pending) {
             if (!relevant(st, wake))
                 continue;
-            if (wake.reason === 'timeout')
-                ops.restoreSleep(key);
-            else if (wake.reason === 'replyCheck')
+            if (wake.reason === 'replyCheck')
                 ops.restoreReplyCheck(key);
             else if (wake.reason !== 'proactiveCheck')
                 schedule(key, wake.reason, wake.seq);

@@ -30,7 +30,6 @@ const TOOL_SHORT = {
   'mcp__snowluma__qq_send_voice': 'voice',
   'mcp__snowluma__qq_close_conversation': 'close',
   'mcp__snowluma__qq_mark_read': 'mark_read',
-  'mcp__snowluma__qq_set_wake_config': 'set_wake',
   'mcp__snowluma__qq_get_unread_messages': 'get_unread',
   'mcp__snowluma__qq_get_recent_messages': 'get_recent',
   'mcp__snowluma__qq_get_social_state': 'social_state',

@@ -77,12 +77,10 @@ await test('#29 唤醒 prompt 必须写明机器人自己的昵称与 QQ 号', a
     assert.match(prompt, /@樰/);
     assert.match(prompt, /10001/);
 
-    const reminder = h.buildWakeReminderPromptV2(KEY);
-    assert.match(reminder, /【你的身份】/, '收尾提醒也要带身份');
 
     h.setSelfIdentity('', '');
     assert.equal(h.selfIdentityTextV2(), '', '身份未知时不注入空行（不能写「你的昵称是（）」）');
-    assert.doesNotMatch(h.buildWakePromptV2(KEY, 'timeout'), /【你的身份】/);
+    assert.doesNotMatch(h.buildWakePromptV2(KEY, 'admin'), /【你的身份】/);
   } finally { await h.close(); }
 });
 

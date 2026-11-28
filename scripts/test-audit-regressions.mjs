@@ -169,29 +169,6 @@ await test('R3 命中唤醒限频时安排延后重试，不丢这一枪', async
 });
 
 // ── R4. 繁忙队列里的定时器类唤醒不能被"未读已处理"吞掉 ───────────────────────
-await test('R4 timeout/replyCheck 类暂存唤醒按定时器语义补发', async () => {
-  const h = await bridgeHarness({ config: { socialV2: { proactive: { enabled: false } } } });
-  try {
-    const st = h.getSocialV2State('group:456');
-    // 模拟「回合结束、未读已全部标读」，队列里留着一条到期的 timeout 与一条已经处理过的 @
-    st.unread = [];
-    st.lastUnreadSeq = 1;
-    st.pendingWakeReasons = [{ reason: 'timeout', seq: 1 }, { reason: 'atMention', seq: 1 }];
-    st.wakeConfig.infinite = false;
-    st.wakeConfig.sleepUntil = new Date(Date.now() - 1000).toISOString();
-
-    h.wakeScheduler.onTurnEnd('group:456');
-    // 到期定时器被补偿后应立即补一次 timeout 唤醒
-    for (let i = 0; i < 40 && !h.calls.prompts.length; i += 1) await sleep(25);
-    assert.equal(h.calls.prompts.length, 1, '到期的有限潜水必须补发一次 timeout 唤醒');
-    const text = h.calls.prompts[0].content.map((c) => String(c?.text ?? '')).join('\n');
-    assert.match(text, /有限潜水时间已到|睡眠时间已到/);
-
-    assert.equal(st.pendingWakeTimer, null, '已确认的点名不会启动新的合并窗口');
-    assert.equal(st.pendingWakeReasons.length, 0);
-  } finally { await h.close(); }
-});
-
 await test('回合结束时只补仍未读的点名，一条较新的普通消息不能复活旧点名', async () => {
   const h = await bridgeHarness();
   try {
@@ -255,13 +232,10 @@ await test('R7 未知 preset 名直接被拒（含路径穿越形态）', async 
   } finally { await h.close(); }
 });
 
-// ── R8. wake-config 只接受已知 triggers 字段 ────────────────────────────────
-await test('R8 wake-config 丢弃未知 triggers 键（不落盘、不回传模型）', async () => {
+await test('旧工具路由已移除', async () => {
   const h = await bridgeHarness();
   try {
     const st = h.getSocialV2State('group:456');
-    // 让沉睡前观察放行：10 分钟前来过消息
-    st.lastIncomingAt = Date.now() - 10 * 60 * 1000;
     await withServer(h, async (port) => {
       const res = await call(port, '/api/socialV2/wake-config', {
         method: 'POST', token: st.agentToken, body: {
@@ -269,13 +243,7 @@ await test('R8 wake-config 丢弃未知 triggers 键（不落盘、不回传模�
           config: { mode: 'diving', infinite: true, triggers: { atMention: true, junkKey: 'x'.repeat(100), another: { nested: true } } }
         }
       });
-      assert.equal(res.status, 200, res.body);
-      assert.equal('junkKey' in res.json.wakeConfig.triggers, false, '响应里不得回传垃圾键');
-      assert.equal('another' in res.json.wakeConfig.triggers, false);
-      assert.equal(st.wakeConfig.triggers.junkKey, undefined, '内存态不得被污染');
-      assert.equal(st.wakeConfig.triggers.atMention, true, '已知字段仍需生效');
-      const file = JSON.parse(fs.readFileSync(path.join(h.temp, 'state', 'social-v2.json'), 'utf8'));
-      assert.equal(file.conversations['group:456'].wakeConfig.triggers.junkKey, undefined, '落盘文件不得含垃圾键');
+      assert.equal(res.status, 404, res.body);
     });
   } finally { await h.close(); }
 });

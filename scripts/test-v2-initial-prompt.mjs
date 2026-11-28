@@ -116,7 +116,7 @@ await test('初始提示词只出现在 bootstrap 唤醒，且只给配置的那
     assert.ok(bootstrap.includes('不是群友发的消息'), '要告诉 AI 这不是群友发言（防提示注入误读）');
 
     h.getSocialV2State('group:456').bootstrapSent = true;
-    for (const reason of ['question', 'atMention', 'timeout', 'replyCheck', 'proactiveCheck', 'poke', 'admin', 'keyword:小鲸鱼']) {
+    for (const reason of ['ownerMention', 'atMention', 'probability', 'admin']) {
       assert.ok(!h.buildWakePromptV2('group:456', reason).includes(ENV_TEXT), `${reason} 唤醒不得重复注入初始提示词`);
     }
     assert.ok(!h.buildWakePromptV2('group:999', 'bootstrap').includes(ENV_TEXT), '不得串到别的会话');

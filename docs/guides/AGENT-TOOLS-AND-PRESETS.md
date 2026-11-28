@@ -88,7 +88,6 @@
 | `qq_wait_for_messages` | 长轮询等消息。`purpose="reply"` 是"首答前补静默"；默认用途是"等新消息 / 沉睡前观察" | `waitMessages` |
 | `qq_mark_read` | 标记已读到某个水位（推荐总带 `throughSeq`，否则会清空全部未读） | `markRead` |
 | `qq_close_conversation` | **自然收尾**：不发消息，记录"收在哪/下次怎么接"，保持唤醒配置 | `closeConversation` |
-| `qq_set_wake_config` | 设置唤醒条件（@/名字/关键词/提问/拍一拍/概率/任意消息/指定成员）与潜水时长 | `setWakeConfig` |
 
 > **沉睡前观察**是硬约束：决定潜水/收尾前必须先用 `qq_wait_for_messages(timeoutMs=300000)` 完成一次
 > 静默观察，桥接会校验；`purpose="reply"` 的短静默**不能**代替它。
@@ -169,7 +168,7 @@
 | 用在哪 | 黑话学习会话 / 机器模式（`socialV2.engine.mode=machine`） | 白名单群通道（内部标签 `reserved2`） |
 | 文本输出 | **就是消息**（桥接直接发） | **只是思考**，发言必须调工具 |
 | 分条 | 按空格分句 | 用 `qq_send_message` 的数组 |
-| 唤醒 | 桥接按概率/关键词唤醒 | 模型自己 `qq_set_wake_config` 决定下次怎么醒 |
+| 唤醒 | 桥接按概率/关键词唤醒 | 主人点名、普通成员点名和群参与概率 |
 | 工具面 | 同样挂 `qq-tool-restrict` + QQ MCP | 同 |
 | 人格 | `agent.cordis.yml` 的 `persona.prefix`（约 9 个 plugin 行 + 人格段） | 同结构 + 二代协议/工具规则 |
 
