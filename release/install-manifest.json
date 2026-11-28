@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "version": "0.8.9",
   "source": "git:HEAD",
-  "generatedAt": "2026-11-28T10:15:21.953Z",
+  "generatedAt": "2026-11-28T10:17:37.702Z",
   "files": {
     ".gitignore": "7999eeae654e6f1e9fd6565ea48496ffd32b2f5fbf657ac8e03f5c659e8584cd",
     ".npmrc": "a093bb2fed59d699b7f9a62a5203cc196054c624e9c39c6d908c9e7db5dd2464",
@@ -216,7 +216,7 @@
     "scripts/test-console-ui.mjs": "4d13dbd12c1a7a2458ceecfcded23594f4de8580e864e67abc857ef76c36aa36",
     "scripts/test-console.mjs": "382288c59e03a2d9ced89750224ba27dc591749f9a75cb22ab5ba04f425829e9",
     "scripts/test-context-call-chain.mjs": "ba846014038d1ac096e8142d3fdd9968b5c47cb562155c09e72b0357ea1c09a5",
-    "scripts/test-context-snapshot.mjs": "6c4d72655e3447df79d389612f194594881249dca203768758b66387e3c00013",
+    "scripts/test-context-snapshot.mjs": "9ce2e8f742c98fea455a4f357f7cbb5696904e3968d4e99f8546fb3a0c063cbe",
     "scripts/test-context-telemetry.mjs": "0ce826c6084449d055729d41e7be5b0c071a117e751d0c4b99c232e2468ab753",
     "scripts/test-conversation-closure.mjs": "32a79ffc6b18f302baed14aee6169bf8d4b64260fda9530406a2322c28c2caac",
     "scripts/test-core-rev-sync.mjs": "1fa53e1df27861ee58c766ff6c156b314e56abec387c37a6fcbd5b830c88ff82",
