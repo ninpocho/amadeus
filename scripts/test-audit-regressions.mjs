@@ -25,6 +25,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
+import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { mdToPlain } from '../src/md-to-plain.js';
 import { extractJsonArray } from '../src/slang-learner.js';
 import { sanitizeStickerText } from '../src/sticker-lib.js';
@@ -496,6 +497,37 @@ await test('R16 appendSocialV2Message 保留 kind/emojiId/summary/subType', asyn
     // 兜底地址仍然能从落库后的字段推出来（这是 fetchOneBotImage 的实际输入）。
     assert.match(String(h.emojiCdnCandidates(stored.media[0].emojiId)[0] ?? ''), /gxh\.vip\.qq\.com/, '落库字段应足以推出 CDN 兜底地址');
   } finally { await h.close(); }
+});
+
+await test('回合收尾按顺序处理摘要、唤醒和 QQ 输出', async () => {
+  let summary = true;
+  const effects = [];
+  const complete = createTurnCompletion({
+    recordPurpose: () => effects.push('purpose'),
+    consumeSilentTurn: () => summary,
+    finishWake: () => effects.push('wake'),
+    channel: key => key,
+    log() {},
+    appendActivity: () => effects.push('activity'),
+    shouldBlockSilentReply: () => false,
+    errorForDisplay: () => '已隐藏',
+    sendToQQ: async (_key, text) => effects.push(text),
+  });
+  async function finish(channel, text, reason = { kind: 'completed' }, sendToolSucceeded = false) {
+    effects.length = 0;
+    await complete(channel, 's', { text, reason, sendToolSucceeded });
+    return effects.slice();
+  }
+  assert.deepEqual(await finish('owner-private', '摘要'), ['purpose']);
+  summary = false;
+  assert.deepEqual(await finish('owner-private', '[SILENT]'), ['purpose', 'wake']);
+  assert.deepEqual(await finish('owner-private', '正文'), ['purpose', 'wake', '正文']);
+  assert.deepEqual(await finish('owner-private', '正文', undefined, true), ['purpose', 'wake']);
+  assert.deepEqual(await finish('group', '正文'), ['purpose', 'wake', 'activity']);
+  const error = { kind: 'error', error: { message: '原始错误' } };
+  assert.deepEqual(await finish('group', '', error), ['purpose', 'wake', 'activity']);
+  assert.deepEqual(await finish('owner-private', '', error), ['purpose', 'wake', 'activity', '⚠️ agent 处理出错：已隐藏']);
+  assert.deepEqual(await finish('group', '', { kind: 'aborted' }), ['purpose', 'wake', '⏹️ 已停止']);
 });
 
 if (failures) {

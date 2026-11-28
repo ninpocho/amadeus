@@ -13,6 +13,7 @@ import * as sensitive from '../src/sensitive.js';
 import * as wait from '../src/v2-wait.js';
 import * as safeFetch from '../src/safe-fetch.js';
 import * as groupParticipation from '../src/conversation-policy/group-participation.js';
+import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { createTurnTracker } from '../src/bridge/turn-tracker.js';
 import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
 import * as inbound from '../src/bridge/inbound-message.js';
@@ -271,7 +272,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     isLoopbackBaseUrl,
     probeDshBaseUrl: async () => true,
     discoverDshBaseUrl: async () => null,
-    ...markdown, ...sensitive, ...wait, ...safeFetch, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
+    ...markdown, ...sensitive, ...wait, ...safeFetch, createTurnCompletion, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...fishGuard, ...tokenGuard,
     ...qqAt,
     ...modelOptions,

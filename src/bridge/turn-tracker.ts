@@ -8,7 +8,9 @@ type TurnEvent = {
     message?: { source?: { callId?: CallId }; isError?: boolean; content?: { isError?: boolean }[] };
   };
 };
-type Collector = { push(event: TurnEvent): { turn: number; text: string; reason: { kind: string } } | null };
+type TurnResult = { turn: number; text: string; reason: { kind: string; error?: { message?: string } } };
+export type CompletedTurn = TurnResult & { sendToolSucceeded: boolean };
+type Collector = { push(event: TurnEvent): TurnResult | null };
 type ActiveTurn = {
   turn: number;
   startedAt: number;
@@ -22,7 +24,7 @@ export function createTurnTracker(createCollector: () => Collector, isSendTool: 
   log: (message: string) => void) {
   const active = new Map<string, ActiveTurn>();
 
-  function handleEvent(sessionId: string, event: TurnEvent, now = Date.now()) {
+  function handleEvent(sessionId: string, event: TurnEvent, now = Date.now()): CompletedTurn | null {
     const data = event.data;
     if (event.type === 'turn/start' && data.turn != null) {
       active.set(sessionId, { turn: data.turn, startedAt: now, collector: createCollector(),
