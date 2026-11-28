@@ -53,6 +53,46 @@ const WEBP_VP8X = (() => {
 })();
 
 // ── 消息段 → 媒体元数据 ─────────────────────────────────────────────────────
+await test('入站解析区分引用与正文，并按消息 ID 和序号索引媒体', async () => {
+  const h = await bridgeHarness();
+  try {
+    h.socialV2.paused = true;
+    h.bot.getMessage = async () => ({ group_id: 456, sender: { user_id: 1, nickname: 'bot' }, message: '/reset' });
+    const event = { group_id: 456, user_id: 777, self_id: 1, message_id: 81, message_seq: 9,
+      message: [{ type: 'reply', data: { id: 10 } }] };
+    await h.handleIncoming('group', 456, event, h.cfg);
+    const st = h.getSocialV2State('group:456');
+    assert.equal(st.unread.length, 1, '只引用机器人也应进入未读');
+    assert.match(st.unread[0].text, /引用 bot：\/reset/);
+    event.message.push({ type: 'image', data: { file: 'fixture.png' } });
+    await h.handleIncoming('group', 456, { ...event, message_id: 82, message_seq: 10 }, h.cfg);
+    assert.equal(st.unread.at(-1).plain, '[图片]');
+    const media = h.messageMediaStore.get('group:456');
+    assert.equal(media.get('82')[0].file, 'fixture.png');
+    assert.equal(media.get('10'), media.get('82'));
+  } finally { await h.close(); }
+});
+
+await test('解析引用期间撤白名单或重置私聊会丢弃在途消息', async () => {
+  const h = await bridgeHarness();
+  try {
+    for (const [kind, id] of [['group', 456], ['private', 123]]) {
+      h.bot.getMessage = async () => {
+        if (kind === 'group') h.cfg.allow.groups = ['789'];
+        else await h.resetOwnerSession('private:123');
+        return null;
+      };
+      await h.handleIncoming(kind, id, { group_id: kind === 'group' ? id : undefined,
+        user_id: 123, self_id: 1, message_id: 81,
+        message: [{ type: 'reply', data: { id: 22 } }, { type: 'image', data: { file: 'old.png' } }],
+      }, h.cfg);
+      assert.equal(h.messageMediaStore.has(`${kind}:${id}`), false);
+    }
+    assert.equal(h.getSocialV2State('group:456').unread.length, 0);
+    assert.equal(h.calls.prompts.length, 0);
+  } finally { await h.close(); }
+});
+
 await test('extractMediaFromSegments 保留表情包字段（image / mface / face）', async () => {
   const h = await bridgeHarness();
   try {

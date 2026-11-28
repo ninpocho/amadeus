@@ -21,7 +21,7 @@ import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-p
 import { SENSITIVE_RE, SECRET_TOKEN_RE } from './sensitive.js';
 import { looksLikeUnfinished, selectWaitBatch } from './v2-wait.js';
 import { compactModelMessage } from './qq-model-view.js';
-import { atInfo } from './qq-at.js';
+import { parseInboundMessage, segmentsToText, sanitizeMediaSummary, extractMediaFromSegments } from './bridge/inbound-message.js';
 import { asksMeDirectly, normalizeQuestionConfig, recentTurnOf, resolveDirection } from './addressee.js';
 import { createPromptQueue } from './bridge/prompt-queue.js';
 import { channelOfKey } from './channel.js';
@@ -42,7 +42,7 @@ import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } fro
 import { synthesizeToFile } from './voice-tts.js';
 import { classifyVoiceError, pickFallbackRoute } from './voice-diagnostics.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
-import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
+import { extractForwardIds, sanitizeForwardId, formatForwardResponse } from './forward.js';
 import { buildProvenanceBlock, selfIdentityPath } from './self-identity.js';
 import {
   GREETING_RETRY_MS, buildMorningGreetingPrompt, localDateKey, parseGreetingTime,
@@ -1476,132 +1476,6 @@ function withTimeout(promise, ms, label) {
     timer = setTimeout(() => reject(new Error(`操作超时(${ms}ms)：${label}`)), ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-async function segmentsToText(segments, options = {}) {
-  const { resolveAtName, resolveReply, includeReply = true } = options ?? {};
-  // 有些 OneBot 实现直接把纯文本消息放在 message 字段里（string）
-  if (typeof segments === 'string') return segments.trim();
-  const out = [];
-  for (const seg of segments ?? []) {
-    const d = seg?.data ?? {};
-    switch (seg?.type) {
-      case 'text': out.push(d.text ?? ''); break;
-      case 'at': {
-        if (d.qq === 'all') {
-          out.push('@全体成员');
-        } else {
-          // 优先把 @ 对象解析成群名片/昵称，解析不到再回退成 QQ 号
-          let name = null;
-          try { name = resolveAtName ? await resolveAtName(String(d.qq)) : null; } catch { name = null; }
-          out.push(name ? `@${name}` : `@${d.qq}`);
-        }
-        break;
-      }
-      case 'face': out.push(`[表情${d.id ?? ''}]`); break;
-      // 市场表情（mface）在部分网关实现里出现：有 summary 就用它，别让模型只看到 "[mface]"。
-      case 'mface': out.push(`[表情${d.summary ? `:${d.summary}` : ''}]`); break;
-      case 'image': out.push('[图片]'); break;
-      case 'record': out.push('[语音]'); break;
-      case 'video': out.push('[视频]'); break;
-      case 'file': out.push(`[文件${d.name ?? ''}]`); break;
-      case 'reply': {
-        // 引用/回复段：默认解析成「被引用人 + 原文」，让 AI 能判断这句话是对谁说的；
-        // includeReply=false 时跳过该段，得到“当前消息自己的文字”（用于指令/指向性判断）。
-        if (!includeReply) break;
-        let replyText = '';
-        if (resolveReply) {
-          try {
-            const info = await resolveReply(String(d.id));
-            if (info?.sender || info?.text) {
-              const parts = [];
-              if (info.sender) parts.push(info.sender);
-              if (info.text) parts.push(info.text);
-              replyText = `[引用 ${parts.join('：')}]`;
-            }
-          } catch {}
-        }
-        out.push(replyText || '[引用消息]');
-        break;
-      }
-      case 'json': out.push('[卡片消息]'); break;
-      // markdown：SnowLuma 1.14.9 的线上段落是 `{type:'markdown',data:{content}}`。
-      // 上游 1.14.17+（commit 1934e4e7「include text alongside received markdown」）
-      // 起还会带上 `data.text`。两个形状都读，这样将来升级 SnowLuma 运行时不会退化成
-      // 字面量 `[markdown]` 被喂给模型。SDK 的 KnownMessageSegment 联合里没有 markdown，
-      // 所以段类型是运行时多出来的 —— 这正是 default 分支原来会命中的情况。
-      case 'markdown': out.push(String(d.text ?? d.content ?? '[Markdown]')); break;
-      case 'forward': {
-        const fid = forwardIdFromData(d);
-        out.push(fid ? `[转发消息 id=${fid}]` : '[转发消息]');
-        break;
-      }
-      default: out.push(`[${seg?.type ?? '未知'}]`); break;
-    }
-  }
-  return out.join('').trim();
-}
-
-/**
- * 媒体摘要（QQ 表情的 `summary`）会进入模型上下文、也会被拼进「[表情:…]」这类单行标注。
- * 压掉换行/控制字符并限长：否则一条群消息可以用摘要里的换行伪造出新的提示词段落。
- */
-function sanitizeMediaSummary(value, max = 60) {
-  const s = String(value ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim();
-  return s ? truncateText(s, max) : '';
-}
-
-// 从 OneBot 消息段中提取图片/表情元数据（不下载字节，仅记录定位信息）。
-// 供一代自动内联、二代按需工具、控制台/日志使用。
-//
-// 字段必须尽量保留：SnowLuma 收到的 QQ 表情包（收藏/市场表情）是 **image 段 +
-// emoji_id/emoji_package_id/key/url**（实测：sub_type 可能是 0，靠 emoji_id 区分），
-// 部分网关实现则用 mface 段。以前只留 file/url/subType/summary，emoji 字段被丢掉，
-// 一旦 get_image 取不到（市场表情不在网关缓存里），就再也没有其它可用的兜底地址。
-function extractMediaFromSegments(segments) {
-  const media = [];
-  for (const seg of segments ?? []) {
-    if (!seg || typeof seg !== 'object') continue;
-    const d = seg.data ?? {};
-    const emojiFields = {
-      emojiId: String(d.emoji_id ?? d.emojiId ?? ''),
-      emojiPackageId: String(d.emoji_package_id ?? d.emojiPackageId ?? ''),
-      emojiKey: String(d.key ?? ''),
-      uin: String(d.uin ?? d.uin_str ?? d.uinStr ?? ''),
-      resId: String(d.res_id ?? d.resId ?? '')
-    };
-    if (seg.type === 'image') {
-      media.push({
-        kind: 'image',
-        file: String(d.file ?? ''),
-        url: String(d.url ?? ''),
-        // 线上段落字段是 snake_case 的 `sub_type`（SnowLuma 运行时源码里就这么发）；
-        // 而 SDK 的类型描述的是**内部元素**、拼作 `subType`。两个都读，别只认一个
-        // —— 只读 camelCase 的话这里会永远是空串，而且不会有任何报错。
-        subType: (d.sub_type ?? d.subType) != null ? String(d.sub_type ?? d.subType) : '',
-        summary: sanitizeMediaSummary(d.summary),
-        ...emojiFields
-      });
-    } else if (seg.type === 'mface') {
-      // 市场表情（mface）：没有 image 段可用，emoji_id/url 是唯一来源。
-      media.push({
-        kind: 'sticker',
-        file: String(d.file ?? ''),
-        url: String(d.url ?? ''),
-        subType: '1',
-        summary: sanitizeMediaSummary(d.summary),
-        ...emojiFields
-      });
-    } else if (seg.type === 'face') {
-      media.push({
-        kind: 'face',
-        faceId: String(d.id ?? ''),
-        url: String(d.url ?? ''),
-        summary: sanitizeMediaSummary(d.summary)
-      });
-    }
-  }
-  return media;
 }
 
 function allowed(kind, id, cfg) {
@@ -12428,26 +12302,7 @@ async function main() {
     return null;
   }
 
-  // 判断当前消息是否“引用/回复了机器人自己”：若是，则桥接层也把它当作直接对 AI 说。
-  //
-  // 2026-11-26：同时给出“引用的是别人”这个事实。`resolved` 只表示“解析成功且知道发送者”：
-  // 解析失败（网关没这条、跨会话、id 越界）时一律当作未知，**不能**当成“在跟别人说话”而噎掉她。
-  async function quoteTargetOf(message, kind, id, selfId) {
-    const unknown = { isSelf: false, isOther: false, resolved: false };
-    if (!Array.isArray(message) || selfId == null) return unknown;
-    for (const seg of message) {
-      if (seg?.type !== 'reply' || seg.data?.id == null) continue;
-      const info = await resolveReplyInfo(kind, id, String(seg.data.id), selfId);
-      if (!info?.userId) return unknown;
-      const same = String(info.userId) === String(selfId);
-      return { isSelf: same, isOther: !same, resolved: true };
-    }
-    return unknown;
-  }
 
-  async function isQuoteTargetSelf(message, kind, id, selfId) {
-    return (await quoteTargetOf(message, kind, id, selfId)).isSelf;
-  }
 
   // ── 二代仿真模式（reserved2）唤醒调度 ──────────────────────────────────
   function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = []) {
@@ -12797,7 +12652,7 @@ async function main() {
     const large = groupProfileNow.large;
     // 先判指向（2026-11-26）：这条是给谁的？纯函数见 src/addressee.js。
     // self_id 缺失时回退登录后拿到的 selfUserId；原始 at 段比渲染后的昵称/群名片可靠。
-    const at = atInfo(event?.message, [event?.self_id, selfUserId]);
+    const at = ctx.at;
     const direction = resolveDirection({
       atSelf: at.atSelf,
       atOther: at.atOther,
@@ -14158,20 +14013,18 @@ async function main() {
       log(`[黑名单] 忽略 ${key} 来自 ${event.user_id} 的消息（deny.users）`);
       return;
     }
-    const resolveAtName = async (qq) => {
-      // 只有群聊才需要把 @QQ号 解析成群名片/昵称；私聊没有群成员概念
-      if (kind !== 'group') return null;
-      return resolveGroupMemberName(event.group_id, qq);
-    };
-    const resolveReply = (messageId) => resolveReplyInfo(kind, id, messageId, event.self_id);
-    // textContent 带引用对象信息，供 DSH 判断“这句话在对谁说”；
-    // plainContent 只保留当前消息自己的文字，用于命令/指向性判断，避免被引用原文干扰。
-    const textContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveReply });
-    const plainContent = await segmentsToText(event.message ?? [], { resolveAtName, includeReply: false });
-    const mediaList = extractMediaFromSegments(event.message ?? []);
-    const messageRef = String(event.message_id ?? event.msg_id ?? event.message_seq ?? '');
-    const seqRef = event.message_seq != null ? String(event.message_seq) : '';
-    const refsToStore = [...new Set([messageRef, seqRef].filter(Boolean))];
+    const { textContent, plainContent, mediaList, messageRef, refsToStore, messageId,
+      senderId, senderName, quoteTarget, at, forwardIds } = await parseInboundMessage(event, selfUserId, {
+      resolveAtName: kind === 'group' ? qq => resolveGroupMemberName(event.group_id, qq) : null,
+      resolveReply: messageId => resolveReplyInfo(kind, id, messageId, event.self_id),
+    });
+    const quoteTargetIsSelf = quoteTarget.isSelf;
+    if (!isSessionAllowed(key)) {
+      // 2026-11-27 用户定：别人私聊 → 静默丢弃；非白名单群 → 静默丢弃。不留任何回复。
+      logThrottled(`drop:${key}`, 10 * 60_000, `[通道] 丢弃 ${key}（不是主人私聊、也不在白名单群）`);
+      return;
+    }
+    if (arrivalGeneration !== sessions.generation(key)) return;
     if (refsToStore.length > 0 && mediaList.length > 0) {
       let mediaByRef = messageMediaStore.get(key);
       if (!mediaByRef) {
@@ -14186,15 +14039,6 @@ async function main() {
         mediaByRef.delete(oldestKey);
       }
     }
-    // 引用对象是机器人自己时，视为直接对 AI 说（即使当前文字没有 @/关键词）。
-    // 因此必须先解析 quoteTargetIsSelf 再做空文本过滤，避免“只引用不附文”被漏掉。
-    const quoteTarget = await quoteTargetOf(event.message ?? [], kind, id, event.self_id ?? selfUserId);
-    const quoteTargetIsSelf = quoteTarget.isSelf;
-    if (!isSessionAllowed(key)) {
-      // 2026-11-27 用户定：别人私聊 → 静默丢弃；非白名单群 → 静默丢弃。不留任何回复。
-      logThrottled(`drop:${key}`, 10 * 60_000, `[通道] 丢弃 ${key}（不是主人私聊、也不在白名单群）`);
-      return;
-    }
     // 任何入站消息（含纯图片/表情/引用）都先记「谁在说话」，且必须在下面的空文本过滤之前：
     // 语音触发判定只认这条记录，漏记就等于给"换个人来喊"留了后门。
     {
@@ -14205,9 +14049,7 @@ async function main() {
     }
     if (!plainContent && !quoteTargetIsSelf) return;
     const isOwner = String(event.user_id) === String(cfg.ownerQQ ?? '');
-    const displayName = kind === 'group'
-      ? (event.sender?.card || event.sender?.nickname || String(event.user_id))
-      : '私聊';
+    const displayName = kind === 'group' ? senderName : '私聊';
     // 记忆卡原料：在静默/审批/命令等分支之前记录，避免「主人说的话没进记忆」。
     noteSecretInInbound(key, plainContent || textContent, isOwner);
     recordMemoryInboxEvent({ key, kind, event, plainContent, textContent, isOwner, quoteTargetIsSelf });
@@ -14344,7 +14186,7 @@ async function main() {
         await ensureFishGroupName(id);
       }
       const sender = displayName;
-      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, extractForwardIds(event.message ?? []));
+      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, mediaList, senderId, forwardIds);
       // 二代同样收集群聊黑话学习素材（AI 自主提交之外，桥接仍自动提取高频陌生词）
       if (kind === 'group') feedSlangWindow(key, sender, plainContent);
       if (socialV2.paused) {
@@ -14387,7 +14229,7 @@ async function main() {
         scheduleWakeV2(key, 'bootstrap');
       } else {
         const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf, {
-          senderIsFish,
+          at, senderIsFish,
           quoteTargetIsOther: quoteTarget.isOther,
         });
         if (reason) {
@@ -14431,7 +14273,7 @@ async function main() {
     // 管理员消息带身份标记（供 agent 识别，但其权限仍受工具面硬限制）
     // 发送者后面必须带 QQ 号：人格卡里的「称呼表」是按 QQ 号映射的，
     // 只给昵称的话模型根本对不上号（曾出现「表里写 omm，实际却叫阿零」）。
-    const senderLabel = `${event.sender?.card || event.sender?.nickname || String(event.user_id)}(${String(event.user_id)})`;
+    const senderLabel = `${senderName}(${String(event.user_id)})`;
     // 2026-11-28：清理时把这一行的定义删了，导致每条私聊都抛 `roleHint is not defined`。
     // 主人私聊走通用路径（不经过唤醒提示词），人格卡/管理员规则/记忆卡由这里注入。
     if (arrivalGeneration !== sessions.generation(key)) return;

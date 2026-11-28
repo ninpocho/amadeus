@@ -102,7 +102,6 @@ assert.ok(bridge.includes("from './addressee.js'"), 'bridge 必须 import addres
 assert.ok(bridge.includes('resolveDirection({'), 'bridge 必须调用 resolveDirection');
 assert.ok(bridge.includes('normalizeQuestionConfig(cfg.socialV2?.wake'), 'question 配置必须从 socialV2.wake 读');
 assert.ok(bridge.includes('asksMeDirectly(plainContent, turn)'), 'strict 必须走 asksMeDirectly');
-assert.ok(bridge.includes('quoteTargetOf(event.message'), '必须解析引用目标（自己/别人）');
 assert.ok(bridge.includes('quoteTargetIsOther: quoteTarget.isOther'), '引用别人要传给唤醒判定');
 assert.ok(bridge.includes('senderIsFish,'), '另一只 bot 的标记要传给唤醒判定');
 assert.ok(!bridge.includes("if (!large && tr.question && isDirectedAtAi(plainContent)) return 'question';"),
