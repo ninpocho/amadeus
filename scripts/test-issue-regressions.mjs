@@ -15,7 +15,7 @@ async function test(name, run) {
   catch (error) { failures++; console.error('FAIL', name, '—', error?.stack ?? error); }
 }
 
-const KEY = 'group:1001';
+const KEY = 'group:456';
 const SID = 'session-1';
 
 await test('#22 settingFromDshNamespace：user 层优先、value 回退', async () => {
@@ -55,8 +55,10 @@ await test('#11/#19 回合判忙：无起始时间的残留 collector 不再永�
     h.v2TurnStartAt.set(SID, Date.now());
     assert.equal(h.isConversationBusyV2(KEY, st), true, '只有起始时间（collector 还没建）也算回合在进行');
 
-    h.promptQueues.set(KEY, { running: true, queue: [] });
+    h.v2TurnStartAt.delete(SID);
+    const delivery = h.deliverPrompt(KEY, 'fixture');
     assert.equal(h.isConversationBusyV2(KEY, st), true, 'prompt 在途仍算忙');
+    await delivery;
   } finally { await h.close(); }
 });
 

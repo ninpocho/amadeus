@@ -23,6 +23,7 @@ import { looksLikeUnfinished, selectWaitBatch } from './v2-wait.js';
 import { compactModelMessage } from './qq-model-view.js';
 import { atInfo } from './qq-at.js';
 import { asksMeDirectly, normalizeQuestionConfig, recentTurnOf, resolveDirection } from './addressee.js';
+import { createPromptQueue } from './bridge/prompt-queue.js';
 import { channelOfKey } from './channel.js';
 import { evaluateMonologue, monologueAlertText, normalizeMonologueGuard } from './monologue-guard.js';
 import {
@@ -3114,7 +3115,7 @@ async function main() {
   // 新版 DSH 事件流需要显式 follow；启动时为已持久化的 QQ 会话补上。
   for (const sessionId of Object.values(state.sessions)) api.events.follow(sessionId);
   const sessionPromises = new Map(); // key -> create promise（防并发重复创建）
-  const promptQueues = new Map(); // key -> { queue: [], running: false }：每个 QQ 会话串行投递 DSH prompt，保证 turn 顺序
+  const promptQueue = createPromptQueue(deliverPromptNow);
 
   // ── Token 用量账本（控制台「令牌与花费」） ───────────────────────────────
   // 权威总量取 DSH 的 tokenUsage 投影（整条会话日志累计，含桥接启动前的历史），
@@ -5849,7 +5850,7 @@ async function main() {
           sessionEpoch++;
           sessionPromises.clear();
           clearAllSocialV2Timers();
-          drainAllPromptQueues('二代状态已重置');
+          promptQueue.resetAll('二代状态已重置');
           for (const key of [...socialV2.conversations.keys()]) {
             const sid = state.sessions[key];
             if (sid) {
@@ -8949,7 +8950,7 @@ async function main() {
           queued.delete(key);
           queuedHintAt.delete(key);
           sessionPromises.delete(key);
-          drainPromptQueue(key, '会话已重置');
+          promptQueue.reset(key, '会话已重置');
           messageMediaStore.delete(key);
           silentTurns.delete(oldSessionId);
           slangWindows.delete(key);
@@ -9006,7 +9007,7 @@ async function main() {
           queued.clear();
           queuedHintAt.clear();
           sessionPromises.clear();
-          drainAllPromptQueues('工作区已清空');
+          promptQueue.resetAll('工作区已清空');
           messageMediaStore.clear();
           seenForwardIds.clear();
           silentTurns.clear();
@@ -12400,7 +12401,7 @@ async function main() {
     log(`[早安] 已排定（${modeLabel}）：每天 ${hhmm} → ${conf.uin}（下次 ${new Date(plan.fireAt).toLocaleString()}）`);
   }
 
-  // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueues 串行队列）。
+  // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueue 串行队列）。
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (!isSessionAllowed(key)) throw new Error(`当前模式不允许会话 ${key}`);
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
@@ -12539,41 +12540,8 @@ async function main() {
     return { ok: true, sessionId };
   }
 
-  // 每个 QQ 会话串行投递 DSH prompt，保证 turn 完成顺序与提交顺序一致，
-  // 从而让 [SILENT]、摘要静默、退场标记都能准确匹配到自己的 turn。
   function deliverPrompt(key, promptText, opts = {}) {
-    return new Promise((resolve, reject) => {
-      let entry = promptQueues.get(key);
-      if (!entry) {
-        entry = { queue: [], running: false };
-        promptQueues.set(key, entry);
-      }
-      entry.queue.push({ promptText, opts, resolve, reject });
-      processPromptQueue(key);
-    });
-  }
-
-  async function processPromptQueue(key) {
-    const entry = promptQueues.get(key);
-    if (!entry || entry.running) return;
-    const item = entry.queue.shift();
-    if (!item) {
-      if (entry.queue.length === 0) promptQueues.delete(key);
-      return;
-    }
-    entry.running = true;
-    try {
-      const result = await deliverPromptNow(key, item.promptText, item.opts);
-      item.resolve(result);
-    } catch (error) {
-      item.reject(error);
-    } finally {
-      entry.running = false;
-      if (promptQueues.get(key) === entry) {
-        if (entry.queue.length) processPromptQueue(key);
-        else promptQueues.delete(key);
-      }
-    }
+    return promptQueue.enqueue(key, promptText, opts);
   }
 
   // 当前角色扮演提示：读 state/current-role.json + roles/<角色>.md，
@@ -14369,9 +14337,9 @@ async function main() {
   function busyReasonV2(key, st) {
     if (st?.pendingWakeTimer) return 'pendingWakeTimer';
     if (pendingWakeKeys.has(key)) return 'pendingWakeKey';
-    const q = promptQueues.get(key);
-    if (q?.running) return 'promptRunning';
-    if (q && q.queue.length > 0) return 'promptQueued';
+    const status = promptQueue.status(key);
+    if (status === 'running') return 'promptRunning';
+    if (status === 'queued') return 'promptQueued';
     const sid = state.sessions[key];
     if (sid) {
       const startedAt = Number(v2TurnStartAt.get(sid));
@@ -14383,8 +14351,7 @@ async function main() {
   function isConversationBusyV2(key, st) {
     if (st && st.pendingWakeTimer) return true;
     if (pendingWakeKeys.has(key)) return true;
-    const q = promptQueues.get(key);
-    if (q && (q.running || q.queue.length > 0)) return true;
+    if (promptQueue.status(key) !== 'idle') return true;
     const sid = state.sessions[key];
     if (!sid) return false;
     // 回合只按「起始时间 + 租约」判忙，**不再**只看 Map 里有没有键：
@@ -14917,21 +14884,6 @@ async function main() {
     messageMediaStore.clear();
   }
 
-  function drainPromptQueue(key, errorMsg) {
-    const entry = promptQueues.get(key);
-    if (!entry) return;
-    for (const item of entry.queue) item.reject(new Error(errorMsg));
-    entry.queue = [];
-    promptQueues.delete(key);
-  }
-
-  function drainAllPromptQueues(errorMsg) {
-    for (const [, entry] of promptQueues) {
-      for (const item of entry.queue) item.reject(new Error(errorMsg));
-    }
-    promptQueues.clear();
-  }
-
   // 记忆卡原料：只把「值得记」的消息追加到 inbox，真正的评分/脱敏/遗忘在插件宿主里做。
   //   · 主人消息：全部记（私聊/群聊都记；scope 在插件侧固定为 qq，不会带进别的场景）。
   //   · 群友消息：只记直接对她说、引用她、或明显有情绪/约定/道歉的，避免把整个群搬进记忆。
@@ -15173,7 +15125,7 @@ async function main() {
           queued.delete(key);
           queuedHintAt.delete(key);
           sessionPromises.delete(key);
-          drainPromptQueue(key, '会话已重置');
+          promptQueue.reset(key, '会话已重置');
           messageMediaStore.delete(key);
           slangWindows.delete(key);
           slangExtractionCooldowns.delete(key);

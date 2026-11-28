@@ -52,6 +52,7 @@ import * as sessionRollover from '../src/session-rollover.js';
 import * as wakeBatch from '../src/wake-batch.js';
 import * as wakeFilter from '../src/wake-filter.js';
 import * as addressee from '../src/addressee.js';
+import { createPromptQueue } from '../src/bridge/prompt-queue.js';
 import * as channel from '../src/channel.js';
 import * as monologueGuard from '../src/monologue-guard.js';
 import * as visionCaption from '../src/vision-caption.js';
@@ -200,8 +201,8 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   source = source.slice(0, source.indexOf("process.on('SIGINT'"));
   source = source.replace('  bot.onPrivateMessage(async (event) => {', `
   return {
-    ensureSession, ensureSlangLearnerSession, resolvePresetName, deliverPrompt, drainPromptQueue,
-    sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api, promptQueues,
+    ensureSession, ensureSlangLearnerSession, resolvePresetName, deliverPrompt, promptQueue,
+    sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api,
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
@@ -282,6 +283,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...wakeFilter,
     ...addressee,
     ...channel,
+    createPromptQueue,
     ...monologueGuard,
     // 外挂识图：bridge 顶部 import 了 createCaptioner/normalizeCaptionConfig，
     // harness 是「剥 import + 注入全局」的模式，漏注册就会 ReferenceError。

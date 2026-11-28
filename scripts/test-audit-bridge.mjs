@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
 import http from 'node:http';
+import { createPromptQueue } from '../src/bridge/prompt-queue.js';
+
+{
+  const first = Promise.withResolvers();
+  const started = [];
+  const queue = createPromptQueue(async (key, text) => {
+    started.push(text);
+    return text === 'A1' ? first.promise : text;
+  });
+  const a1 = queue.enqueue('A', 'A1');
+  const a2 = queue.enqueue('A', 'A2');
+  assert.equal(await queue.enqueue('B', 'B1'), 'B1');
+  assert.deepEqual(started, ['A1', 'B1']);
+  first.reject(new Error('submission failed'));
+  await assert.rejects(a1, /submission failed/);
+  assert.equal(await a2, 'A2');
+  assert.deepEqual(started, ['A1', 'B1', 'A2']);
+}
 
 let failures = 0;
 async function test(name, run, options) {
@@ -32,12 +50,13 @@ await test('old prompt completion cannot delete replacement queue after reset', 
   };
   const first = h.deliverPrompt('group:456', 'first');
   while (release.length < 1) await new Promise((resolve) => setImmediate(resolve));
-  h.drainPromptQueue('group:456', 'reset');
+  const queued = h.deliverPrompt('group:456', 'queued');
+  h.promptQueue.reset('group:456', 'reset');
+  await assert.rejects(queued, /reset/);
   const second = h.deliverPrompt('group:456', 'second');
   while (release.length < 2) await new Promise((resolve) => setImmediate(resolve));
-  const replacement = h.promptQueues.get('group:456');
   release[0](); await first;
-  assert.equal(h.promptQueues.get('group:456'), replacement);
+  assert.equal(h.promptQueue.status('group:456'), 'running');
   release[1](); await second;
 });
 await test('same-policy sessions are reused but legacy unlabelled sessions are replaced', async (h) => {
