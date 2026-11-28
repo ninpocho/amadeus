@@ -27,13 +27,28 @@ async function test(name, run, options) {
   catch (error) { failures++; console.error('FAIL', name, error.message); }
   finally { await h.close(); }
 }
-// 2026-11-27 通道化：QQ 只有 owner-private / group 两种，模式不再可切换，本用例已失效。
 await test('unavailable preset catalogue fails closed for QQ and learner sessions', async (h) => {
   h.setPresets([]);
   assert.equal(h.resolvePresetName('missing', { strict: true }), '');
   await assert.rejects(h.ensureSession('group:456'));
   await assert.rejects(h.ensureSlangLearnerSession());
   assert.equal(h.calls.created.length, 0);
+});
+await test('preset recovery delivers a queued group prompt exactly once to its original session', async (h) => {
+  const key = 'group:456';
+  const sessionId = await h.ensureSession(key);
+  h.setPresets([]);
+  const pending = await h.deliverPrompt(key, 'preset recovery fixture');
+  assert.equal(pending.queued, true);
+  await h.flushQueue();
+  assert.equal(h.calls.prompts.length, 0);
+  h.api.agentPresets = { list: async () => ({
+    result: { ok: true, value: { presets: [{ id: 'qq-chat-v2' }, { id: 'qq-chat' }] } }
+  }) };
+  await h.checkDsh();
+  await h.flushQueue();
+  assert.deepEqual(h.calls.prompts.map(prompt => prompt.sessionId), [sessionId]);
+  assert.match(h.calls.prompts[0].content[0].text, /preset recovery fixture/);
 });
 // 2026-11-27 通道化：QQ 只有 owner-private / group 两种，模式不再可切换，本用例已失效。
 await test('queued send rechecks allowlist at actual transport time', async (h) => {

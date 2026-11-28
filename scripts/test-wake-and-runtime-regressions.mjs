@@ -1,5 +1,5 @@
-// 会话滚动 + 合并窗口分场景：纯逻辑 + 接线钉子
-//   node scripts/test-session-rollover.mjs
+// 唤醒窗口与运行时回归分场景：纯逻辑 + 接线钉子
+//   node scripts/test-wake-and-runtime-regressions.mjs
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,7 +35,7 @@ console.log('## 4. 合并窗口分场景')
 
 console.log('## 5. 账本：会话累计 token')
 {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roll-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-ledger-'))
   const file = path.join(dir, 'usage.jsonl')
   const ledger = createTokenLedger({ file })
   ok(ledger.sessionTotal('s1') === 0, '没有记录时返回 0')
@@ -319,5 +319,5 @@ console.log('## 15. 更新 busy 锁：必须说人话并自动复位')
   ok(ui.includes('包大小未知（GitHub 归档）'), 'dev/版本通道在无 asset.size 时明确标注包大小未知')
 }
 
-console.log(`\n🚀 会话滚动 + 合并窗口测试通过（${passed} 项）`)
+console.log(`\n🚀 唤醒窗口与运行时回归测试通过（${passed} 项）`)
 

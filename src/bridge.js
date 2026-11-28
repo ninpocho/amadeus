@@ -3291,6 +3291,16 @@ async function main() {
   const QUEUE_HINT_COOLDOWN_MS = 30_000;
   const queueRetries = new Map(); // key -> 连续补投失败次数（用于退避/暂停恢复）
 
+  function queuePendingPrompt(key, promptText, opts) {
+    const items = queued.get(key) ?? [];
+    if (items.length >= QUEUE_MAX) {
+      items.shift();
+      log(`队列满（${QUEUE_MAX}），丢弃最旧消息 (${key})`);
+    }
+    items.push({ promptText, silent: !!opts.silent, media: opts.media ?? [], wakeReason: opts.wakeReason, ownerMessage: opts.ownerMessage });
+    queued.set(key, items);
+  }
+
   // reset 竞态导致 ensureSession 抛「会话创建期间已重置」时，把消息放回队列稍后重试。
   // 已在队列中的相同文本不重复入队。
   const enqueueForRetry = (key, promptText, opts = {}) => {
@@ -3476,7 +3486,7 @@ async function main() {
     markReadCalledKeys.delete(key);
   }
 
-  function retireSession(key, stopRemote = true) {
+  function retireSession(key, stopRemote = true, reason = '停用会话') {
     const sessionId = sessions.detach(key);
     // 按 key 记账的内存态在**有映射和无映射时都要清**：一条被移出白名单、
     // 但从未成功建过会话的 key 同样会留下限流时间戳与失败标记。
@@ -3512,7 +3522,7 @@ async function main() {
     saveState();
     saveSocialV2State();
     if (stopRemote) stopRetiredSessionWork(sessionId, key);
-    log(`会话权限已变化，停用旧映射 ${key} -> ${sessionId}`);
+    log(`${reason}，停用旧映射 ${key} -> ${sessionId}`);
   }
 
   async function resetOwnerSession(key) {
@@ -3524,7 +3534,7 @@ async function main() {
     promptQueue.reset(key, '会话已重置');
     queued.delete(key);
     queueRetries.delete(key);
-    retireSession(key, false);
+    retireSession(key, false, '主人重置私聊');
     clearSocialV2Timers(key);
     forgetAgentToken(key);
     socialV2.conversations.delete(key);
@@ -3587,7 +3597,7 @@ async function main() {
               log(`补投跳过未授权会话 ${key}（通道 ${conversationMode(key)}）`);
               continue;
             }
-            const result = await deliverPrompt(key, item.promptText, { silent: item.silent, media: item.media ?? [], wakeReason: item.wakeReason, ownerMessage: item.ownerMessage });
+            const result = await deliverPrompt(key, item.promptText, { fromRetryQueue: true, silent: item.silent, media: item.media ?? [], wakeReason: item.wakeReason, ownerMessage: item.ownerMessage });
             if (!result.ok) {
               log(`补投失败 ${key}: ${result.error || '未知错误'}`);
               failed += 1;
@@ -3644,7 +3654,8 @@ async function main() {
     if (ok) {
       await refreshDshPresetDefaults();
       // DSH 起来后拉一次 preset 清单；DSH 重启（dshReady 由 false 变 true）时再拉一次。
-      if (!dshReady || dshPresetIds.length === 0) {
+      const waitingForPresets = dshPresetIds.length === 0;
+      if (!dshReady || waitingForPresets) {
         try { await refreshPresetList(); } catch {}
       }
       reconcileSessionPolicies();
@@ -3668,6 +3679,8 @@ async function main() {
         try { await flushQueue(); } catch (error) { log('补投队列异常:', error?.message ?? error); }
         // DSH 恢复后，把离线期间攒下的黑话学习窗口补触发
         for (const key of [...slangWindows.keys()]) maybeQueueSlangExtraction(key);
+      } else if (waitingForPresets && dshPresetIds.length && queued.size) {
+        await flushQueue();
       }
     } else {
       dshReady = false;
@@ -10176,7 +10189,9 @@ async function main() {
     const policy = sessionPolicy(key);
     if (!isSessionAllowed(key)) throw new Error(`当前模式不允许会话 ${key}`);
     const existing = state.sessions[key];
-    if (existing && !dshPresetIds.length && conversationMode(key) === 'reserved2') throw new Error('DSH 预设清单尚不可用，已保留群会话。');
+    if (existing && !dshPresetIds.length && conversationMode(key) === 'reserved2') {
+      throw Object.assign(new Error('DSH 预设清单尚不可用，已保留群会话。'), { code: 'dsh.presets-unavailable' });
+    }
     if (existing) {
       // reset/清空工作区期间旧映射可能尚未清理；发现代际不匹配必须丢弃旧会话，防止复活。
       if (!isCurrentSession(key, existing)) {
@@ -12337,13 +12352,7 @@ async function main() {
     };
     if (wakeBlocked()) return skipWake();
     if (!dshReady) {
-      const items = queued.get(key) ?? [];
-      if (items.length >= QUEUE_MAX) {
-        items.shift();
-        log(`队列满（${QUEUE_MAX}），丢弃最旧消息 (${key})`);
-      }
-      items.push({ promptText, silent: !!opts.silent, media: opts.media ?? [], wakeReason: opts.wakeReason, ownerMessage: opts.ownerMessage });
-      queued.set(key, items);
+      queuePendingPrompt(key, promptText, opts);
       return { ok: true, queued: true };
     }
     const generation = sessions.generation(key);
@@ -12352,6 +12361,12 @@ async function main() {
     try {
       sessionId = await ensureSession(key);
     } catch (error) {
+      if (error?.code === 'dsh.presets-unavailable') {
+        if (generation !== sessions.generation(key)) return { ok: true, skipped: true };
+        if (opts.fromRetryQueue) throw error; // flushQueue 负责放回当前项及余下消息。
+        queuePendingPrompt(key, promptText, opts);
+        return { ok: true, queued: true };
+      }
       if (String(error?.message ?? error).includes('会话创建期间已重置')) {
         if (generation !== sessions.generation(key)) return { ok: true, skipped: true };
         enqueueForRetry(key, promptText, opts);
