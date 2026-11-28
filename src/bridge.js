@@ -58,7 +58,8 @@ import { resolvePriceTable, isPeakAt } from './model-prices.js';
 import { catalogChoices, findCatalogModel, pickCatalogFallback } from './model-options.js';
 import { sendOneBotOnce, textSegments } from './bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from './bridge/qq-send.js';
-import { textRoutes, parseTextRequest } from './bridge/text-routes.js';
+import { openHttpRequest, SECURITY_HEADERS } from './bridge/http.js';
+import { textRoutes, dispatchText } from './bridge/text-routes.js';
 import {
   DEFAULT_QQ_FISH_GUARD, appendFishGuardTrigger, assessFishDensity, fishGuardPromptLine, fishGuardReasonText,
   isFishName, normalizeQqFishGuard,
@@ -4169,6 +4170,96 @@ async function main() {
   }
 
   let consoleToken = String(cfg.consoleToken ?? '').trim();
+  // 二代会话级隔离：MCP 工具调用时若带 x-agent-token，则必须匹配该会话的 agentToken。
+  // 控制台/管理端请求不带此头，仍走 consoleToken 管理通道。
+  //
+  // 定长比较：会话令牌同样是凭据，`===` 会在首个不同字符处短路，本机进程理论上
+  // 可用响应时延逐字节试探。与控制台令牌（见下方 timingSafeEqual）保持一致。
+  const tokenEq = (a, b) => {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+    const x = Buffer.from(a, 'utf8');
+    const y = Buffer.from(b, 'utf8');
+    return x.length === y.length && crypto.timingSafeEqual(x, y);
+  };
+  const agentTokenOk = (key, token) => {
+    const canonical = canonicalV2Key(key);
+    const st = socialV2.conversations.get(canonical ?? key);
+    return !!st && !!st.agentToken && tokenEq(token, st.agentToken);
+  };
+  /**
+   * 令牌是否匹配**任意**一个活跃二代会话。
+   *
+   * 用途是集中式纵深防御（见下方 x-agent-call 关卡）：各端点自己那套
+   * `if (x-agent-token && !agentTokenOk(key, token))` 把关的是「这个令牌能不能动这个
+   * 会话」；这里把关的是「这到底是不是一次智能体调用」。两层都需要，因为前者在
+   * 端点漏写时会整个失效。
+   */
+  const isLiveAgentToken = (token) => {
+    if (typeof token !== 'string' || !token) return false;
+    for (const st of socialV2.conversations.values()) {
+      if (st?.agentToken && tokenEq(token, st.agentToken)) return true;
+    }
+    return false;
+  };
+  async function sendToolText(command, token) {
+    const { key, social, messages, reply, at, tool } = command;
+    const reject = (reason, error) => ({ reason, body: { ok: false, error } });
+    const mode = conversationMode(key);
+    if (!['reserved2', 'closed-agent'].includes(mode) || !isSessionAllowed(key)) return reject('denied', '目标不在当前模式允许范围内');
+    if (mode === 'reserved2' && !token) return reject('denied', 'reserved2 模式发送必须携带 agent token');
+    if (token && (!agentTokenOk(key, token) || !v2ToolEnabled(tool) || socialV2.paused || cfg.socialV2?.enabled === false))
+      return reject('denied', '令牌无效、工具未启用或 AI 已暂停');
+    if (shouldBlockSilentReply(key)) return reject('denied', '静默模式已开启，当前不允许发送');
+    const settings = cfg.socialV2?.send ?? {};
+    if (settings.burstEnabled === false && messages.length > 1) return reject('denied', '已禁用多条发送');
+    if (messages.length > (Number(settings.burstMaxMessages) || 8)) return reject('invalid', '消息条数超限');
+    if (messages.some(msg => msg.length > (Number(settings.maxMessageChars) || 500))) return reject('invalid', '单条消息过长');
+    const st = getSocialV2State(key);
+    if (social) {
+      const fish = fishGuardSendBlock(key, st);
+      if (fish) return { reason: 'denied', body: { ok: false, ...fish } };
+      const quota = tokenGuardSendBlock(key, st, messages.length);
+      if (quota) return { reason: 'limited', body: { ok: false, ...quota } };
+    }
+    const rate = sendRateLimitInfo(key, st, settings, messages.length);
+    if (rate) { reportLimitEvent(key, rate); return { reason: 'limited', body: rate }; }
+    const now = Date.now();
+    for (const message of messages) st.sendTimes.push(now);
+    const checkSession = captureSendGuard(key);
+    const guard = () => {
+      checkSession();
+      if (shouldBlockSilentReply(key) || (token && (!agentTokenOk(key, token) || !v2ToolEnabled(tool) || socialV2.paused || cfg.socialV2?.enabled === false)))
+        throw new Error('发送已取消：发送权限已变化');
+    };
+    let charged = 0;
+    try {
+      let quoted = null;
+      if (reply) {
+        const [kind, id] = key.split(':');
+        quoted = await resolveReplyTargetV2(st, kind, Number(id), reply);
+        if (!quoted) return reject('invalid', '无法解析被引用消息，请确认消息属于当前会话');
+      }
+      const delays = computeGapsV2(messages, tool === 'sendBurst' ? 'auto' : command.gapMode, command.gapMs, command.gaps, settings);
+      const result = await sendTextBatch(key, messages, { delays, reply: quoted?.messageId, at, remember: true, guard });
+      charged = result.results.filter(item => item.status === 'sent' || item.status === 'unknown').length;
+      if (result.sent) {
+        st.lastAiReplyAt = st.lastActionAt = now;
+        st.wakeConfig.noActionCount = 0;
+        scheduleReplyCheckV2(key);
+      }
+      const hint = social && result.ok && messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？' : result.hint;
+      const warnings = social ? { warn: findCjkSpaceWarning(messages), splitWarn: findSplitBoundaryWarning(messages) } : {};
+      return { body: { ...result, key, delays, quoted: quoted?.info ?? null, hint, ...warnings } };
+    } finally {
+      for (let i = charged; i < messages.length; i++) {
+        const index = st.sendTimes.indexOf(now);
+        if (index >= 0) st.sendTimes.splice(index, 1);
+      }
+      if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+      saveSocialV2State();
+    }
+  }
+
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
     // 控制台鉴权：优先用 config.consoleToken，未配置则自动生成并持久化，不再默认无鉴权。
@@ -4184,37 +4275,6 @@ async function main() {
     if (!consoleToken) throw new Error('控制台令牌为空：拒绝以无鉴权方式启动控制台 API');
     if (!tokenValid && configuredToken) log(`控制台 config.consoleToken 长度/字符不合法，已忽略并回退到自动生成令牌`);
     if (!configuredToken) log('控制台令牌已自动生成并保存在 state/console-token');
-    // 二代会话级隔离：MCP 工具调用时若带 x-agent-token，则必须匹配该会话的 agentToken。
-    // 控制台/管理端请求不带此头，仍走 consoleToken 管理通道。
-    //
-    // 定长比较：会话令牌同样是凭据，`===` 会在首个不同字符处短路，本机进程理论上
-    // 可用响应时延逐字节试探。与控制台令牌（见下方 timingSafeEqual）保持一致。
-    const tokenEq = (a, b) => {
-      if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
-      const x = Buffer.from(a, 'utf8');
-      const y = Buffer.from(b, 'utf8');
-      return x.length === y.length && crypto.timingSafeEqual(x, y);
-    };
-    const agentTokenOk = (key, token) => {
-      const canonical = canonicalV2Key(key);
-      const st = socialV2.conversations.get(canonical ?? key);
-      return !!st && !!st.agentToken && tokenEq(token, st.agentToken);
-    };
-    /**
-     * 令牌是否匹配**任意**一个活跃二代会话。
-     *
-     * 用途是集中式纵深防御（见下方 x-agent-call 关卡）：各端点自己那套
-     * `if (x-agent-token && !agentTokenOk(key, token))` 把关的是「这个令牌能不能动这个
-     * 会话」；这里把关的是「这到底是不是一次智能体调用」。两层都需要，因为前者在
-     * 端点漏写时会整个失效。
-     */
-    const isLiveAgentToken = (token) => {
-      if (typeof token !== 'string' || !token) return false;
-      for (const st of socialV2.conversations.values()) {
-        if (st?.agentToken && tokenEq(token, st.agentToken)) return true;
-      }
-      return false;
-    };
     // 二代会话工具必须仍命中当前模式的白名单/准入；避免白名单移除后旧 agentToken 继续读状态。
     const v2SessionAllowed = isSessionAllowed;
     // 语音包服务实例：按 config.json 的 mtime 缓存（既热生效，又保住安装进度）。
@@ -4235,243 +4295,12 @@ async function main() {
       return vpCache.vp;
     }
 
-    async function handleTextSend(tool, body, headerToken, sendJson) {
-      const { key, social, messages, reply, at } = parseTextRequest(tool, body);
-      const reject = (status, error) => sendJson({ ok: false, error }, status);
-      const token = String((social ? headerToken : headerToken || body.token) ?? '').trim();
-      if (headerToken && body.token && headerToken !== body.token) return reject(403, 'agent token 不一致');
-      const mode = conversationMode(key);
-      if (!/^(group|private):[1-9]\d*$/.test(key) || !messages.length) return reject(400, '目标或消息无效');
-      if (!['reserved2', 'closed-agent'].includes(mode) || !isSessionAllowed(key)) return reject(403, '目标不在当前模式允许范围内');
-      if (mode === 'reserved2' && !token) return reject(403, 'reserved2 模式发送必须携带 agent token');
-      if (token && (!agentTokenOk(key, token) || !v2ToolEnabled(tool) || socialV2.paused || cfg.socialV2?.enabled === false))
-        return reject(403, '令牌无效、工具未启用或 AI 已暂停');
-      if (shouldBlockSilentReply(key)) return reject(403, '静默模式已开启，当前不允许发送');
-      if (tool === 'sendBurst' && reply) return reject(400, 'qq_send_burst 暂不支持引用，请使用 qq_reply');
-      if (tool === 'reply' && !reply) return reject(400, 'replyToMessageId 不能为空');
-      if (reply && !/^-?[1-9]\d*$/.test(reply)) return reject(400, 'replyToMessageId 必须是非零整数');
-      if (at && (key.startsWith('private:') || !/^[1-9]\d*$/.test(at))) return reject(400, '@ 仅支持群内有效 QQ 号');
-      const settings = cfg.socialV2?.send ?? {};
-      if (settings.burstEnabled === false && messages.length > 1) return reject(403, '已禁用多条发送');
-      if (messages.length > (Number(settings.burstMaxMessages) || 8)) return reject(400, '消息条数超限');
-      if (messages.some(msg => msg.length > (Number(settings.maxMessageChars) || 500))) return reject(400, '单条消息过长');
-      const st = getSocialV2State(key);
-      if (social) {
-        const fish = fishGuardSendBlock(key, st);
-        if (fish) return sendJson({ ok: false, ...fish }, 403);
-        const quota = tokenGuardSendBlock(key, st, messages.length);
-        if (quota) return sendJson({ ok: false, ...quota }, 429);
-      }
-      const rate = sendRateLimitInfo(key, st, settings, messages.length);
-      if (rate) { reportLimitEvent(key, rate); return sendJson(rate, 429); }
-      const now = Date.now();
-      for (const message of messages) st.sendTimes.push(now);
-      const checkSession = captureSendGuard(key);
-      const guard = () => {
-        checkSession();
-        if (shouldBlockSilentReply(key) || (token && (!agentTokenOk(key, token) || !v2ToolEnabled(tool) || socialV2.paused || cfg.socialV2?.enabled === false)))
-          throw new Error('发送已取消：发送权限已变化');
-      };
-      let charged = 0;
-      try {
-        let quoted = null;
-        if (reply) {
-          const [kind, id] = key.split(':');
-          quoted = await resolveReplyTargetV2(st, kind, Number(id), reply);
-          if (!quoted) return reject(400, '无法解析被引用消息，请确认消息属于当前会话');
-        }
-        const delays = computeGapsV2(messages, tool === 'sendBurst' ? 'auto' : body.gapMode, body.gapMs, body.gaps, settings);
-        const result = await sendTextBatch(key, messages, { delays, reply: quoted?.messageId, at, remember: true, guard });
-        charged = result.results.filter(item => item.status === 'sent' || item.status === 'unknown').length;
-        if (result.sent) {
-          st.lastAiReplyAt = st.lastActionAt = now;
-          st.wakeConfig.noActionCount = 0;
-          scheduleReplyCheckV2(key);
-        }
-        const hint = social && result.ok && messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？' : result.hint;
-        const warnings = social ? { warn: findCjkSpaceWarning(messages), splitWarn: findSplitBoundaryWarning(messages) } : {};
-        sendJson({ ...result, key, delays, quoted: quoted?.info ?? null, hint, ...warnings },
-          result.ok ? 200 : result.code === 'send.audit' ? 403 : 500);
-      } finally {
-        for (let i = charged; i < messages.length; i++) {
-          const index = st.sendTimes.indexOf(now);
-          if (index >= 0) st.sendTimes.splice(index, 1);
-        }
-        if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-        saveSocialV2State();
-      }
-    }
-
     const server = http.createServer(async (req, res) => {
-      let url;
-      try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
-      catch {
-        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'Connection': 'close' });
-        res.end(JSON.stringify({ ok: false, error: '无效的请求地址' }));
-        return;
-      }
-      const SECURITY_HEADERS = {
-        'X-Frame-Options': 'DENY',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer'
-      };
-      const sendJson = (obj, status = 200) => {
-        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
-        res.end(JSON.stringify(obj, null, 2));
-      };
-      const readBody = () => new Promise((resolve, reject) => {
-        const MAX_BODY_BYTES = 1_000_000;
-        const chunks = [];
-        let total = 0;
-        let settled = false;
-        let bodyTimer = null;
-        const fail = (status, message) => {
-          if (settled) return;
-          settled = true;
-          if (bodyTimer) clearTimeout(bodyTimer);
-          const err = new Error(message);
-          err.statusCode = status;
-          reject(err);
-        };
-        const done = (val) => {
-          if (settled) return;
-          settled = true;
-          if (bodyTimer) clearTimeout(bodyTimer);
-          resolve(val);
-        };
-        // 提前按 Content-Length 拒绝超限请求体
-        const declared = Number(req.headers['content-length']);
-        if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-          fail(413, '请求体过大（超过 1MB）');
-          return;
-        }
-        bodyTimer = setTimeout(() => fail(400, '请求体读取超时'), 30000);
-        req.on('data', (c) => {
-          if (settled) return;
-          const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
-          total += buf.length;
-          if (total > MAX_BODY_BYTES) {
-            req.pause();
-            fail(413, '请求体过大（超过 1MB）');
-            return;
-          }
-          chunks.push(buf);
-        });
-        req.on('end', () => {
-          if (settled) return;
-          const data = Buffer.concat(chunks).toString('utf8');
-          if (!data.trim()) { done({}); return; }
-          let parsed;
-          try { parsed = JSON.parse(data); } catch { fail(400, '请求体必须是合法 JSON'); return; }
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            fail(400, '请求体必须是 JSON 对象');
-            return;
-          }
-          done(parsed);
-        });
-        // 请求体超限/连接异常时也要结束等待，避免 handler 悬挂
-        req.on('error', () => fail(400, '请求体读取失败'));
-        req.on('aborted', () => fail(400, '请求体读取中断'));
-      });
-      // 浏览器会自动请求 /favicon.ico，且**不带控制台令牌**。若让它落到下面的鉴权分支，
-      // 每次打开控制台都会在 DevTools 里留一条 401 噪音（离线预览 fixture 早已用 204 处理，
-      // 真实服务端此前与自己的 fixture 行为不一致）。这里在任何鉴权之前直接 204 收掉。
-      if (req.method === 'GET' && (url.pathname === '/favicon.ico' || url.pathname === '/apple-touch-icon.png')) {
-        res.writeHead(204, SECURITY_HEADERS);
-        res.end();
-        return;
-      }
-      // Host 头校验（DNS rebinding 硬化）：控制台只监听 127.0.0.1，因此合法请求的 Host
-      // 只可能是 127.0.0.1 / localhost / [::1] 加本端口。攻击者用一个 TTL=0 的域名解析到
-      // 127.0.0.1 时，浏览器会把 evil.com:3100 当作同源，Origin 校验随之失效；卡住 Host
-      // 这一层后，这类请求在进入任何业务分支之前就被拒掉。
-      // 反代/端口转发场景会被一并拒绝——这是有意的（要远程访问请用 SSH 隧道并自行承担）。
-      const hostHeader = String(req.headers.host ?? '');
-      // 用**实际绑定端口**而不是配置值：测试夹具用 consolePort: 0 让系统分配端口，
-      // 配置里那个 0 不是请求里的 Host 端口。请求必然发生在 listen 之后，所以这里拿得到。
-      const boundPort = server.address()?.port ?? port;
-      const allowedHosts = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
-      if (!allowedHosts.includes(hostHeader.toLowerCase())) {
-        sendJson({ ok: false, error: `Host 头不被允许（${hostHeader || '缺失'}）：控制台只接受本机回环访问` }, 403);
-        return;
-      }
-      // 控制台鉴权：所有请求需带 x-console-token 或 ?token=
-      // 定长比较：`!==` 会在第一个不同的字符处短路，理论上可被本机进程用响应时延逐字节试探。
-      // 令牌是 192 bit 随机值且只监听回环，所以这是纵深防御而非在野漏洞。
-      const suppliedToken = String(url.searchParams.get('token') ?? req.headers['x-console-token'] ?? '');
-      const tokenMatches = (() => {
-        if (!consoleToken) return false; // 上面已拒绝空令牌；真出现也只许失败关闭，绝不 return true
-        const a = Buffer.from(suppliedToken, 'utf8');
-        const b = Buffer.from(consoleToken, 'utf8');
-        if (a.length !== b.length) return false;
-        return crypto.timingSafeEqual(a, b);
-      })();
-      if (consoleToken && !tokenMatches) {
-        if (req.method === 'GET' && url.pathname === '/') {
-          res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
-          res.end('<!doctype html><meta charset="utf-8"><title>需要令牌</title><script>const t=prompt(\'请输入控制台访问令牌\');if(t)location.href=\'/?token=\'+encodeURIComponent(t);</script>');
-        } else {
-          sendJson({ ok: false, error: '未授权：请提供控制台访问令牌' }, 401);
-        }
-        return;
-      }
-      // 智能体调用隔离（集中关卡）。
-      //
-      // 背景：控制台令牌是「管理端全权」，会话令牌是「只能动自己这个会话」。MCP 工具进程
-      // 两者都持有，所以「这次请求到底是智能体发的还是管理端发的」必须由请求自己声明。
-      // 各端点用 `if (x-agent-token && !agentTokenOk(...))` 做会话绑定校验，但那个写法在
-      // **头缺失时整条跳过** —— 而头缺失恰恰是模型没传 token 时的自然结果
-      // （旧版 mcp-snowluma-safe.js 用 `...(token ? {...} : {})` 直接省略了这个头）。
-      // 于是「漏传令牌」不是被拒绝，而是**升级成控制台全权**：典型的 confused deputy。
-      //
-      // 现在 MCP 端一律带上 x-agent-call: 1；带了令牌就必须命中某个活跃会话，
-      // 端点自己漏写校验也不会退回管理端。
-      //
-      // 但「没带令牌」的智能体调用不能一律拒绝：closed-agent（管理员私聊）模式下模型
-      // 本来就**没有**会话令牌（令牌只在 reserved2 的唤醒提示里下发），而 qq_send_group_message
-      // / qq_list_groups 等工具必须在这个模式里可用（工具描述写的也是"closed-agent 模式不需要"）。
-      // 这些端点各自按模式判定（/api/send/* 只在 closed-agent 放行；/api/images/* 在 reserved2
-      // 强制要令牌；/api/status 对智能体调用只回最小对象），所以这里把「无令牌智能体调用」
-      // 限制到这条非 v2 会话面；整个 /api/socialV2/ 前缀一概不放——那里的 token 校验全是
-      // `if (x-agent-token && …)`，放进来就等于退化成管理端全权（confused deputy）。
-      if (req.headers['x-agent-call'] !== undefined) {
-        const agentToken = req.headers['x-agent-token'];
-        const hasToken = typeof agentToken === 'string' && agentToken !== '';
-        if (hasToken && !isLiveAgentToken(agentToken)) {
-          sendJson({ ok: false, error: '未授权：智能体调用携带的会话令牌无效' }, 403);
-          return;
-        }
-        if (!hasToken) {
-          const tokenlessAgentAllowed = url.pathname === '/api/status'
-            || url.pathname.startsWith('/api/send/')
-            || url.pathname.startsWith('/api/images/');
-          if (!tokenlessAgentAllowed) {
-            sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
-            return;
-          }
-        }
-      }
-      // CSRF 防护：所有写操作必须是 application/json，且（若带 Origin）必须来自本机页面。
-      // 默认未配 consoleToken 时，这可阻止任意网页用表单/跨站请求触发
-      // /api/restart、/api/workspace/reset、/api/role 等破坏性接口。
-      if (req.method !== 'GET') {
-        const ctype = String(req.headers['content-type'] ?? '');
-        if (!ctype.toLowerCase().includes('application/json')) {
-          sendJson({ ok: false, error: '请求必须是 application/json' }, 415);
-          return;
-        }
-        const origin = req.headers['origin'];
-        if (origin) {
-          let originHost = '';
-          try { originHost = new URL(String(origin)).host; } catch {}
-          if (![`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`].includes(originHost)) {
-            sendJson({ ok: false, error: '跨站请求被拒绝' }, 403);
-            return;
-          }
-        }
-      }
+      const request = openHttpRequest(req, res, server.address()?.port ?? port, {
+        consoleTokenMatches: supplied => tokenEq(supplied, consoleToken), isLiveAgentToken
+      }, textRoutes);
+      if (!request) return;
+      const { url, sendJson, readBody, route, caller } = request;
       try {
         // 空 agent token 一律拒绝，防止 MCP 传入空字符串时被当作“管理端/无 token”绕过校验
         if (req.headers['x-agent-token'] === '') {
@@ -4486,6 +4315,11 @@ async function main() {
         // 二代模式总开关：关闭后 agent token 调用的 v2 工具全部拒绝（控制台仍可管理）
         if (cfg.socialV2?.enabled === false && req.headers['x-agent-token'] && (url.pathname.startsWith('/api/socialV2/') || url.pathname.startsWith('/api/send/') || url.pathname.startsWith('/api/images/'))) {
           sendJson({ ok: false, error: '二代模式已关闭，当前不允许执行 v2 工具' }, 403);
+          return;
+        }
+        if (route) {
+          const response = await dispatchText(route, await readBody(), caller, sendToolText);
+          sendJson(response.body, response.status);
           return;
         }
         // 管理端专用 v2 接口：带 agent token 的请求一律拒绝，防止 MCP 工具越权访问控制台功能
@@ -6571,10 +6405,6 @@ async function main() {
             updatedAt: result.entry?.updatedAt || 0,
             maxChars: initialPromptMaxChars()
           });
-          return;
-        }
-        if (req.method === 'POST' && textRoutes.has(url.pathname)) {
-          await handleTextSend(textRoutes.get(url.pathname), await readBody(), req.headers['x-agent-token'], sendJson);
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/send-poke') {

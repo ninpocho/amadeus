@@ -98,6 +98,39 @@ await test('R1 无令牌智能体调用：closed-agent 可发送/探测，v2 面
   } finally { await h.close(); }
 });
 
+await test('文本路由绑定目标会话，部分成功按逐条结果结算', async () => {
+  let calls = 0;
+  const h = await bridgeHarness({ globals: {
+    fetch: async () => {
+      calls++;
+      const body = calls === 1 ? { status: 'ok', retcode: 0, data: { message_id: 42 } }
+        : { status: 'failed', retcode: 100 };
+      return { ok: true, json: async () => body };
+    },
+  } });
+  try {
+    await withServer(h, async port => {
+      const state = h.getSocialV2State('group:456');
+      const request = { method: 'POST', token: state.agentToken, headers: { 'x-agent-call': '1' } };
+      const denied = await call(port, '/api/send/private', {
+        ...request, body: { userId: '123', message: 'fixture' }
+      });
+      assert.equal(denied.status, 403);
+      assert.equal(calls, 0);
+      const before = state.sendTimes.length;
+      const partial = await call(port, '/api/socialV2/send-message', {
+        ...request, body: { key: 'group:456', messages: ['a', 'b', 'c'], gapMode: 'fixed', gapMs: 100 }
+      });
+      assert.equal(partial.status, 500);
+      assert.deepEqual(partial.json.results.map(item => item.status), ['sent', 'failed', 'unattempted']);
+      assert.equal(partial.json.sent, 1);
+      assert.equal(calls, 3);
+      assert.equal(state.sendTimes.length, before + 1);
+      assert.equal((await call(port, '/api/status')).status, 200);
+    });
+  } finally { await h.close(); }
+});
+
 // ── R2. 分条发送失败：错误必须可读，且预占额度要回滚 ─────────────────────────
 await test('R2 send-burst 失败路径不再抛 ReferenceError，并回滚发送额度', async () => {
   const h = await bridgeHarness({

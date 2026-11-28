@@ -1,5 +1,9 @@
 # QQ 文本回复的审计与补发
 
+HTTP 入口迁移后，请从 [http.ts](../../src/bridge/http.ts) 阅读调用者识别、请求体限制和方法/路径匹配。[text-routes.ts](../../src/bridge/text-routes.ts) 在五条 POST 路由旁声明允许的调用方式，处理参数和 HTTP 响应。bridge.js 中的 sendToolText 接收已解析的命令和凭据，负责目标授权、额度和发送结果结算。未迁移的端点继续使用原处理函数。
+
+本阶段交接：重启 QQ 桥接后生效。运行 npm run test:regressions，通过本地 HTTP 检查目标绑定、部分成功时的额度和状态接口。回滚本阶段代码及对应安装清单即可恢复上一版路由。
+
 自动回复、控制台文本发送和五条文本工具路由共用发送逻辑。维护时从 bridge/text-routes.ts 的参数解析读起，随后看 bridge/qq-send.ts 的整批审计与发送顺序，最后看 bridge/onebot-client.ts 的一次 HTTP 请求。以上模块均在 src 下。bridge.js 提供会话权限、记忆和限额的运行时状态。
 
 整批内容通过审计后才发送第一条。有效会话令牌和控制台令牌触发整批拦截。主人私聊的其他敏感文本可原样发送，审计和记忆使用脱敏副本。无法逐条安全脱敏的跨消息片段以星号记录。
