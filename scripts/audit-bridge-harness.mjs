@@ -75,6 +75,7 @@ import { createStatusRoutes } from '../src/bridge/status-routes.js';
 import { createMessageRoutes } from '../src/bridge/message-routes.js';
 import { buildContextSnapshot } from '../src/context-snapshot.js';
 import { createSessionRoutes } from '../src/bridge/session-routes.js';
+import { createAllowlistRoutes } from '../src/bridge/allowlist-routes.js';
 import { isLoopbackBaseUrl } from '../src/dsh-port.js';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
 
@@ -281,7 +282,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...modelOptions,
     ...dshModelFollow,
     ...commandSpam,
-    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS,
+    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createAllowlistRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS,
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
