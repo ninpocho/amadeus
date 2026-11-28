@@ -44,8 +44,12 @@ function makeZip({ withManifest = true, extraMissing = [], corrupt = [], version
     fs.writeFileSync(path.join(src, 'release', 'install-manifest.json'), JSON.stringify({ schemaVersion: 1, version, files }));
   }
   const zip = path.join(base, 'pkg.zip');
+  fs.rmSync(zip, { force: true });
+  // GitHub source archives include the repository directory as their first component.
   execFileSync('powershell', ['-NoProfile', '-Command',
-    `Compress-Archive -Path '${src}' -DestinationPath '${zip}' -Force`], { windowsHide: true });
+    'Add-Type -AssemblyName System.IO.Compression.FileSystem; ' +
+    '[IO.Compression.ZipFile]::CreateFromDirectory($env:FIXTURE_SRC, $env:FIXTURE_ZIP, "Optimal", $true)'],
+  { windowsHide: true, env: { ...process.env, FIXTURE_SRC: src, FIXTURE_ZIP: zip } });
   return fs.readFileSync(zip);
 }
 
