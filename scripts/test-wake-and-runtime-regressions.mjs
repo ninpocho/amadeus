@@ -176,9 +176,6 @@ console.log('## 9. 本地判断（免费漏斗）')
 
   const bridge = read('src/bridge.js')
   ok(bridge.includes("from './wake-filter.js'"), 'bridge 引入本地判断模块')
-  ok(/function evaluateLocalWakeFilterV2\(/.test(bridge), '有 evaluateLocalWakeFilterV2')
-  ok(/const gate = evaluateLocalWakeFilterV2\(/.test(bridge), '唤醒调度前真的调了它')
-  ok(/if \(gate\.blocked && !gate\.dryRun\)/.test(bridge), 'dry-run 时只统计不拦')
   ok(bridge.includes('/api/socialV2/local-filter'), '有统计接口给设置页看')
   ok(bridge.includes("'/api/socialV2/local-filter']"), 'local-filter 只能控制台调（agent token 拒绝，避免跨群统计泄露）')
 

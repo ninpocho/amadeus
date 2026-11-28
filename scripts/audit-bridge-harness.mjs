@@ -12,6 +12,7 @@ import * as markdown from '../src/md-to-plain.js';
 import * as sensitive from '../src/sensitive.js';
 import * as wait from '../src/v2-wait.js';
 import * as safeFetch from '../src/safe-fetch.js';
+import * as groupParticipation from '../src/conversation-policy/group-participation.js';
 import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
 import * as selfIdentity from '../src/self-identity.js';
@@ -271,7 +272,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     isLoopbackBaseUrl,
     probeDshBaseUrl: async () => true,
     discoverDshBaseUrl: async () => null,
-    ...markdown, ...sensitive, ...wait, ...safeFetch, ...inbound, ...forward, ...selfIdentity, ...slang, ...sticker,
+    ...markdown, ...sensitive, ...wait, ...safeFetch, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...fishGuard, ...tokenGuard,
     ...qqAt,
     ...modelOptions,

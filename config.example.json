@@ -115,6 +115,7 @@
     "在吗"
   ],
   "socialV2": {
+    "groupParticipation": { "dailyLimit": 10, "wakeBlacklist": [], "initialPercent": 20, "incrementPercent": 5, "groups": {} },
     "enabled": true,
     "ignoreSpamCommands": true,
     "autoReplyCheckMs": 30000,

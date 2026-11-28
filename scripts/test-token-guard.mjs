@@ -126,8 +126,8 @@ assert.ok(bridge.includes('directBypassGap'), '桥接没有接 directBypassGap')
 assert.ok(bridge.includes('directWake'), '桥接没有识别直呼唤醒');
 const guardSource = fs.readFileSync(new URL('../src/token-guard.js', import.meta.url), 'utf8');
 assert.ok(guardSource.includes('directBypassDay'), '守卫没有 directBypassDay 开关');
-const wakeFish = bridge.indexOf('const fishWake = evaluateConversationFishGuard');
-const wakeToken = bridge.indexOf('const tokenWake = tokenGuardWakeBlock');
+const wakeFish = bridge.indexOf('const fishWake =');
+const wakeToken = bridge.indexOf('const tokenWake =');
 assert.ok(wakeFish >= 0 && wakeToken > wakeFish, '唤醒顺序必须是鱼群守则 → Token 防爆破');
 assert.ok((bridge.match(/fishGuardSendBlock\(key, st\)/g) || []).length >= 4, '发送前的鱼群守则接线不足');
 assert.ok((bridge.match(/tokenGuardSendBlock\(key, st/g) || []).length >= 4, '发送前的 Token 防爆破接线不足');

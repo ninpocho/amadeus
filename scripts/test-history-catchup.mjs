@@ -156,7 +156,7 @@ try {
   assert.equal(result.self, 1, '应补回 1 条自己以前发的消息');
   assert.equal(result.total, 3);
   const groupResult = result.results.find((item) => item.key === GROUP);
-  assert.equal(groupResult?.wakeScheduled, true, '开启 wake 时应安排一次 history 唤醒');
+  assert.equal(groupResult?.wakeScheduled, false, '补历史只更新群聊上下文');
 
   const st = h.getSocialV2State(GROUP);
   assert.equal(st.unread.length, 2, '只把群友消息放进未读');
@@ -169,7 +169,7 @@ try {
   assert.equal(st.recentMessages.some((m) => m.messageId === '9000'), false, '水位之前的旧消息不得入库');
   // 水位推进到「本次看到的最新历史消息」（含被黑名单过滤的那条），避免下次反复拉同一段。
   assert.equal(st.lastHistoryMessageTime, Math.floor((now - 60_000) / 1000) * 1000, '水位推进到本次最新历史消息');
-  assert.ok(st.pendingWakeTimer, '应有一个待发送的 history 唤醒');
+  assert.equal(st.pendingWakeTimer, null, '群历史消息不能触发实时参与');
 
   // 快照与唤醒提示必须让模型看出这是历史消息。
   const snapshot = h.buildWakeSnapshotV2(GROUP);

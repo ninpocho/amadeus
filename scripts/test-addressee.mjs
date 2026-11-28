@@ -1,8 +1,6 @@
 // 唤醒指向判定：@别人 / 引用别人 / 另一只 bot 说话 都不算在叫她；
 // question 改成 strict：先看指向，再要求"对话还挂在她身上"。
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   asksMeDirectly,
   normalizeQuestionConfig,
@@ -95,18 +93,5 @@ assert.equal(normalizeQuestionConfig({ questionConvWindowMs: 10 }).convWindowMs,
 assert.equal(normalizeQuestionConfig({ questionConvWindowMs: 9_999_999 }).convWindowMs, 3_600_000, '窗口上限 1 小时');
 assert.equal(normalizeQuestionConfig({ respectOtherAddressee: false }).respectOtherAddressee, false);
 assert.equal(normalizeQuestionConfig({ ignorePeerBots: false }).ignorePeerBots, false);
-
-// ── bridge 接线（防止只改模块不接线）────────────────────────────────────────
-const bridge = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
-assert.ok(bridge.includes("from './addressee.js'"), 'bridge 必须 import addressee');
-assert.ok(bridge.includes('resolveDirection({'), 'bridge 必须调用 resolveDirection');
-assert.ok(bridge.includes('normalizeQuestionConfig(cfg.socialV2?.wake'), 'question 配置必须从 socialV2.wake 读');
-assert.ok(bridge.includes('asksMeDirectly(plainContent, turn)'), 'strict 必须走 asksMeDirectly');
-assert.ok(bridge.includes('quoteTargetIsOther: quoteTarget.isOther'), '引用别人要传给唤醒判定');
-assert.ok(bridge.includes('senderIsFish,'), '另一只 bot 的标记要传给唤醒判定');
-assert.ok(!bridge.includes("if (!large && tr.question && isDirectedAtAi(plainContent)) return 'question';"),
-  '旧的宽启发式必须删掉');
-assert.ok(bridge.includes("questionCfg.ignorePeerBots && direction.reason === 'peer-bot'"),
-  'peer-bot 一票否决必须在 anyMessage 之前');
 
 console.log('✅ 唤醒指向判定（addressee）通过');

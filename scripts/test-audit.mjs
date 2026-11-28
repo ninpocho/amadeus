@@ -227,6 +227,7 @@ const tests = [
   'test-wake-policy.mjs',
   // 唤醒指向：@别人 / 引用别人 / 另一只 bot 说话不叫醒；question 走 strict。
   'test-addressee.mjs',
+  'test-group-participation.mjs',
   // 独白看门狗：5 分钟只有她说话且没人回 → 暂停自动唤醒 + 告警。
   'test-monologue-guard.mjs',
   // 群分层：小群积极、大群严格、手动覆盖、设置页。

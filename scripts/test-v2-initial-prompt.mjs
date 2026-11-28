@@ -115,6 +115,7 @@ await test('初始提示词只出现在 bootstrap 唤醒，且只给配置的那
     assert.ok(bootstrap.includes('仅本次首次唤醒参考'), '注入段要说明只在首次唤醒参考');
     assert.ok(bootstrap.includes('不是群友发的消息'), '要告诉 AI 这不是群友发言（防提示注入误读）');
 
+    h.getSocialV2State('group:456').bootstrapSent = true;
     for (const reason of ['question', 'atMention', 'timeout', 'replyCheck', 'proactiveCheck', 'poke', 'admin', 'keyword:小鲸鱼']) {
       assert.ok(!h.buildWakePromptV2('group:456', reason).includes(ENV_TEXT), `${reason} 唤醒不得重复注入初始提示词`);
     }
@@ -260,7 +261,7 @@ await test('端到端：群消息进线触发的首次唤醒，投递给 DSH 的
       self_id: 999,
       user_id: 123,
       message_id: 4242,
-      message: [{ type: 'text', data: { text: '大家好' } }],
+      message: [{ type: 'at', data: { qq: 999 } }, { type: 'text', data: { text: '大家好' } }],
       raw_message: '大家好',
       sender: { nickname: '测试群友', card: '测试群友' }
     };
@@ -268,7 +269,7 @@ await test('端到端：群消息进线触发的首次唤醒，投递给 DSH 的
     for (let i = 0; i < 100 && !h.calls.prompts.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(h.calls.prompts.length, 1, '首条消息应触发恰好一次 bootstrap 唤醒');
     const delivered = h.calls.prompts[0].content.map((c) => String(c?.text ?? '')).join('\n');
-    assert.ok(delivered.includes('【引导唤醒】'), '首次唤醒走的是 bootstrap 文案');
+    assert.ok(delivered.includes('【群内点名】'), '点名唤醒应要求回复');
     assert.ok(delivered.includes(ENV_TEXT), 'bootstrap prompt 必须带操作者预写的环境说明');
 
     // 第二条消息（非首次唤醒）不得再注入

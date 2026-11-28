@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { groupMessageWake, newGroupActivity, noteGroupSpeech } from '../src/conversation-policy/group-participation.js';
+import { bridgeHarness } from './audit-bridge-harness.mjs';
+
+const now = new Date(2026, 10, 28, 12).getTime();
+const state = newGroupActivity();
+const config = { wakeBlacklist: ['99'], groups: { '88': { initialPercent: 0, incrementPercent: 100 } } };
+const decide = (sender, at = false, time = now, group = '77') =>
+  groupMessageWake(group, sender, sender === '1', at, state, config, time, () => 0.22);
+assert.equal(decide('99', true), null);
+assert.equal(decide('2'), null);
+assert.equal(decide('3'), 'probability');
+assert.equal(decide('3', false, now + 300_000), null);
+assert.equal(decide('3', false, now + 600_000, '88'), null);
+assert.equal(decide('2', false, now + 600_000, '88'), 'probability');
+for (let i = 0; i < 9; i++) noteGroupSpeech(state, now, true);
+assert.equal(decide('3'), null);
+assert.equal(decide('3', true), 'atMention');
+noteGroupSpeech(state, now, true);
+assert.equal(decide('3', true), null);
+assert.equal(decide('1', true), 'ownerMention');
+assert.equal(decide('3', true, now + 86_400_000), 'atMention');
+
+const h = await bridgeHarness({ config: { socialV2: { groupParticipation: config } } });
+try {
+  const event = { user_id: 99, self_id: 17, group_id: 456, message_id: 1,
+    message: [{ type: 'at', data: { qq: 17 } }] };
+  await h.handleIncoming('group', 456, event, h.cfg);
+  const st = h.getSocialV2State('group:456');
+  assert.equal(st.unread.length, 1);
+  assert.equal(st.pendingWakeTimer, null);
+  await h.handleIncoming('group', 456, { ...event, user_id: 42, message_id: 2 }, h.cfg);
+  assert.equal(st.pendingWakeReason, 'atMention');
+  await h.handleIncoming('group', 456, { ...event, user_id: h.cfg.ownerQQ, message_id: 3 }, h.cfg);
+  assert.equal(st.pendingWakeReason, 'ownerMention');
+  clearTimeout(st.pendingWakeTimer);
+  st.pendingWakeTimer = null;
+  await h.deliverPrompt('group:456', '', { wakeReason: 'atMention' });
+  h.recordSentMessagesV2('group:456', ['one', 'two']);
+  h.recordSentMessagesV2('group:456', ['three']);
+  assert.equal(st.groupActivity.rounds, 1);
+  await h.deliverPrompt('group:456', '', { wakeReason: 'ownerMention' });
+  h.recordSentMessagesV2('group:456', ['owner reply']);
+  assert.equal(st.groupActivity.rounds, 1);
+  assert.ok(st.groupActivity.cooldownUntil > Date.now());
+} finally { await h.close(); }
+console.log('群聊参与策略通过');
