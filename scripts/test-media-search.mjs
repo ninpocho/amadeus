@@ -73,6 +73,19 @@ await test('入站解析区分引用与正文，并按消息 ID 和序号索引�
   } finally { await h.close(); }
 });
 
+await test('私聊事件缺少 self_id 时仍投递只引用机器人的消息', async () => {
+  const h = await bridgeHarness();
+  try {
+    h.setSelfIdentity('bot', '17');
+    h.bot.getMessage = async () => ({ sender: { user_id: 17, nickname: 'bot' }, message: '上一条回复' });
+    await h.handleIncoming('private', 123, {
+      user_id: 123, message_id: 82, message: [{ type: 'reply', data: { id: 10 } }],
+    }, h.cfg);
+    assert.equal(h.calls.prompts.length, 1);
+    assert.match(h.calls.prompts[0].content[0].text, /引用 bot：上一条回复/);
+  } finally { await h.close(); }
+});
+
 await test('解析引用期间撤白名单或重置私聊会丢弃在途消息', async () => {
   const h = await bridgeHarness();
   try {

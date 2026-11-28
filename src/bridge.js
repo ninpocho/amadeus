@@ -11709,8 +11709,7 @@ async function main() {
         replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
         return null;
       }
-      // 消息归属校验：防止跨会话读取其他群/私聊消息。
-      // 若网关返回的 raw 对象连归属字段都缺失，则视为无法确认归属，拒绝返回内容。
+      // 群引用按群号校验，私聊引用按消息来源和发送者校验。
       if (kind === 'group') {
         const rawGroup = raw.group_id ?? raw.groupId;
         if (rawGroup == null) {
@@ -11724,7 +11723,7 @@ async function main() {
       } else {
         const rawUser = raw.user_id ?? raw.userId ?? raw.sender?.user_id;
         const rawGroup = raw.group_id ?? raw.groupId;
-        // 私聊消息必须同时满足：没有群归属，且发送者匹配。防止用群消息 id 跨会话读取。
+        // 私聊只接受来自当前联系人或机器人本人的私聊消息。
         if (rawGroup != null) {
           replyInfoCache.set(cacheKey, { info: null, ts: Date.now() });
           return null;
@@ -13162,8 +13161,7 @@ async function main() {
       logThrottled(`unauth:${key}`, 10 * 60_000, `忽略未授权会话 ${key}（通道 ${conversationMode(key)}，来自 ${event.user_id}；同类日志 10 分钟内只记一次）`);
       return;
     }
-    // 人的黑名单（deny.users）：**在一切副作用之前**返回 —— 不入库、不进上下文、
-    // 不写记忆卡、不计鱼群、不触发唤醒。放在后面任何一处都等于「他还能叫醒你」。
+    // 在解析和记录消息之前应用发送者黑名单。
     if (senderBlocked(event.user_id, cfg.deny?.users)) {
       appendActivity(`${key} [黑名单] 忽略 ${String(event.user_id)} 的消息（deny.users）`);
       log(`[黑名单] 忽略 ${key} 来自 ${event.user_id} 的消息（deny.users）`);
@@ -13172,11 +13170,11 @@ async function main() {
     const { textContent, plainContent, mediaList, messageRef, refsToStore, messageId,
       senderId, senderName, quoteTarget, at, forwardIds } = await parseInboundMessage(event, selfUserId, {
       resolveAtName: kind === 'group' ? qq => resolveGroupMemberName(event.group_id, qq) : null,
-      resolveReply: messageId => resolveReplyInfo(kind, id, messageId, event.self_id),
+      resolveReply: messageId => resolveReplyInfo(kind, id, messageId, event.self_id ?? selfUserId),
     });
     const quoteTargetIsSelf = quoteTarget.isSelf;
+    // 引用和群名片查询可能挂起，写入前复查准入权限和会话代次。
     if (!isSessionAllowed(key)) {
-      // 2026-11-27 用户定：别人私聊 → 静默丢弃；非白名单群 → 静默丢弃。不留任何回复。
       logThrottled(`drop:${key}`, 10 * 60_000, `[通道] 丢弃 ${key}（不是主人私聊、也不在白名单群）`);
       return;
     }
@@ -13195,8 +13193,7 @@ async function main() {
         mediaByRef.delete(oldestKey);
       }
     }
-    // 任何入站消息（含纯图片/表情/引用）都先记「谁在说话」，且必须在下面的空文本过滤之前：
-    // 语音触发判定只认这条记录，漏记就等于给"换个人来喊"留了后门。
+    // 语音触发使用最近发言者，纯媒体和纯引用消息也计入。
     {
       const isOwnerMsg = String(event.user_id) === String(cfg.ownerQQ ?? '');
       const now = Date.now();

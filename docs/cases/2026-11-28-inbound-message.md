@@ -6,4 +6,6 @@ SnowLuma 回调进入 `handleIncoming` 后，桥接检查通道和发送者，�
 
 ## 发布交接
 
+主人在私聊中只引用机器人原话时，OneBot 事件可能省略 `self_id`。引用查询和引用目标判断都按 `event.self_id ?? selfUserId` 识别机器人。过去查询只读取事件字段，导致引用未通过归属校验，随后空正文过滤丢弃了整条消息。回归用例从 `handleIncoming` 进入，检查 DSH 收到一次投递且内容包含引用原文。
+
 重启 QQ 桥接加载新模块。用 `node scripts/test-media-search.mjs` 验证引用与媒体索引及上述两种时序，再运行 `npm run build:bridge`、`npm run test:regressions`、`npm run test:audit` 和 `node scripts/test-release-manifest.mjs`。回滚时撤销本阶段安装清单和实现提交。联调使用模拟 QQ 和 DSH。
