@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "version": "0.8.9",
   "source": "git:HEAD",
-  "generatedAt": "2026-11-28T10:17:37.702Z",
+  "generatedAt": "2026-11-28T10:30:03.440Z",
   "files": {
     ".gitignore": "7999eeae654e6f1e9fd6565ea48496ffd32b2f5fbf657ac8e03f5c659e8584cd",
     ".npmrc": "a093bb2fed59d699b7f9a62a5203cc196054c624e9c39c6d908c9e7db5dd2464",
@@ -30,7 +30,7 @@
     "docs/cases/2026-11-28-qq-text-send.md": "bf4a75d0223bd26685a73ceae3569f0895d2760880c0cb22ed14895412645315",
     "docs/cases/2026-11-28-remove-dead-subsystems.md": "508ff3b0323d2f3dba21accdc00657389b90fec3c636d2d55708c9302bba99a4",
     "docs/cases/2026-11-28-session-lifecycle.md": "464dc98d8dd7244c98e011f9554be51b2aafd591285df76e59d3068116229f44",
-    "docs/cases/README.md": "ad6256255384276593f5e8a2b8a8153a7fcefc544a33bab1f0900e65259fd693",
+    "docs/cases/README.md": "705f932caca0cd57eddaebd9106f7daba12a2ccfa7770c216043b9315772dab4",
     "docs/cases/_TEMPLATE.md": "c5428d04fd9cdbdf11530dc345ef2979fc927c11fd2aa292cf45dd8c111066b6",
     "docs/guides/AGENT-INSTALL-PROMPT.md": "3a9851c1174086a96f42a84f3fadd1c7250a1832b233c2b04c5bfc5aceab26be",
     "docs/guides/AGENT-TOOLS-AND-PRESETS.md": "5357110c73867ff2265300297d3b895844b79b4ed0b3cbc9a84dc7c3af010f38",
