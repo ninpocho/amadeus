@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "version": "0.8.9",
   "source": "git:HEAD",
-  "generatedAt": "2026-11-28T15:30:50.459Z",
+  "generatedAt": "2026-11-28T15:42:35.977Z",
   "files": {
-    ".github/workflows/ci.yml": "0cfa1e8b5d1e9eefb4d75d39a96dcfc6636df462783b488ba063afaa1ecdb78d",
+    ".github/workflows/ci.yml": "0ab75fb584205404a1715159493843134308fd8d1d7c22a6ffdafa510bf76e78",
     ".gitignore": "7999eeae654e6f1e9fd6565ea48496ffd32b2f5fbf657ac8e03f5c659e8584cd",
     ".npmrc": "a093bb2fed59d699b7f9a62a5203cc196054c624e9c39c6d908c9e7db5dd2464",
     "AGENTS.md": "b04b7efcffac7b70efb11b8b86dbb882f01d93c77a8cf486ea7c325821a3c40b",
