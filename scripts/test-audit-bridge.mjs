@@ -422,7 +422,9 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
       assert.equal(res.status, 200);
       assert.ok(Array.isArray(JSON.parse(res.body)[name]));
     }
-    assert.ok('ownerQQ' in JSON.parse((await call('/api/status', 'GET', adminOnly)).body));
+    const consoleStatus = JSON.parse((await call('/api/status', 'GET', adminOnly)).body);
+    assert.ok('ownerQQ' in consoleStatus);
+    assert.ok(consoleStatus.snowluma, '控制台应包含上游健康快照');
     // 同一批管理端点，管理员（仅控制台令牌）应可正常访问
     const adminOk = await call('/api/dsh/model', 'GET', adminOnly);
     assert.equal(adminOk.status, 200, '管理员应能访问 /api/dsh/model');
