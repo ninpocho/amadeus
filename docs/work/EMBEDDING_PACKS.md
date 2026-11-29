@@ -1,19 +1,19 @@
 # Embedding 包：模型 / 运行时 / 云端，按需安装
 
 > 状态：核心/插件/API/UI/runtime 已实现（2026-11-04）。runtime 自带 Ollama CPU 运行时，模型包安装后自动 `ollama create` 注册；bge-small、qwen3、bge-m3 在本机无系统 Ollama 的情况下完成安装/选择/启动/检索验收；干净 Windows VM 待跑。
-> 目标：SurfCore 本体**不打包**模型权重、不打包 Python/Ollama 运行时；像语音包一样按需安装、独立升级、可卸载。
+> 目标：Amadeus 本体**不打包**模型权重、不打包 Python/Ollama 运行时；像语音包一样按需安装、独立升级、可卸载。
 
-## 1. 为什么不能塞进 SurfCore
+## 1. 为什么不能塞进 Amadeus
 
 | 东西 | 体积 | 放进本体的问题 |
 | --- | --- | --- |
 | bge-small-zh-v1.5 | ~48 MB | 小，但会让「不装向量记忆」的用户也下载 |
 | qwen3-embedding-0.6b | ~639 MB | 更新包翻倍，流量/安装时间不可接受 |
 | bge-m3 | ~1.2 GB | 同上；低配机器根本用不到 |
-| Embedding 运行时 | 几十~几百 MB | Python/Ollama 依赖，跟 SurfCore 版本解耦 |
+| Embedding 运行时 | 几十~几百 MB | Python/Ollama 依赖，跟 Amadeus 版本解耦 |
 | 云端 provider | 0 权重 | 只是 endpoint/model/space + key，不该占包体 |
 
-SurfCore 主体只保留：**适配器代码 + 包目录 + 安装器 UI/API**。模型、运行时、云端配置都走 `state/embedding-packs/`。
+Amadeus 主体只保留：**适配器代码 + 包目录 + 安装器 UI/API**。模型、运行时、云端配置都走 `state/embedding-packs/`。
 
 ## 2. 三类包
 
@@ -23,7 +23,7 @@ SurfCore 主体只保留：**适配器代码 + 包目录 + 安装器 UI/API**。
 | `model` | 一个 GGUF/模型文件 + `pack.json` | 48 MB / 639 MB / 1.2 GB | 至少装一个本地模型，或只用云端 |
 | `cloud` | 无权重；endpoint/model/space 模板 + key 输入 | <1 MB | 可选 |
 
-> 云端模型不是权重包：它只是「provider 预设 + 密钥」。不要把云端模型名/密钥写进 SurfCore 本体。
+> 云端模型不是权重包：它只是「provider 预设 + 密钥」。不要把云端模型名/密钥写进 Amadeus 本体。
 
 ## 3. 目录
 
@@ -50,8 +50,8 @@ state/embedding-packs/
     config.json          ← endpoint/model/space；key 单独存，ACL 限制
 ```
 
-- 与 SurfCore 安装目录分离；`release/install-manifest.json` **不包含**这些文件；
-- SurfCore 自动更新**不碰** `state/embedding-packs/`；
+- 与 Amadeus 安装目录分离；`release/install-manifest.json` **不包含**这些文件；
+- Amadeus 自动更新**不碰** `state/embedding-packs/`；
 - 卸载 = rename 到 `_quarantine/`，不硬删。
 
 ## 4. `pack.json` 契约
@@ -112,9 +112,9 @@ state/embedding-packs/
   - `active`：当前启用的服务商；
   - `providers.<id>`：每个服务商各自的 endpoint / model / modelSpace / allowRemote / apiKey；
   - 四个 tab 可分别保存，顶部单选切换启用；旧单份配置读取时会自动迁移；
-- API key **不写进 SurfCore 本体**，只在本机 `state/embedding-packs/cloud/config.json`（mode 0600），UI 只显示掩码；
+- API key **不写进 Amadeus 本体**，只在本机 `state/embedding-packs/cloud/config.json`（mode 0600），UI 只显示掩码；
 - 安装时必须显示「记忆正文会出机」的隐私警告；
-- 云端 provider 仍需 runtime（如果走 `surfcore-embedding`）；若以后 SurfCore 直连 HTTPS，可去掉 runtime 依赖，但 key 存储/ACL 要单独设计；
+- 云端 provider 仍需 runtime（如果走 `surfcore-embedding`）；若以后 Amadeus 直连 HTTPS，可去掉 runtime 依赖，但 key 存储/ACL 要单独设计；
 - 真实 key 验证是发布前门禁，mock 不算。
 
 ### 普通用户配置步骤
@@ -161,9 +161,9 @@ modelSpace qwen3.7-text-embedding-flash@cloud-v1
 维度以「测试服务」自检为准，不要手写未确认的维度。
 这组使用千问AI平台的 API Key；百炼 Key 和它不通用。
 
-## 7. 和 SurfCore 更新的关系
+## 7. 和 Amadeus 更新的关系
 
-- SurfCore 更新包只带：`src/vector-memory.js`、插件、包目录/安装器；
+- Amadeus 更新包只带：`src/vector-memory.js`、插件、包目录/安装器；
 - `install-manifest.json` 校验不包含 `state/embedding-packs/`；
 - 包升级独立：新版本装到新目录，旧的保留；设置页切换/回滚；
 - 语音包遵循同样纪律（见 [`SUBSYSTEM-VOICE.md`](SUBSYSTEM-VOICE.md)）：**不自动更新、不进安装清单**。

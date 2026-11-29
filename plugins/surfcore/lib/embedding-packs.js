@@ -1,5 +1,5 @@
 // Embedding 包管理（插件侧）：下载/解压/安装/卸载/启动/停止/选择/云端配置。
-// 权重和运行时都不在 SurfCore 本体；安装到 state/embedding-packs/。
+// 权重和运行时都不在 Amadeus 本体；安装到 state/embedding-packs/。
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -672,7 +672,7 @@ export async function testEmbeddingPack() {
     // 不能只查 /health：进程活着不代表模型能编码。这里真的跑一条短文本。
     const result = await embedTexts({
       config: { ...effective, timeoutMs: Math.max(Number(effective.timeoutMs) || 0, 60_000) },
-      texts: ['SurfCore embedding self-test'],
+      texts: ['Amadeus embedding self-test'],
     });
     const vector = result.vectors?.[0];
     if (!vector?.length) return makeError('vector.self-test-failed', 'Embedding 自检没有返回向量', '查看 runtime service.log');

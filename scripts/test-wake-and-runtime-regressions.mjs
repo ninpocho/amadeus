@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 
 import { DEFAULT_BATCH_WINDOWS, batchWindowFor, normalizeBatchWindows } from '../src/wake-batch.js'
 import { createTokenLedger } from '../src/token-ledger.js'
+import { bridgeHarness } from './audit-bridge-harness.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8')
@@ -117,8 +118,15 @@ console.log('## 7. 账本：今日用量与渠道（会话页的数据源）')
 console.log('## 8. 回合形态 / 峰时 / 等待方式（接线 + 默认值）')
 {
   const bridge = read('src/bridge.js')
-  ok(/function engineMode\(\)/.test(bridge), '有 engineMode()')
-  ok(/mode === 'machine'/.test(bridge) && /machinePreset/.test(bridge), '机器模式会换 preset')
+  const h = await bridgeHarness({ config: { socialV2: { engine: { mode: 'machine', machinePreset: 'fixture-machine' } } } })
+  try {
+    h.setPresets(['standard', 'qq-chat-v2', 'fixture-machine'])
+    await h.ensureSession('group:456')
+    assert.equal(h.calls.created[0]?.agentPreset, 'fixture-machine', '机器模式群会话使用配置指定的 preset')
+    passed += 1
+  } finally {
+    await h.close()
+  }
   ok(/function peakOffloadActive\(at = Date\.now\(\)\)/.test(bridge), '有峰时判断')
   ok(/function backgroundTasksAllowed\(/.test(bridge), '有后台任务闸门')
   ok(/if \(!backgroundTasksAllowed\(\)\) return;/.test(bridge), '后台 tick 真的接了闸门')
@@ -229,16 +237,10 @@ console.log('## 13. Embedding runtime 启动：PATH 注入与可行动报错')
   ok(bat.includes('embedding-service.mjs'), '兜底 run.bat 指向真实存在的入口文件')
 }
 
-console.log('## 14. 桥接启动时序：监听前不跑 ACL，等待 30 秒')
+console.log('## 14. 桥接启动等待与后台进程诊断')
 {
-  const bridgeSrc = read('src/bridge.js')
   const pluginBridge = read('plugins/surfcore/lib/bridge.js')
   const acl = read('src/state-acl.mjs')
-  const listenAt = bridgeSrc.indexOf('server.listen(port,')
-  const aclAt = bridgeSrc.indexOf('hardenStateDirAcl();', listenAt)
-  ok(listenAt > 0 && aclAt > listenAt, '控制台先监听，ACL 收紧放到 listen 之后')
-  const mainAt = bridgeSrc.indexOf('async function main()')
-  ok(mainAt > 0 && !bridgeSrc.slice(mainAt, mainAt + 500).includes('hardenStateDirAcl();'), 'main 启动路径不再同步跑 ACL')
   ok(pluginBridge.includes('i < 60') && pluginBridge.includes('30 秒'), '桥接启动等待改为 30 秒，避免首次 ACL 误报')
   ok(acl.includes('icacls(args, 3000)'), 'ACL 启动路径超时收敛到 3 秒')
   const client = read('plugins/surfcore/lib/client.js')

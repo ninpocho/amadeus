@@ -1,5 +1,6 @@
-export const GROUP_PERSONA_SECTION = 'surfcore:qq-group-persona';
-export const GROUP_PERSONA_HEALTH_PATH = '/dsh-surfcore/health';
+export const QQ_PERSONA_SECTION = 'surfcore:qq-persona';
+export const QQ_PERSONA_HEALTH_PATH = '/dsh-surfcore/health';
+export const QQ_PERSONA_KEY_HEADER = 'x-surfcore-persona-key';
 
 export function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -27,7 +28,7 @@ export function groupPresetName(config: Record<string, unknown>): string {
   return String(preset || (config.agentPreset ?? 'qq-chat')).trim();
 }
 
-export function groupPersonaBinding(
+export function qqPersonaBinding(
   state: unknown,
   config: Record<string, unknown>,
   sessionId: string,
@@ -40,37 +41,47 @@ export function groupPersonaBinding(
   const matches = Object.keys(sessions).filter(key => sessions[key] === sessionId);
   if (matches.length !== 1) return undefined;
   const key = matches[0];
-  const group = /^group:(\d+)$/.exec(key);
-  if (!group || !groupAllowed(String(Number(group[1])), config)) return undefined;
-
   const fingerprint = policy[key];
   if (typeof fingerprint !== 'string') return undefined;
   let parsed: unknown;
   try { parsed = JSON.parse(fingerprint); } catch { return undefined; }
-  if (!Array.isArray(parsed) || parsed[0] !== 'group' || !parsed[1] || parsed[1] !== groupPresetName(config)) return undefined;
-  if (preset !== undefined && preset !== parsed[1]) return undefined;
-
-  return { key, enabled: record(data?.groupPersonaSessions)?.[key] === sessionId };
+  if (!Array.isArray(parsed) || typeof parsed[1] !== 'string') return undefined;
+  const group = /^group:(\d+)$/.exec(key);
+  if (group) {
+    if (!groupAllowed(String(Number(group[1])), config) || parsed[0] !== 'group'
+      || !parsed[1] || parsed[1] !== groupPresetName(config)
+      || (preset !== undefined && preset !== parsed[1])) return undefined;
+    return { key, channel: 'group' as const };
+  }
+  const owner = Number(String(config.ownerQQ ?? '').trim());
+  if (Number.isSafeInteger(owner) && owner > 0 && key === `private:${owner}`
+    && parsed[0] === 'owner-private' && !ids(record(config.deny)?.users).includes(String(owner))) {
+    return { key, channel: 'owner-private' as const };
+  }
+  return undefined;
 }
 
-export async function probeGroupPersona(
+export async function probeQqPersona(
   baseUrl: string,
   sessionId: string,
   key: string,
   fetchImpl: (url: URL, init: RequestInit) => Promise<Response>,
-): Promise<{ enabled: boolean } | undefined> {
-  const url = new URL(GROUP_PERSONA_HEALTH_PATH, baseUrl);
-  url.searchParams.set('groupPersonaSession', sessionId);
+): Promise<boolean> {
+  const url = new URL(QQ_PERSONA_HEALTH_PATH, baseUrl);
+  url.searchParams.set('personaSession', sessionId);
   try {
-    const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(1500) });
+    const response = await fetchImpl(url, {
+      headers: { [QQ_PERSONA_KEY_HEADER]: key },
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
+    });
     if (!response.ok) {
       await response.body?.cancel();
-      return undefined;
+      return false;
     }
     const body = record(await response.json());
-    if (body?.groupPersonaSection === GROUP_PERSONA_SECTION && body.groupPersonaKey === key
-      && typeof body.groupPersonaEnabled === 'boolean') return { enabled: body.groupPersonaEnabled };
+    return body?.personaSection === QQ_PERSONA_SECTION && body.personaReady === true;
   } catch {
-    return undefined;
+    return false;
   }
 }

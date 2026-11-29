@@ -1,5 +1,5 @@
-// SurfCore Embedding Runtime（Node 版，无 Python/Ollama 之外依赖）
-// 对 SurfCore 暴露 /health /v1/models /v1/embeddings /v1/status；
+// Amadeus Embedding Runtime（Node 版，无 Python/Ollama 之外依赖）
+// 对 Amadeus 暴露 /health /v1/models /v1/embeddings /v1/status；
 // 本地走 Ollama /api/embed，云端走 OpenAI 兼容 endpoint。
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';

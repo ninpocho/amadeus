@@ -3,7 +3,7 @@
 | 组件 | 职责与代码入口 |
 | --- | --- |
 | SnowLuma | 外部 QQ 运行时，通过 OneBot 提供事件和发送动作。[连接配置](../../src/snowluma-conn.js) |
-| SurfCore 桥接进程 | `npm start` 启动桥接。QQ 事件回调、会话映射、唤醒、HTTP 路由、出站检查都在[桥接入口](../../src/bridge.js)。 |
+| Amadeus 桥接进程 | `npm start` 启动桥接。QQ 事件回调、会话映射、唤醒、HTTP 路由、出站检查都在[桥接入口](../../src/bridge.js)。 |
 | DSH 宿主和插件 | DSH 执行 agent 回合，插件提供设置并应用会话权限。[DSH 客户端](../../src/dsh-client.js) · [插件注册](../../plugins/surfcore/cordis.patch.yml) |
 | QQ MCP 工具 | DSH 通过 stdio 调用工具。群聊 agent 的发送工具把请求交给桥接，再由桥接调用 SnowLuma。[工具实现](../../src/mcp-snowluma-safe.js) |
 

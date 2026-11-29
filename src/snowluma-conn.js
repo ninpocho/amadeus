@@ -13,6 +13,7 @@
 //   3) SnowLuma config 目录下所有 onebot_*.json 里的 HTTP token（真实来源）
 //
 // 这样换账号后无需手改任何配置，工具自动跟上。
+import { updateConfig } from './bridge/fs-store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -193,42 +194,28 @@ export async function discoverSnowLumaConnection({
  * 既有调用方与测试按这个形状断言（重构时改成 changed 曾把测试打红）。
  */
 export function persistToken(cfgPath, newToken) {
-  let text = fs.readFileSync(cfgPath, 'utf8');
-  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-  const old = String(JSON.parse(text).snowluma?.accessToken ?? '');
-  const r = persistSnowLumaEndpoint(cfgPath, { accessToken: newToken });
-  return { updated: r.updated, from: old, to: newToken };
+  return updateConfig(cfgPath, (config) => {
+    const old = String(config.snowluma?.accessToken ?? '');
+    const result = patchSnowLumaEndpoint(config, { accessToken: newToken });
+    return { updated: result.updated, from: old, to: newToken };
+  });
 }
 
-/**
- * 把**已确认可用**的 SnowLuma 端点写回 config.json。
- * 只写传进来的字段，其它配置一律不动；全部一致时不写文件（幂等）。
- * 返回 { updated, changed: {...} }。
- */
-export function persistSnowLumaEndpoint(cfgPath, { accessToken, wsUrl, httpUrl } = {}) {
-  let text = fs.readFileSync(cfgPath, 'utf8');
-  // 读的时候必须吃掉 BOM，否则 JSON.parse 会抛「Unexpected token」。
-  const hadBom = text.charCodeAt(0) === 0xFEFF;
-  if (hadBom) text = text.slice(1);
-  const cfg = JSON.parse(text);
-  const cur = cfg.snowluma ?? {};
-  const next = { ...cur };
+/** Persist only verified endpoints and credentials, preserving unrelated settings. */
+export function persistSnowLumaEndpoint(cfgPath, patch = {}) {
+  return updateConfig(cfgPath, (config) => patchSnowLumaEndpoint(config, patch));
+}
+
+function patchSnowLumaEndpoint(config, { accessToken, wsUrl, httpUrl }) {
+  const current = config.snowluma ?? {};
+  const next = { ...current };
   const changed = {};
-  const consider = (key, value) => {
-    if (value === undefined || value === null || value === '') return;
-    if (String(cur[key] ?? '') === String(value)) return;
-    changed[key] = { from: cur[key] ?? null, to: value };
+  for (const [key, value] of Object.entries({ accessToken, wsUrl, httpUrl })) {
+    if (value === undefined || value === null || value === '' || String(current[key] ?? '') === String(value)) continue;
+    changed[key] = { from: current[key] ?? null, to: value };
     next[key] = value;
-  };
-  consider('accessToken', accessToken);
-  consider('wsUrl', wsUrl);
-  consider('httpUrl', httpUrl);
-  if (Object.keys(changed).length === 0) return { updated: false, changed: {} };
-  cfg.snowluma = next;
-  // 原来 hadBom 只用于读、没用回写：用户文件带 UTF-8 BOM 时，我们改一个 token 就把 BOM 吞掉了
-  // —— 那是对用户文件的**字节级**静默改动（Windows 编辑器/工具常写 BOM），会让文件在 git 里
-  // 显示成整文件重写，也可能影响按字节读它的其它程序。只改该改的字段，编码原样保留。
-  const serialized = JSON.stringify(cfg, null, 2) + '\n';
-  fs.writeFileSync(cfgPath, hadBom ? `\uFEFF${serialized}` : serialized, 'utf8');
-  return { updated: true, changed };
+  }
+  const updated = Object.keys(changed).length > 0;
+  if (updated) config.snowluma = next;
+  return { updated, changed };
 }

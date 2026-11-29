@@ -1,33 +1,55 @@
-// 回归守卫：语音包安装进度必须能跨请求存活。
-// 2026-10-28 事故：/api/voice/* 为了"配置热生效"改成每个请求都 createVoicePacks()，
-// 而安装进度（activeInstalls）存在实例里 → POST 的实例随请求结束销毁，
-// 后续 GET 是新实例 → 前端永远拿不到进度，只显示"开始安装…"。
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
 import path from 'node:path';
+import { test } from 'node:test';
+import { bridgeHarness } from '../../../scripts/audit-bridge-harness.mjs';
 
-const src = fs.readFileSync(path.resolve('../../src/bridge.js'), 'utf8');
+test('voice pack install progress survives requests and the service reloads changed config', { timeout: 10_000 }, async t => {
+  const bridge = await bridgeHarness({
+    config: { fixtureVoiceConfig: 'initial' },
+    globals: {
+      createVoicePacks(config) {
+        const progress = {};
+        return {
+          async install(id) {
+            progress[id] = 'installing';
+            return { ok: true };
+          },
+          async list() {
+            return { progress, config: config.fixtureVoiceConfig };
+          },
+        };
+      },
+    },
+  });
+  let server;
+  t.after(async () => {
+    try {
+      if (server?.listening) await server[Symbol.asyncDispose]();
+    } finally {
+      await bridge.close();
+    }
+  });
+  server = bridge.startConsoleServer();
+  await once(server, 'listening', { signal: t.signal });
 
-let failures = 0;
-const ok = (cond, label, extra = '') => {
-  if (cond) console.log(`✅ ${label}`);
-  else { failures += 1; console.error(`❌ ${label} ${extra}`); }
-};
+  const base = `http://127.0.0.1:${server.address().port}/api/voice/packs`;
+  const headers = { 'x-console-token': 'fixture-console-token', 'content-type': 'application/json' };
+  async function request(suffix, options) {
+    const response = await fetch(`${base}${suffix}`, { headers, signal: t.signal, ...options });
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    return body;
+  }
 
-const startIdx = src.indexOf('function startConsoleServer()');
-ok(startIdx > 0, '找到 startConsoleServer');
+  assert.deepEqual(await request(''), { progress: {}, config: 'initial' });
+  assert.deepEqual(await request('/install', { method: 'POST', body: JSON.stringify({ id: 'fixture-pack' }) }), { ok: true });
+  assert.deepEqual(await request(''), { progress: { 'fixture-pack': 'installing' }, config: 'initial' });
 
-const serverIdx = src.indexOf('http.createServer(async (req, res)', startIdx);
-ok(serverIdx > startIdx, '找到请求处理入口');
-
-const cacheIdx = src.indexOf('let vpCache', startIdx);
-ok(cacheIdx > startIdx, '存在 vpCache 缓存');
-ok(cacheIdx < serverIdx, 'vpCache 声明在请求回调**外面**（否则每个请求都会被重置）');
-ok(src.includes('function getVoicePacksCached()'), '存在 getVoicePacksCached()');
-ok(!/const vp = createVoicePacks\(freshCfg\)/.test(src), '不要在每个请求里直接 createVoicePacks（进度会丢）');
-
-// config 变更仍要热生效：缓存 key 用 config.json 的 mtime+size
-ok(/mtimeMs\}:?\$\{.*size|mtimeMs/.test(src), '缓存 key 基于 config.json 的 mtime（保证热生效）');
-
-if (failures) { console.error(`\n${failures} 项失败`); process.exit(1); }
-console.log('\n✅ test-voice-progress-instance 通过');
+  const configFile = path.join(bridge.temp, 'config.json');
+  const config = JSON.parse(await fs.readFile(configFile, 'utf8'));
+  config.fixtureVoiceConfig = 'updated configuration';
+  await fs.writeFile(configFile, JSON.stringify(config));
+  assert.deepEqual(await request(''), { progress: {}, config: 'updated configuration' });
+});

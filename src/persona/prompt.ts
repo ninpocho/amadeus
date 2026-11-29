@@ -80,8 +80,11 @@ export function createPersonaPrompt({
   }
 
   return {
-    render,
-    renderGroup: (key: string) => formatGroupPersonaHint(render('v2', key)),
+    renderForConversation(key: string) {
+      return personaSceneFromKey(key) === 'qq-group'
+        ? formatGroupPersonaHint(render('v2', key))
+        : render('v1', key);
+    },
     forPurpose: () => selectRoleText(roleRawContent(), 'v2'),
   };
 }
@@ -125,7 +128,7 @@ function convertExampleSpacesToComma(line: string) {
 }
 
 export function formatGroupPersonaHint(raw: string) {
-  // qq_get_prompt 沿用未加模式标记的旧卡片兼容。
+  // 群聊 system prompt 和工具视图共用旧卡片的兼容规则。
   if (!raw) return '';
   const lines = raw.split('\n');
   const kept = [];

@@ -12,11 +12,7 @@
 
 依据维护者对 **DSH 0.2.2-rc.5** 安装包的核对，默认 profile 加载 token-meter 和 compaction-basic。宿主在 agent 执行步骤前评估上下文压力，也可在请求因溢出失败时尝试恢复。`ctx.compaction` 供宿主插件使用，UI 提供 `/compact`；该版本没有对应的 Remote API。桥接沿用普通会话，排障时可在会话事件中查看 `compaction/start`、`compaction/summary`、`compaction/end`。
 
-后端默认开启自动压缩，`thresholdRatio=0.8`、`headroomTokens=65536`。实际阈值还取决于模型窗口和输出预留。摘要会产生模型调用和 token 用量。调整 desktop profile 的压缩参数会影响该 profile 下的其他 DSH 会话；SurfCore 沿用宿主配置。
-
-### 群聊人格
-
-桥接在实际投递前向同一台 DSH 的 SurfCore 插件确认会话映射，并在 `sessions.json` 保存该群会话的 system prompt 切换状态。DSH 组装时核对当前映射、群准入和预设，符合条件时加入人格。会话退役会一起清理切换状态。压缩和重启继续使用原有会话 ID 与人格组装规则。[角色人格](../work/CHARACTER_PERSONA.md)
+后端默认开启自动压缩，`thresholdRatio=0.8`、`headroomTokens=65536`。实际阈值还取决于模型窗口和输出预留。摘要会产生模型调用和 token 用量。调整 desktop profile 的压缩参数会影响该 profile 下的其他 DSH 会话；Amadeus 沿用宿主配置。
 
 ## 主人私聊：从重置后的消息重新开始
 
@@ -26,7 +22,9 @@
 
 ## 实现入口
 
-会话注册表维护反向映射、按 key 的代际以及并发创建中的 Promise。桥接继续使用原有 sessions.json。主人私聊的重置边界和空白首轮标记一起持久化；离线用户消息在实际投递时才拼接人格和记忆，成功提交后消费标记。整工作区清理、切换角色等显式管理动作仍可能退役多条会话。
+会话注册表维护反向映射、按 key 的代际以及并发创建中的 Promise。主人私聊的重置边界和空白首轮标记一起写入 `sessions.json`。桥接在实际投递时组装每轮记忆，首轮成功提交后消费标记。整工作区清理、切换角色等显式管理动作仍可能退役多条会话。
+
+群聊与主人私聊共用一个人格 system prompt section。桥接先保存映射并向本机 DSH 确认就绪，再提交消息。DSH 组装时按会话 ID 重新核对身份。退役后旧会话失去映射。压缩和重启继续使用原有会话 ID 与人格组装规则。[角色人格](../work/CHARACTER_PERSONA.md)
 
 见[注册表](../../src/bridge/session-registry.ts)、[桥接](../../src/bridge.js)和[投递队列](../../src/bridge/prompt-queue.ts)。
 

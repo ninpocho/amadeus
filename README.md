@@ -1,6 +1,8 @@
-# SurfCore
+# Amadeus
 
-SurfCore 把 QQ 接入 DeepSeek Harness（DSH）。SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。本项目基于 [Mieksido/surfcore](https://github.com/Mieksido/surfcore)，沿用 [MIT 许可](LICENSE)。[English](README.en.md)
+Amadeus 把 QQ 接入 DeepSeek Harness（DSH）。SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。本项目基于 [Mieksido/surfcore](https://github.com/Mieksido/surfcore)，沿用 [MIT 许可](LICENSE)。[English](README.en.md)
+
+为兼容已有安装，DSH 插件包名、数据目录和部分接口仍使用 `surfcore`。`dist/` 中的旧安装器和强制更新提示词属于上游历史产物，请使用下方安装指南安装 Amadeus。
 
 | 项 | 值 |
 | --- | --- |

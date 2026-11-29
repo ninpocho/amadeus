@@ -1,5 +1,5 @@
 /**
- * SurfCore —— 客户端半边：DSH 设置里的「SurfCore」窗口。
+ * Amadeus —— 客户端半边：DSH 设置里的「Amadeus」窗口。
  *
  * 这是合体后唯一的设置入口。它按标签页装下：
  *   概览 / 角色 / 目的 / QQ / 语音 / Token 额度 / 记忆 / 扩展 / 全部参数 / 诊断
@@ -1498,7 +1498,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
                   await applySelected({ firstInstall: true });
                 },
               }, "首次更新（先备份）") : null,
-              h(Btn, { kind: "qbw-btn2", onClick: () => window.open("https://github.com/Mieksido/surfcore/releases/latest", "_blank", "noopener") }, "去下载新版")));
+              h(Btn, { kind: "qbw-btn2", onClick: () => window.open("https://github.com/phlzy/Amadeus/releases/latest", "_blank", "noopener") }, "去下载新版")));
           })(),
           working ? h(ProgressBar, {
             pct: dl?.percent ?? 0,
@@ -1559,7 +1559,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
                   ? "未发现已知冲突。注意：这不等于“兼容”，未覆盖项见下。"
                   : "发现需要处理的风险；报告只读，不会自动改配置。"),
               h("div", { className: "qbw-hint", style: { marginTop: "4px" } },
-                `profile：${report?.profile?.name ?? "未知"} · SurfCore ${report?.versions?.surfcore ?? "?"} · DSH ${report?.versions?.dsh ?? "未知"} · ${report?.scannedAt ?? ""}`),
+                `profile：${report?.profile?.name ?? "未知"} · Amadeus ${report?.versions?.surfcore ?? "?"} · DSH ${report?.versions?.dsh ?? "未知"} · ${report?.scannedAt ?? ""}`),
               h("div", { className: "qbw-hint", style: { marginTop: "4px" } },
                 `已看：${report?.coverage?.packages ?? 0} 个包 / ${report?.coverage?.bundles?.length ?? 0} 个 bundle；已知工具 ${report?.coverage?.toolsKnown?.length ?? 0} 个`),
               unknown.length ? h("div", { className: "qbw-hint", style: { color: "var(--qbw-warn-text)", marginTop: "4px" } },
@@ -2003,7 +2003,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
               h(Btn, { kind: "qbw-btn2", onClick: () => goTab?.("qq") }, "去调高额度")));
         })(),
         h("div", { className: "qbw-infobox" },
-          "SurfCore 负责 QQ 桥接、角色人格、记忆卡、目的机制、语音与向量记忆；配置只有一份，不复制。"),
+          "Amadeus 负责 QQ 桥接、角色人格、记忆卡、目的机制、语音与向量记忆；配置只有一份，不复制。"),
         h("div", { className: "qbw-grid" },
           h("div", { className: "qbw-card" },
             h("h4", null, "QQ 桥接 ", h(StatusDot, { ok: bridge.running && bridge.ok, warn: bridge.running && !bridge.ok }, bridge.running ? "运行中" : "未运行")),
@@ -2024,7 +2024,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
             h("div", { className: "qbw-kv" },
               h("span", null, "QQ"),
               h("span", null, qqStart ? (bridge.running ? "启动开关开 · 运行中" : "启动开关开 · 未运行") : "启动开关关")),
-            h("div", { className: "qbw-group", style: { marginTop: "8px" } }, "一键启动 SurfCore"),
+            h("div", { className: "qbw-group", style: { marginTop: "8px" } }, "一键启动 Amadeus"),
             h("div", { className: "qbw-actions", style: { marginTop: "4px" } },
               h("label", { className: "qbw-row", style: { alignItems: "center", gap: "6px", marginRight: "10px" } },
                 h("input", { type: "checkbox", checked: launchSel.qq, onChange: (e) => setLaunchSel((v) => ({ ...v, qq: e.target.checked })) }),
@@ -2065,7 +2065,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
                 total ? null : h("span", { className: "qbw-hint" }, launch.vector?.ok === false && launch.vector?.lastError ? `状态读取失败：${launch.vector.lastError}` : "还没有已安装的本地模型或已保存 Key 的云端服务商"));
             })() : null,
             h("div", { className: "qbw-actions", style: { marginTop: "6px" } },
-              h(Btn, { onClick: () => runLaunch("start"), disabled: !!busy }, busy === "launch-start" ? "启动中…" : "一键启动 SurfCore"),
+              h(Btn, { onClick: () => runLaunch("start"), disabled: !!busy }, busy === "launch-start" ? "启动中…" : "一键启动 Amadeus"),
               h(Btn, { kind: "qbw-btn2", onClick: () => runLaunch("stop"), disabled: !!busy }, busy === "launch-stop" ? "停止中…" : "一键停止（全部）"),
               h(Btn, { kind: "qbw-btn2", onClick: openSnowAccounts, disabled: !!busy }, "加载 QQ 账号"),
               h(Btn, { kind: "qbw-btn3", onClick: () => goTab?.("qq"), disabled: !!busy }, "去 QQ 页改启动开关")),
@@ -2213,7 +2213,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
                   },
                 }, busy === "apply-update" ? "更新中…" : `立即更新（${(updates.pending ?? []).length}）`)
                   : (updates.lastApply?.deterministic
-                    ? h(Btn, { onClick: () => window.open("https://github.com/Mieksido/surfcore/releases/latest", "_blank", "noopener") },
+                    ? h(Btn, { onClick: () => window.open("https://github.com/phlzy/Amadeus/releases/latest", "_blank", "noopener") },
                       "此版本无法自动更新：手动下载")
                     : null),
               h(Btn, { kind: "qbw-btn2", onClick: () => setUpdateOpen(true), disabled: !(updates.results ?? []).length }, "查看详情"))),
@@ -2280,7 +2280,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
                 h(Btn, { kind: "qbw-btn3", onClick: () => act("stop-snowluma"), disabled: !!busy }, "关闭 SnowLuma")),
               h("div", { className: "qbw-hint" }, "检测只会在常见位置里猜。装在别处（例如 D:\软件\SnowLuma2）就点「手动选择已安装的 SnowLuma」，选 SnowLuma.exe 或 app\launcher.bat（也可以直接选解压根目录）。"),
               h("div", { className: "qbw-hint" }, "「手动选择」只是告诉插件你装好的 SnowLuma 在哪：不下载、不安装、不移动、不删除任何文件。"),
-              h("div", { className: "qbw-hint" }, "SurfCore 只负责检测、打开和查看连接状态；SnowLuma2 本体按 EULA 不随插件分发，安装与扫码仍需你完成。")),
+              h("div", { className: "qbw-hint" }, "Amadeus 只负责检测、打开和查看连接状态；SnowLuma2 本体按 EULA 不随插件分发，安装与扫码仍需你完成。")),
             h("div", { className: "qbw-card" },
               h("h4", null, "扩展与平台"),
               h("div", { className: "qbw-kv" }, h("span", null, "已启用扩展"), h("span", null, `${(overview?.extensions ?? []).filter((x) => x.enabled).length} / ${(overview?.extensions ?? []).length}`)),
@@ -2295,7 +2295,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         snowImport ? h("div", { className: "qbw-modal-backdrop", onClick: (e) => { if (e.target === e.currentTarget) setSnowImport(false); } },
           h("div", { className: "qbw-modal" },
             h("h3", null, "导入 SnowLuma 的安装位置"),
-            h("p", null, "这里导入的是**你已经装好的 SnowLuma 的启动文件**，不是安装包；SurfCore 不会下载、不会安装、不会移动或删除任何文件。"),
+            h("p", null, "这里导入的是**你已经装好的 SnowLuma 的启动文件**，不是安装包；Amadeus 不会下载、不会安装、不会移动或删除任何文件。"),
             h("p", { className: "qbw-hint" }, "请选择下面任意一个："),
             h("ul", { style: { margin: "4px 0 8px", paddingLeft: "18px", fontSize: "12px", lineHeight: "19px" } },
               h("li", null, "SnowLuma.exe —— SnowLuma2 目录里的主程序"),
@@ -2911,7 +2911,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         } catch (e) {
           let message = e?.hint ? `${e.message}（${e.hint}）` : e.message;
           if (String(e?.message || "").includes("未知接口")) {
-            message += "（宿主插件还是旧代码：重启 DSH 或升级 SurfCore 后 /dsh/model 才会注册）";
+            message += "（宿主插件还是旧代码：重启 DSH 或升级 Amadeus 后 /dsh/model 才会注册）";
           }
           setErr(message);
           toast(`✗ ${message}`);
@@ -4076,7 +4076,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
 
       const removeImportedSource = async (id, sourceDir) => {
         if (!sourceDir) return;
-        if (!window.confirm(`删除导入用的源文件夹？\n\n${sourceDir}\n\n删除不影响 SurfCore 使用；zip 和父目录不会动。`)) return;
+        if (!window.confirm(`删除导入用的源文件夹？\n\n${sourceDir}\n\n删除不影响 Amadeus 使用；zip 和父目录不会动。`)) return;
         try {
           const r = await api("/voice/packs/import-delete-source", { method: "POST", body: { id, sourceDir } });
           setImportDone((d) => (d ? { ...d, sourceDir: null } : d));
@@ -4290,7 +4290,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
           h("div", { style: { fontSize: "12px", opacity: 0.85, marginTop: "2px" } },
             "网盘里是完整的离线包。下载解压后，点对应卡片的「导入离线包…」，选择解压出来的 voice-local 或 voice-cloud 文件夹；导入会校验文件、保留旧包备份，失败会告诉你缺什么。"),
           h("div", { style: { fontSize: "12px", opacity: 0.8, marginTop: "2px" } },
-            "语音包不参与 SurfCore 的「检查更新」：它是离线运行时/模型/vendor 包，不是代码 zip。需要新版本时用「重新导入离线包…」，导入会保留 config.toml、.venv、models、vendor。"),
+            "语音包不参与 Amadeus 的「检查更新」：它是离线运行时/模型/vendor 包，不是代码 zip。需要新版本时用「重新导入离线包…」，导入会保留 config.toml、.venv、models、vendor。"),
           h("div", { style: { marginTop: "8px" } },
             h(Btn, { kind: "qbw-btn2", onClick: onResource }, "获取网盘资源（语音、向量记忆模型）"))),
         h("div", { className: "qbw-card", style: { marginBottom: "10px" } },
@@ -4762,7 +4762,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
           installed && onUse ? h(Btn, { kind: "qbw-btn2", disabled: !!busy, onClick: onUse }, "使用") : null,
           h(Btn, { kind: "qbw-btn2", disabled: !!busy || job?.state === "running", onClick: () => importPackFile(key === "runtime" ? "surfcore-embedding-runtime.zip" : `${key}.zip`, title) }, "导入")));
 
-      return h(Section, { title: "Embedding 功能（可选安装）", note: "模型/运行时不进 SurfCore，按需安装", defaultOpen: true },
+      return h(Section, { title: "Embedding 功能（可选安装）", note: "模型/运行时不进 Amadeus，按需安装", defaultOpen: true },
         err ? h("div", { className: "qbw-warnbox" }, `安装包状态读取失败：${err}`) : null,
         !data && !err ? h("div", { className: "qbw-hint" }, "安装包状态读取中…") : null,
         data ? h("div", null,
@@ -4839,7 +4839,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
                 }),
               });
             }),
-            h("div", { className: "qbw-hint", style: { marginTop: "6px" } }, "运行时在上方单独导入；这里只导入模型 zip；不要解压到 SurfCore 安装目录。")),
+            h("div", { className: "qbw-hint", style: { marginTop: "6px" } }, "运行时在上方单独导入；这里只导入模型 zip；不要解压到 Amadeus 安装目录。")),
           ) : h("div", null,
             h("div", { className: "qbw-actions", style: { marginTop: "8px" } },
               h(Btn, { kind: "qbw-btn2", disabled: !!busy, onClick: oneClickCloud }, "一键启动 runtime + 云端"),
@@ -5694,7 +5694,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
     // ── 每日 token 额度（2026-10-23 用户要求）─────────────────────────────
     // 一个页面管三件事：
     //   · 分项额度：QQ / 其他（黑话学习等）；
-    //   · 总额度：SurfCore 所有花费的天花板；
+    //   · 总额度：Amadeus 所有花费的天花板；
     //   · 今日用量 + 80% 提醒（提醒由主组件统一弹，服务端保证每天只给一次）。
     //
     // 金额和 token 可以同时填：两种单位各自比较，谁先到 80% 谁触发提醒，
@@ -5895,7 +5895,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
           h(BudgetScopeCard, {
             scope: "other",
             title: "其他花费",
-            subtitle: "黑话学习 / 黑话研究等后台任务；也计入 SurfCore 总额。",
+            subtitle: "黑话学习 / 黑话研究等后台任务；也计入 Amadeus 总额。",
             usage: usage.other,
             limits,
             ratios: ratios.other,
@@ -5905,7 +5905,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
           }),
           h(BudgetScopeCard, {
             scope: "total",
-            title: "SurfCore 总额度",
+            title: "Amadeus 总额度",
             subtitle: "整个插件的天花板：QQ + 其他一起算；任一单位到 100% 就停。",
             usage: usage.total,
             limits,
@@ -5971,7 +5971,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
       ["advanced", "全部参数"],
       ["diag", "诊断"],
     ];
-    const NAMES = { nav: "SurfCore" };
+    const NAMES = { nav: "Amadeus" };
 
     function SurfCoreSettings() {
       useStyleOnce();
@@ -6199,7 +6199,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
 
       if (!qq || !unified) {
         return h("div", { className: "qbw-app" },
-          h("div", { className: "qbw-head" }, h("p", { className: "qbw-kicker" }, "DeepSeek Harness · SurfCore"), h("h3", { className: "qbw-title" }, "SurfCore"), h("p", { className: "qbw-sub" }, "正在读取配置…")),
+          h("div", { className: "qbw-head" }, h("p", { className: "qbw-kicker" }, "DeepSeek Harness · Amadeus"), h("h3", { className: "qbw-title" }, "Amadeus"), h("p", { className: "qbw-sub" }, "正在读取配置…")),
           h("div", { className: "qbw-body" }, err ? h("div", { className: "qbw-err" }, err) : h("div", { className: "qbw-hint" }, "读取中…")),
           h("div", { className: "qbw-foot" }, h(Btn, { onClick: reload, disabled: !!busy }, "重试")));
       }
@@ -6224,12 +6224,12 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
 
       return h("div", { className: "qbw-app" },
         h("div", { className: "qbw-head" },
-          h("p", { className: "qbw-kicker" }, "DeepSeek Harness · SurfCore"),
-          h("h3", { className: "qbw-title" }, "SurfCore",
+          h("p", { className: "qbw-kicker" }, "DeepSeek Harness · Amadeus"),
+          h("h3", { className: "qbw-title" }, "Amadeus",
             h("span", { className: "qbw-badge" }, `v${overview?.version ?? "—"}`),
             h("span", { className: "qbw-dots" },
               h(StatusDot, { ok: qqStart && bridge.running && bridge.ok, warn: qqStart && bridge.running && !bridge.ok }, qqStart ? "QQ" : "QQ 关"))),
-          h("p", { className: "qbw-sub" }, "SurfCore 一个窗口管 QQ 的桥接与参数、角色人格、记忆卡、目的机制、语音与扩展接口。"),
+          h("p", { className: "qbw-sub" }, "Amadeus 一个窗口管 QQ 的桥接与参数、角色人格、记忆卡、目的机制、语音与扩展接口。"),
           h("div", { className: "qbw-actions", style: { marginTop: "10px" } },
             h(Btn, { kind: "qbw-btn2", onClick: () => setResourceOpen(true) }, "获取网盘资源（语音、向量记忆模型）"))),
         h("div", { className: "qbw-tabs" }, TABS.map(([id, label]) => h("button", {
@@ -6298,7 +6298,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
               h("span", null, `${item.scopeLabel ?? item.scope}（${item.unitLabel ?? item.unit}）`),
               h("span", null, `${fmtBudgetValue(item.used, item.unit)} / ${fmtBudgetValue(item.limit, item.unit)} · ${fmtPercent(item.ratio)}`)))),
             h("p", { style: { marginTop: "10px" } },
-              "这是今天的第一次额度提醒，也是今天唯一一次。接下来不管 QQ、其他分项还是 SurfCore 总额再到 80%，都不会再弹窗；你可以在「Token 额度」页随时看实时用量。到了 100% 才会真正停：QQ 分项到顶就停 QQ 唤醒；总额到顶也一起停。"),
+              "这是今天的第一次额度提醒，也是今天唯一一次。接下来不管 QQ、其他分项还是 Amadeus 总额再到 80%，都不会再弹窗；你可以在「Token 额度」页随时看实时用量。到了 100% 才会真正停：QQ 分项到顶就停 QQ 唤醒；总额到顶也一起停。"),
             h("div", { className: "qbw-actions" },
               h(Btn, { onClick: () => { setTab("tokens"); setTokenAlert(null); } }, "去调高额度"),
               h(Btn, { kind: "qbw-btn2", onClick: () => setTokenAlert(null) }, "知道了")))) : null,

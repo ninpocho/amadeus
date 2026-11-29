@@ -1,8 +1,8 @@
-// SurfCore 插件侧 token 用量采集 / 额度闸门回归（fake DSH，不连真宿主、不发 QQ）。
+// Amadeus 插件侧 token 用量采集 / 额度闸门回归（fake DSH，不连真宿主、不发 QQ）。
 //
 // 重点钉住：
 // 1. 分类：QQ（qq-chat / sessions.json）、其他（黑话），
-//    用户自己的 cordis 会话不计入 SurfCore 总额；
+//    用户自己的 cordis 会话不计入 Amadeus 总额；
 // 2. 启动回填：按事件时间只补「今天的部分」，不会把昨天的累计算进今天；
 // 3. 热重载：同一天重建服务不会把已经算过的用量再算一遍；
 // 4. 同一 (turn,step) 的流式 attempt 被最终 message 覆盖，不双算；
@@ -113,7 +113,7 @@ check(near(status.usage.total.cost, 1.4 + 3.22 + 0.7), `总额 = 两类之和（
 check(status.sessions['qq-1'] === 'qq', 'QQ 分类正确');
 check(status.sessions['qq-child-1'] === 'qq', 'QQ 子会话继承父类');
 check(status.sessions['slang-1'] === 'other', '黑话学习会话归入其他');
-check(status.sessions['cordis-1'] === undefined, '用户自己的 cordis 会话不计入 SurfCore');
+check(status.sessions['cordis-1'] === undefined, '用户自己的 cordis 会话不计入 Amadeus');
 check(status.usage.total.tokens === 1_100_000 + 2_530_000 + 550_000, `总额 token 数正确（实得 ${status.usage.total.tokens}）`);
 
 // 默认 QQ ¥8：当前 4.62 不应拦截；其他未设额度也不拦截

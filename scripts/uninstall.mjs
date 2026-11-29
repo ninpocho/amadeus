@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 卸载 SurfCore（可重复、可回滚、默认只演练不改）。
+ * 卸载 Amadeus（可重复、可回滚、默认只演练不改）。
  *
  *   node scripts/uninstall.mjs                 # 演练：只列出会删什么
  *   node scripts/uninstall.mjs --yes           # 真删（保留 ~/.dsh/surfcore 里的配置/记忆）
@@ -67,7 +67,7 @@ const stateDir = path.join(DSH_HOME, 'surfcore');
 const stateExists = fs.existsSync(stateDir);
 if (stateExists && PURGE_STATE) note('配置与记忆（--purge-state）', stateDir);
 
-console.log('SurfCore 卸载计划');
+console.log('Amadeus 卸载计划');
 console.log(`  DSH_HOME : ${DSH_HOME}`);
 console.log(`  profile  : ${PROFILE}${PROFILE_ARG ? '（指定）' : '（自动判断）'}`);
 console.log('');
@@ -131,5 +131,5 @@ if (PURGE_STATE && stateExists) {
 
 console.log('\n卸载完成：');
 for (const d of done) console.log(`  ✓ ${d}`);
-console.log('\n下一步：完全退出 DSH 再打开，设置里应该看不到 SurfCore 了。');
+console.log('\n下一步：完全退出 DSH 再打开，设置里应该看不到 Amadeus 了。');
 console.log('仓库目录仍在：想彻底干净就手动删掉它（它不在 DSH 里）。');

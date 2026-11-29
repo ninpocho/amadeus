@@ -34,9 +34,9 @@
 
 在角色页编辑一份 `persona.md`，写入身份、性格、长期关系和通用语气。`qq-group` 和 `qq-private` 是可选的场景补充，各自随对应会话的主卡一起使用。
 
-本机 DSH 的 SurfCore 插件为已切换的 QQ 群会话提供 `surfcore:qq-group-persona` system prompt section。每次组装时，插件按会话 ID 核对当前群映射、准入和预设，再加入身份底座、主卡和群聊补充。桥接确认宿主能读取会话映射并保存切换状态后，群聊唤醒省略人格正文。主人私聊在人格组装后随消息投递，`qq_get_prompt` 继续提供会话的人格提示。
+本机 DSH 的 Amadeus 插件通过 `surfcore:qq-persona` system prompt section 提供人格。组装时按会话 ID 查找唯一 QQ 映射。群聊核对准入和预设，私聊核对当前主人及私聊策略。两条通道共用身份底座和主卡，各自可以通过对应的场景文件扩展。`qq_get_prompt` 使用同一份人格渲染逻辑。
 
-人格组装按仿真模式筛选小节，再应用 `role.maxInjectChars` 的字符预算。未启用角色包时，按 `state/current-role.json` 选择 `roles/` 里的人格文件。尚未切换的群会话在宿主缺少 section 或状态写入失败时随唤醒携带人格。已切换会话遇到宿主暂不可用时，桥接保留唤醒并重试。[QQ 会话生命周期](../architecture/SESSION-LIFECYCLE.md)
+人格组装按仿真模式筛选小节，再应用 `role.maxInjectChars` 的字符预算。未启用角色包时，按 `state/current-role.json` 选择 `roles/` 里的人格文件。桥接在提交前确认会话映射已落盘且宿主已注册 section。暂时无法确认时，群聊唤醒和主人私聊来信进入重试队列。[QQ 会话生命周期](../architecture/SESSION-LIFECYCLE.md)
 
 **为什么不把全部内容塞进一个字面意义的单文件**：全量记忆默认上限 10GB，且是 append-only JSONL；
 单 JSON 每次保存都要整份重写，迟早写坏。需要单文件时请用目录包导出（以后加 zip 导出）。

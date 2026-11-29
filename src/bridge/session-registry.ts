@@ -1,7 +1,6 @@
 type State = {
   sessions: Record<string, string>;
   sessionPolicies: Record<string, string>;
-  groupPersonaSessions?: Record<string, string>;
 };
 
 export function createSessionRegistry(state: State) {
@@ -22,7 +21,6 @@ export function createSessionRegistry(state: State) {
       creating.clear();
     },
     bind(key: string, id: string, policy: string) {
-      if (state.groupPersonaSessions && state.sessions[key] !== id) delete state.groupPersonaSessions[key];
       state.sessions[key] = id;
       state.sessionPolicies[key] = policy;
       reverse.set(id, key);
@@ -31,7 +29,6 @@ export function createSessionRegistry(state: State) {
       const id = state.sessions[key];
       delete state.sessions[key];
       delete state.sessionPolicies[key];
-      if (state.groupPersonaSessions) delete state.groupPersonaSessions[key];
       if (id) reverse.delete(id);
       return id;
     },

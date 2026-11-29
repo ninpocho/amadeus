@@ -163,13 +163,13 @@ QQ 事件
 | 服务超时 | 本次跳过；下个 tick 重试 |
 | 用户关闭向量存储 | 不再摄取/编码；已有索引保留；读取向量模式时无新内容 |
 
-## 10. 模型 / 运行时打包（不能塞进 SurfCore）
+## 10. 模型 / 运行时打包（不能塞进 Amadeus）
 
-三个本地模型（48MB / 639MB / 1.2GB）和 Embedding 运行时都**不进 SurfCore 本体**，按语音包的方式做可选安装包：
+三个本地模型（48MB / 639MB / 1.2GB）和 Embedding 运行时都**不进 Amadeus 本体**，按语音包的方式做可选安装包：
 
 - 模型包、运行时包、云端包分开；
-- 安装到 `state/embedding-packs/`，不进 `release/install-manifest.json`，SurfCore 更新不碰；
-- 云端包没有权重，只有 provider 配置 + key，密钥不写进 SurfCore；
+- 安装到 `state/embedding-packs/`，不进 `release/install-manifest.json`，Amadeus 更新不碰；
+- 云端包没有权重，只有 provider 配置 + key，密钥不写进 Amadeus；
 - 详细契约见 [`EMBEDDING_PACKS.md`](EMBEDDING_PACKS.md)。
 
 当前分支已实现 pack manager（runtime/model/cloud + 设置页 + API）；runtime 自带 Ollama CPU，模型包自动注册，本机无系统 Ollama 验收通过。干净 Windows VM、真实云端 key、GPU 加速仍待补，详见 [`EMBEDDING_PACKS.md`](EMBEDDING_PACKS.md)。

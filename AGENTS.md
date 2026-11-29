@@ -1,8 +1,8 @@
-# AGENTS.md — SurfCore
+# AGENTS.md — Amadeus
 
 ## 1. 项目范围与架构
 
-- SurfCore 将 SnowLuma 的 QQ 消息接入 DeepSeek Harness（DSH）；桥接和插件正在逐步重构为 TypeScript。SnowLuma 是外部运行时，不随仓库分发。
+- Amadeus 将 SnowLuma 的 QQ 消息接入 DeepSeek Harness（DSH）；桥接和插件正在逐步重构为 TypeScript。SnowLuma 是外部运行时，不随仓库分发。
 - 业务规则见 `RULES.md`，文档入口见 `docs/README.md`。
 - 开工前查看 `git status --porcelain`、`git worktree list` 和当前分支。工作区有其他会话的改动时默认只读；需要写入时先协调。同一工作树同时只允许一个写者。
 - 不随意切换分支，也不对他人的工作执行 `reset`、`stash` 或 `clean`。
@@ -31,6 +31,7 @@
 
 ## 5. 文档与交付
 
-- 行为变化时更新相关文档；修复或功能变更按 `docs/README.md` 的规则记录案例。新增或删除文档时同步更新索引。
+- 缺陷在 GitHub Issue 中记录复现条件和影响。修复 PR 关联 Issue，并说明根因、改动和验证结果。`docs/cases/` 停止收录新条目。
+- 行为变化时更新相关文档。新增或删除文档时同步更新对应索引。
 - 过时内容直接修改或删除；`docs/work/` 中的事项闭环后删除或整理为稳定文档。
 - 交付时说明修改及原因、验证结果、已知限制和必要的生效或回滚步骤。

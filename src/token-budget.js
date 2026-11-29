@@ -1,5 +1,5 @@
 /**
- * 每日 token 额度：SurfCore 的统一账本口径（2026-10-23 用户定）。
+ * 每日 token 额度：Amadeus 的统一账本口径（2026-10-23 用户定）。
  *
  * 为什么单独一个模块、而不是散在桥接和插件里：
  *   · QQ 桥接要按额度决定「还要不要唤醒」，设置页要展示同一份用量 ——
@@ -201,7 +201,7 @@ export function localDayKey(now = Date.now()) {
   return `${d.getFullYear()}-${month}-${day}`;
 }
 
-/** SurfCore 共享状态目录（默认 ~/.dsh/surfcore，可用 DSH_HOME 覆盖）。 */
+/** Amadeus 共享状态目录（默认 ~/.dsh/surfcore，可用 DSH_HOME 覆盖）。 */
 export function surfcoreDir(env = process.env) {
   const home = env.USERPROFILE || env.HOME || os.homedir();
   const dshHome = env.DSH_HOME || path.join(home, '.dsh');

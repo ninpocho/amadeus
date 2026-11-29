@@ -1,5 +1,5 @@
 /**
- * SurfCore 插件侧的「今日 token 用量」采集器（2026-10-23 用户要求）。
+ * Amadeus 插件侧的「今日 token 用量」采集器（2026-10-23 用户要求）。
  *
  * 为什么要插件自己采，而不是只读 QQ 桥接的账本：
  *   · 桥接只 follow QQ 会话，看不到插件进程里发起的其他会话和它们的子会话；
@@ -17,7 +17,7 @@
  * 分类：
  *   · 其他：黑话学习会话（state/slang-session.json）或标题含「黑话」的 qq-chat；
  *   · QQ：agentPreset 以 `qq-chat` 开头，或 sessions.json 里映射的会话；
- *   · 其余（cordis / standard 用户会话）**不计入** SurfCore 总额。
+ *   · 其余（cordis / standard 用户会话）**不计入** Amadeus 总额。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -182,7 +182,7 @@ export function createTokenBudgetService({
     return ids;
   }
 
-  /** 会话分类；无法归属 SurfCore 的返回 null（用户自己的 DSH 会话不计入）。 */
+  /** 会话分类；无法归属 Amadeus 的返回 null（用户自己的 DSH 会话不计入）。 */
   function classify(header = {}, summary = {}) {
     const id = String(header.id ?? summary.sessionId ?? '');
     if (!id) return null;
@@ -201,7 +201,7 @@ export function createTokenBudgetService({
     return null;
   }
 
-  /** 供旁路遥测过滤：只观测 SurfCore 自己跟踪的会话，避免把用户普通 DSH 会话混进基线。 */
+  /** 供旁路遥测过滤：只观测 Amadeus 自己跟踪的会话，避免把用户普通 DSH 会话混进基线。 */
   function isTrackedSession(session) {
     const id = String(session?.id ?? '');
     if (!id) return false;

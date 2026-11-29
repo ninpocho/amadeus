@@ -1,6 +1,6 @@
-# SurfCore 文档
+# Amadeus 文档
 
-SurfCore 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。
+Amadeus 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。
 
 > **文档政策**：`docs/` 只保留**当前有效**的说明。过时、错误、已被取代的内容直接删除，不归档、不建历史目录。
 > 模块级文档（bridge 拆分后的模块说明）等重构完成后再按新结构重写；重构期间不维护半成品文档。
@@ -24,10 +24,10 @@ SurfCore 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，�
 | 角色、记忆、语音、目的机制 | [角色人格](work/CHARACTER_PERSONA.md) · [记忆卡](work/MEMORY_CARD.md) · [向量记忆](work/VECTOR_MEMORY.md) · [Embedding 包](work/EMBEDDING_PACKS.md) · [语音子系统](work/SUBSYSTEM-VOICE.md) · [目的机制](work/PURPOSE_OUTREACH.md) · [对话收尾](work/CONVERSATION_CLOSURE.md) · [QQ 会话身份与内容来源需求规格](work/CROSS_PLATFORM_IDENTITY.md) |
 | 控制台、账单、Token | [控制台离线测试](manuals/CONSOLE-UI-TESTING.md) · [Token 看板](architecture/TOKEN_USAGE_CONSOLE.md) · [账单文件](architecture/BILLING.md) |
 | 维护代码 | [数据与配置](architecture/DATA-AND-CONFIG.md) · [工具面与 preset](work/AGENT-TOOLS-AND-PRESETS.md) · [版本管理](manuals/VERSIONS.md) · [隐私检查](manuals/PRIVACY.md) · [报错规范](standards/ERROR-REPORTING.md) · [已知坑](PITFALLS.md) · [目录地图](FOLDER_MAP.md) |
-| 查最近的修复记录 | [案例目录](cases/README.md) · [控制台白名单保存](cases/2026-11-29-console-allowlist.md) · [人格主卡与场景](cases/2026-11-29-persona-core-scenes.md) · [群聊人格接入 DSH](cases/2026-11-29-group-persona-system-prompt.md) · [退役 QQ 收藏表情库](cases/2026-11-29-retire-sticker-library.md) |
+| 报告缺陷、查修复进度 | [GitHub Issues](https://github.com/phlzy/Amadeus/issues) · [Pull Requests](https://github.com/phlzy/Amadeus/pulls) |
 
 ## 写文档的规矩
 
 1. 行为变了就更新对应文档；只写当前代码怎么做，不写“以前怎么做过”。
-2. 修 bug / 加功能写一份 `docs/cases/YYYY-MM-DD-<slug>.md`（模板见 [`cases/_TEMPLATE.md`](cases/_TEMPLATE.md)），并在 [`cases/README.md`](cases/README.md) 登记。
+2. 在 Issue 记录复现条件和影响。修复 PR 关联对应 Issue，说明根因、改动和验证结果。`docs/cases/` 停止收录新条目。以后仍需查阅的操作步骤和行为约定写进对应的手册或架构文档。
 3. 发现文档过时就**直接改或删**；不要保留“历史档案”章节。

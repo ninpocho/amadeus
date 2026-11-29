@@ -42,7 +42,7 @@
 
 | 组件 | 仓库 | 当前版本 | 版本清单 | 升级方式 |
 | --- | --- | --- | --- | --- |
-| SurfCore 本体 | `Mieksido/surfcore` | **0.3.0** | git tag | `git` 快进（`--ff-only`） |
+| Amadeus 本体 | `phlzy/Amadeus` | 见根 `package.json` | git tag | `git` 快进（`--ff-only`） |
 | 语音包（本地） | `Mieksido/surfvoicelocal` | **0.1.0** | `models.json` | git 快进 / 拉模型 |
 | 语音包（云端） | `Mieksido/surfvoicecloud` | **0.1.0** | `models.json` | git 快进 / 拉模型 |
 
@@ -50,9 +50,9 @@
 
 | 组合 | 要求 |
 | --- | --- |
-| SurfCore ↔ 语音包 | 语音包提供 `/v1/speak/file`；`models.json` 支持 `archives[]`（v1） |
+| Amadeus ↔ 语音包 | 语音包提供 `/v1/speak/file`；`models.json` 支持 `archives[]`（v1） |
 
-> 破坏上面任一协议 = **SurfCore minor bump**，并在 CHANGELOG 的「破坏性变更」里写明。
+> 破坏上面任一协议 = **Amadeus minor bump**，并在 CHANGELOG 的「破坏性变更」里写明。
 
 ---
 

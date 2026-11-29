@@ -11,9 +11,9 @@
 //   node scripts/sync-dsh-port.mjs           # 把探测到的端口写回 config.json
 //   node scripts/sync-dsh-port.mjs --print   # 只打印，不写文件
 //   node scripts/sync-dsh-port.mjs --url http://127.0.0.1:3080  # 显式指定并写回
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readConfigObject, updateConfig } from '../src/bridge/fs-store.js';
 import { discoverDshBaseUrl } from '../src/dsh-port.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,7 +26,7 @@ function argv(name) {
 
 async function main() {
   const explicit = argv('--url');
-  const config = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+  const config = readConfigObject(CONFIG);
   const current = String(config.dsh?.baseUrl ?? '');
 
   let next = explicit;
@@ -39,17 +39,17 @@ async function main() {
   }
   next = next.replace(/\/+$/, '');
 
-  if (current === next) {
-    console.log(`[sync-dsh-port] 无需修改：${next}`);
-    return;
-  }
   if (process.argv.includes('--print')) {
     console.log(`[sync-dsh-port] 探测到 ${next}（config.json 当前是 ${current || '空'}）`);
     return;
   }
-  config.dsh.baseUrl = next;
-  fs.writeFileSync(CONFIG, `${JSON.stringify(config, null, 2)}\n`);
-  console.log(`[sync-dsh-port] 已更新 dsh.baseUrl：${current || '空'} -> ${next}`);
+  const previous = updateConfig(CONFIG, (file) => {
+    const baseUrl = String(file.dsh?.baseUrl ?? '');
+    if (baseUrl !== next) file.dsh = { ...(file.dsh ?? {}), baseUrl: next };
+    return baseUrl;
+  });
+  if (previous === next) console.log('[sync-dsh-port] 无需修改：' + next);
+  else console.log('[sync-dsh-port] 已更新 dsh.baseUrl：' + (previous || '空') + ' -> ' + next);
 }
 
 main().catch((error) => {

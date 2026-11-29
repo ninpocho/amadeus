@@ -3,7 +3,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
@@ -18,6 +17,9 @@ import { runDshEventStream } from '../src/bridge/dsh-event-stream.js';
 import { createLearnerTurns } from '../src/bridge/learner-turns.js';
 import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { createTurnTracker } from '../src/bridge/turn-tracker.js';
+import { createBridgeLogger, createCappedLogger, TokenRedactor } from '../src/bridge/logger.js';
+import { createProcessLock } from '../src/bridge/process-lock.js';
+import * as configModule from '../src/bridge/config.js';
 import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
 import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
@@ -44,7 +46,7 @@ import * as questionAnswers from '../src/question-answers.js';
 import * as ownerAudit from '../src/owner-audit.js';
 import * as roleCard from '../src/persona/card.js';
 import { applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName } from '../src/persona/prompt.js';
-import { groupAllowed, groupPresetName, probeGroupPersona, record as personaRecord } from '../src/persona/group-session.js';
+import { groupAllowed, groupPresetName, probeQqPersona, qqPersonaBinding, QQ_PERSONA_KEY_HEADER, QQ_PERSONA_SECTION } from '../src/persona/qq-session.js';
 import * as wakePolicy from '../src/wake-policy.js';
 import * as groupPolicy from '../src/group-policy.js';
 import * as actionPlanner from '../src/action-planner.js';
@@ -69,7 +71,7 @@ import * as qqAt from '../src/qq-at.js';
 import * as modelOptions from '../src/model-options.js';
 import { sendOneBotOnce, textSegments } from '../src/bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from '../src/bridge/qq-send.js';
-import { openHttpRequest, SECURITY_HEADERS } from '../src/bridge/http.js';
+import { openHttpRequest, SECURITY_HEADERS, startConsoleListener } from '../src/bridge/http.js';
 import { createTextRoutes } from '../src/bridge/text-routes.js';
 import { createStatusRoutes } from '../src/bridge/status-routes.js';
 import { createMessageRoutes } from '../src/bridge/message-routes.js';
@@ -102,7 +104,9 @@ function wavFixture() {
   return Buffer.concat([h, data]);
 }
 
-export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {}, history = {} } = {}) {
+export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {}, history = {},
+  onExit = code => { throw new Error('unexpected exit ' + code); },
+} = {}) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-audit-bridge-'));
   fs.mkdirSync(path.join(temp, 'src'));
   fs.mkdirSync(path.join(temp, 'state'));
@@ -166,6 +170,17 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   };
   const success = (value) => ({ result: { ok: true, value } });
   const api = {
+    async doFetch(url, init) {
+      if (url.pathname !== '/dsh-surfcore/health') throw new Error('Unexpected DSH request');
+      const statePath = path.join(temp, 'state/sessions.json');
+      const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : {};
+      const conf = JSON.parse(fs.readFileSync(path.join(temp, 'config.json'), 'utf8'));
+      const binding = qqPersonaBinding(state, conf, url.searchParams.get('personaSession'));
+      return Response.json({
+        personaSection: QQ_PERSONA_SECTION,
+        personaReady: binding?.key === new Headers(init.headers).get(QQ_PERSONA_KEY_HEADER),
+      });
+    },
     events: { follow: (id) => calls.follows.push(id) },
     // settings.describe 的默认桩：没有 agent-presets 命名空间 ⇒ 用代码里的默认 preset。
     // 测试可覆盖它来验证「DSH 设置里的空 ownerQQ 不得覆盖 config.json」等契约。
@@ -225,7 +240,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
     buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
-    currentRoleHint, currentRoleHintV2, adminPromptLine, ownerMessageTag,
+    personaToolHint, adminPromptLine, ownerMessageTag,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
     modeAllowed, handleDshEnvelope, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
     // 人的黑名单（deny.users）：入站按发送者拦截，见 test-blacklist.mjs
@@ -257,20 +272,22 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
   const context = vm.createContext({
-    fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
+    createBridgeLogger, createCappedLogger, TokenRedactor,
+    fs, os, path, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
-    // 锁文件探测用（bridge.js 顶层的 consolePortInUse）；
-    // 固定桩掉：测试不应该真去 netstat 宿主机。
-    execFileSync: () => '',
+    ...configModule,
+    loadConfig: (file, options) => configModule.loadConfig(file, { ...options, discoverLaunchToken: () => '' }),
+    createProcessLock,
+    consolePortInUse: () => ({ status: 'free' }),
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
     // 之前只给 pid/platform/kill/exit，导致 `process.env.FFMPEG_PATH` 直接抛 TypeError。
     // DSH_HOME 指向临时目录：记忆卡的 inbox / 注入块只能写在 fixture 里，绝不能碰真实用户数据。
-    process: { pid: process.pid, platform: process.platform, kill: process.kill, env: { DSH_HOME: path.join(temp, 'dsh') }, exit: (code) => { throw new Error('unexpected exit ' + code); } },
+    process: { pid: process.pid, platform: process.platform, kill: process.kill, env: { DSH_HOME: path.join(temp, 'dsh') }, exit: onExit },
     setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timers.add(timer); return timer; },
     clearTimeout, setInterval: () => ({ unref() {} }), clearInterval: () => {},
     NodeApiClient: class { constructor() { return api; } },
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
-    discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
+    unwrap, createTurnCollector,
     // DSH 端口兜底：isLoopbackBaseUrl 是真身（纯函数），两条探测是桩——
     // 测试不该在宿主机上真跑 netstat / 真去连 3080。
     isLoopbackBaseUrl,
@@ -282,12 +299,12 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...modelOptions,
     ...dshModelFollow,
     ...commandSpam,
-    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createAllowlistRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS,
+    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createAllowlistRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS, startConsoleListener,
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
     applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName,
-    groupAllowed, groupPresetName, probeGroupPersona, personaRecord,
+    groupAllowed, groupPresetName, probeQqPersona,
     ...dshHealth,
     synthesizeToFile,
     ...tokenBudget,
@@ -351,6 +368,12 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   // should see the same prototypes as real bridge messages, just as in Node.
   const modelViewSource = fs.readFileSync(path.join(root, 'src/qq-model-view.js'), 'utf8').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${modelViewSource}\nreturn { compactModelMessage, compactModelData, serializeModelData }; })());`, context);
+  // Use the fixture filesystem for atomic writes so rename failures reach the real I/O code.
+  const storeSource = fs.readFileSync(path.join(root, 'src/bridge/fs-store.js'), 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+  vm.runInContext(`Object.assign(globalThis, (() => { ${storeSource}\nreturn {
+    readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText, createJsonStore, updateConfig,
+  }; })());`, context);
   vm.runInContext(source + '\nglobalThis.auditReady = main();', context);
   const bridge = await context.auditReady;
   // 夹具默认模拟“SnowLuma 已连接”；通道断开用例会显式 setSnowlumaHealth({connected:false})。

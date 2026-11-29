@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { GROUP_PERSONA_SECTION, groupPersonaBinding, record } from './group-session.js';
+import { QQ_PERSONA_SECTION, qqPersonaBinding, record } from './qq-session.js';
 import { applyRoleInjectLimit, createPersonaPrompt, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT } from './prompt.js';
 function readJson(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 }
-export function createGroupPersonaSection({ root, stateDir, activePersonaFile, readScene, getOwnerName, getNickname, log, }) {
+export function createQqPersonaSection({ root, stateDir, activePersonaFile, readScene, getOwnerName, getNickname, log, }) {
     const configFile = path.join(root, 'config.json');
     const sessionsFile = path.join(stateDir, 'sessions.json');
     const roleStateFile = path.join(stateDir, 'current-role.json');
@@ -32,7 +32,7 @@ export function createGroupPersonaSection({ root, stateDir, activePersonaFile, r
                 throw new Error('invalid JSON structure');
             }
             readError = '';
-            const binding = groupPersonaBinding(state, config, sessionId, preset);
+            const binding = qqPersonaBinding(state, config, sessionId, preset);
             return binding && { ...binding, config };
         }
         catch (error) {
@@ -40,7 +40,7 @@ export function createGroupPersonaSection({ root, stateDir, activePersonaFile, r
             if (code !== 'ENOENT') {
                 const reason = typeof code === 'string' ? code : 'invalid config or session map';
                 if (readError !== reason)
-                    log(`[persona] 无法读取群聊人格映射（${reason}）`);
+                    log(`[persona] 无法读取 QQ 会话人格映射（${reason}）`);
                 readError = reason;
             }
             return undefined;
@@ -51,7 +51,7 @@ export function createGroupPersonaSection({ root, stateDir, activePersonaFile, r
             if (registered)
                 return;
             const dispose = systemPrompt.section({
-                name: GROUP_PERSONA_SECTION,
+                name: QQ_PERSONA_SECTION,
                 order: 9500,
                 interpolate: false,
                 text(context) {
@@ -60,13 +60,13 @@ export function createGroupPersonaSection({ root, stateDir, activePersonaFile, r
                     const session = record(agent?.session);
                     const id = session?.id ?? agent?.id;
                     const preset = record(session?.header)?.agentPreset;
-                    if (typeof id !== 'string' || typeof preset !== 'string')
+                    if (typeof id !== 'string')
                         return '';
-                    const binding = resolve(id, preset);
-                    if (!binding?.enabled)
+                    const binding = resolve(id, typeof preset === 'string' ? preset : '');
+                    if (!binding)
                         return '';
                     renderConfig = binding.config;
-                    return prompt.renderGroup(binding.key);
+                    return prompt.renderForConversation(binding.key);
                 },
             });
             registered = true;
@@ -75,14 +75,13 @@ export function createGroupPersonaSection({ root, stateDir, activePersonaFile, r
                 dispose();
             };
         },
-        health(sessionId) {
+        health(sessionId, key) {
             if (!registered || !sessionId)
                 return {};
             const binding = resolve(sessionId);
             return {
-                groupPersonaSection: GROUP_PERSONA_SECTION,
-                groupPersonaKey: binding?.key ?? null,
-                groupPersonaEnabled: binding?.enabled ?? false,
+                personaSection: QQ_PERSONA_SECTION,
+                personaReady: binding?.key === key,
             };
         },
     };

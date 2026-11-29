@@ -1,15 +1,16 @@
 # 案例索引
 
-> 规则：**修 bug / 加功能写一份案例**，文件名 `YYYY-MM-DD-<slug>.md`，模板见 [`_TEMPLATE.md`](_TEMPLATE.md)。
-> 只保留仍与当前代码相关的近期记录；过时的一次性记录直接删除，不归档。
-> 写清现象、根因、修法、影响面、验证；不要只写结论。
+> 本目录停止收录新条目。缺陷和修复在 [GitHub Issues](https://github.com/phlzy/Amadeus/issues) 和 [Pull Requests](https://github.com/phlzy/Amadeus/pulls) 中追踪。整理已有条目时，把仍然有效的排错步骤和行为约定移入对应手册或架构文档。
 
 ## 当前保留的案例
 
 | 日期 | 案例 | 一句话 |
 | --- | --- | --- |
+| 2026-11-29 | [桥接接管进程异常退出](2026-11-29-bridge-lock-recovery.md) | 自动回收已退出进程的接管标记，输出端口探测失败码 |
+| 2026-11-29 | [重命名后的安装清单](2026-11-29-rebrand-install-manifest.md) | 按改名提交的 Git blob 更新哈希，恢复 CI 校验 |
+| 2026-11-29 | [Windows 桥接启动竞争](2026-11-29-windows-bridge-lock.md) | 持锁进程尚未监听时也能阻止重复启动 |
 | 2026-11-29 | [退役 QQ 收藏表情库](2026-11-29-retire-sticker-library.md) | 删除收藏工具、同步和推荐，收件媒体继续走原有接口 |
-| 2026-11-29 | [群聊人格接入 DSH system prompt](2026-11-29-group-persona-system-prompt.md) | 群聊按当前会话映射组装人格，桥接确认宿主就绪后省略重复正文 |
+| 2026-11-29 | [QQ 人格统一接入 DSH system prompt](2026-11-29-group-persona-system-prompt.md) | 群聊和主人私聊按当前会话映射组装人格，桥接确认宿主就绪后投递 |
 | 2026-11-29 | [人格主卡与场景](2026-11-29-persona-core-scenes.md) | 桥接、工具和角色设置统一使用一份主卡和按会话选择的场景补充 |
 | 2026-11-29 | [控制台白名单保存](2026-11-29-console-allowlist.md) | 路由接收读取和保存操作，原子写入后更新权限并协调旧会话 |
 | 2026-11-28 | [Windows 更新文件复制](2026-11-28-update-copy.md) | 同大小、同时间戳的文件也可能包含不同版本 |

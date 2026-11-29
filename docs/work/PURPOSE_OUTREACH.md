@@ -29,7 +29,7 @@
 **状态**：同一个 `characters/<id>/purpose-outreach.json`（今日次数 / 下次时间 / 惦记的事 /
 目标假设 / 历史），由桥接独占读写。
 
-> 设置页位置：`设置 → SurfCore → 目的`。
+> 设置页位置：`设置 → Amadeus → 目的`。
 
 ---
 
@@ -309,7 +309,7 @@ confidence = 0.15
 - `formGoalHypotheses` 用 `personaGoalSpec` 生成**起始目标**（`source:'persona'`，置信度 0.30~0.45）：
   即使今天没有 QQ 新素材，只要人格卡有内容，也能形成「想找主人说话 / 想玩点什么 /
   想折腾点新东西 / 想聊聊我是谁」之类的动机。
-- 人格卡全文也会进提示词的「人格卡（你是这样的人）」，让她写出来的口吻/称呼跟着卡走。
+- 主人私聊的 DSH system prompt 提供口吻和称呼。目的机制在本地使用人格特征生成候选，回合提示词携带所选目标和具体素材。
 
 ### 3.2 记忆卡：证据 + 骨架
 
@@ -333,7 +333,7 @@ confidence = 0.15
   目标假设 / 提示词 / 回执解析 / 状态迁移。
 - 副作用都在桥接：60 秒 tick、读 QQ/记忆/人格文件、投递 DSH、收回合回执、HTTP/UI。
 - 以后抽成插件时，只需要 engine + 一个 driver（tick + deliver + receipt）+ 一个状态文件；
-  当前按用户要求不拆，先并入 SurfCore。
+  当前按用户要求不拆，先并入 Amadeus。
 - 最小只读 driver 示例：`node scripts/purpose-inspect.mjs [--json]`，只读当前人格卡/记忆卡/QQ，
   打印会生成哪些目标假设、驱动和这次会选哪一个；不写 state、不连 DSH、不发 QQ。
 
@@ -401,7 +401,7 @@ confidence = 0.15
 7. 今天投递次数 < `dailyMax`；
 8. 主人最近 `idleThresholdMs` 内没说话、她也没发言；
 9. 会话不忙（没有在途 turn / 排队 prompt）；
-10. token 额度（QQ 分项 + SurfCore 总额）没到 100%，且私聊每日唤醒次数没超；
+10. token 额度（QQ 分项 + Amadeus 总额）没到 100%，且私聊每日唤醒次数没超；
 11. 管理员在机器人好友列表里（否则 QQ 直接拒收 `result=16`；会 6 小时后再试，不每分钟刷）；
 12. 素材数 ≥ `minMaterials`，或者有 pending 的「惦记的事」。
 

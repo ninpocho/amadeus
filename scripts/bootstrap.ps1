@@ -1,7 +1,7 @@
-﻿# SurfCore 一键引导安装（Windows PowerShell）
+﻿# Amadeus 一键引导安装（Windows PowerShell）
 #
 # 陌生人用法（复制这一行到 PowerShell）：
-#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Mieksido/surfcore/main/scripts/bootstrap.ps1 | iex"
+#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/phlzy/Amadeus/main/scripts/bootstrap.ps1 | iex"
 #
 # 只检查环境不安装：
 #   ... | iex -Check
@@ -23,7 +23,7 @@ function Bad($m) { Write-Host "  [!!] $m" -ForegroundColor Yellow }
 function Step($n, $m) { Write-Host "`n=== $n. $m ===" -ForegroundColor Cyan }
 
 Say '=============================================='
-Say '  SurfCore 一键安装'
+Say '  Amadeus 一键安装'
 Say '=============================================='
 
 # ── 1. 环境 ────────────────────────────────────────────────
@@ -72,7 +72,7 @@ if ($ports.Count) { Ok '检测到 SnowLuma 端口（3000/3001）' } else { Bad '
 if ($Check) { Say "`n仅检查模式，结束。"; return }
 
 # ── 2. 拿到代码 ─────────────────────────────────────────────
-Step 2 '下载 SurfCore'
+Step 2 '下载 Amadeus'
 if (-not $Dir) { $Dir = if ($env:SURFCORE_DIR) { $env:SURFCORE_DIR } else { Join-Path $env:USERPROFILE 'surfcore' } }
 Say "  安装到：$Dir"
 
@@ -84,15 +84,15 @@ if (Test-Path (Join-Path $Dir 'package.json')) {
     Pop-Location
   }
 } elseif ($gitCmd) {
-  & git clone --depth 1 https://github.com/Mieksido/surfcore.git $Dir
+  & git clone --depth 1 https://github.com/phlzy/Amadeus.git $Dir
   if ($LASTEXITCODE -ne 0) { Bad 'git clone 失败'; return }
   Ok '克隆完成'
 } else {
   $zip = Join-Path $env:TEMP 'surfcore-main.zip'
   Say '  下载 zip …'
-  Invoke-WebRequest -Uri 'https://github.com/Mieksido/surfcore/archive/refs/heads/main.zip' -OutFile $zip
+  Invoke-WebRequest -Uri 'https://github.com/phlzy/Amadeus/archive/refs/heads/main.zip' -OutFile $zip
   Expand-Archive -LiteralPath $zip -DestinationPath $env:TEMP -Force
-  $src = Get-ChildItem $env:TEMP -Directory -Filter 'surfcore-main' | Select-Object -First 1
+  $src = Get-ChildItem $env:TEMP -Directory -Filter 'Amadeus-main' | Select-Object -First 1
   Move-Item $src.FullName $Dir
   Ok '解压完成'
 }
@@ -141,10 +141,10 @@ Step 6 '完成'
 Say ''
 Say '  接下来（必须做）：'
 Say '    1) 完全退出 DSH，再打开'
-Say "    2) 设置 → SurfCore → 诊断 → 一键安装（全部）"
+Say "    2) 设置 → Amadeus → 诊断 → 一键安装（全部）"
 Say '    3) 弹窗里填主人 QQ、勾群 → 开始安装'
 Say '    4) 若提示需要，再退出重开一次 DSH'
 Say ''
 Say "  安装目录：$Dir"
-Say '  出问题：设置 → SurfCore → 诊断 → 重新体检，把 ✗ 的那项发我。'
+Say '  出问题：设置 → Amadeus → 诊断 → 重新体检，把 ✗ 的那项发我。'
 Say ''

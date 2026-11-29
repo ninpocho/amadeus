@@ -5,6 +5,9 @@ node_modules/
 # Runtime state and local config (never publish)
 state/
 config.json
+/config.json.lock
+/config.json.lock.recovering*
+/config.json.*.tmp
 *.log
 *.bak
 *.bak-*

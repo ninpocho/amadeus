@@ -1,0 +1,177 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+type PortProbe =
+  | { status: 'occupied' | 'free' }
+  | { status: 'unknown'; code: string | number };
+
+function readWindowsSockets(): string {
+  return execFileSync('netstat', ['-ano', '-p', 'TCP'], {
+    encoding: 'utf8', timeout: 5000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+}
+
+export function consolePortInUse(port: number, readSockets = readWindowsSockets): PortProbe {
+  if (port === 0) return { status: 'free' };
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    return { status: 'unknown', code: 'ERR_INVALID_PORT' };
+  }
+  try {
+    const listening = new RegExp(`^\\s*TCP\\s+\\S+:${port}\\s+\\S+\\s+LISTENING\\s+\\d+`, 'im');
+    return { status: listening.test(readSockets()) ? 'occupied' : 'free' };
+  } catch (error) {
+    const { code, status } = error as { code?: unknown; status?: unknown } ?? {};
+    return {
+      status: 'unknown',
+      code: typeof code === 'string' ? code : typeof status === 'number' ? status : 'NETSTAT_FAILED',
+    };
+  }
+}
+
+type RecoveryBlock = { file: string; pid?: number };
+type LockResult =
+  | { ok: true; recovered?: true }
+  | { ok: false; kind: 'occupied'; pid?: number; recovery?: RecoveryBlock }
+  | { ok: false; kind: 'io'; error: unknown };
+
+function readLockPid(file: string): number | null | undefined {
+  try {
+    const pid = Number(fs.readFileSync(file, 'utf8').trim());
+    return Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff ? pid : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function removeClaim(claim: string) {
+  fs.rmSync(path.join(claim, 'pid'), { force: true });
+  try {
+    fs.rmdirSync(claim);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+  }
+}
+
+export function createProcessLock({
+  file, checkPid = (pid: number) => process.kill(pid, 0),
+}: {
+  file: string;
+  checkPid?: (pid: number) => void;
+}) {
+  let owned = false;
+  const recoveryFile = `${file}.recovering`;
+  const claimPrefix = `${path.basename(recoveryFile)}.`;
+  const lockDir = path.dirname(file);
+
+  function pidIsDead(pid: number): boolean {
+    try {
+      checkPid(pid);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException)?.code === 'ESRCH';
+    }
+  }
+
+  function withOwnerFile<T>(use: (claim: string, ownerFile: string) => T): T {
+    const claim = fs.mkdtempSync(path.join(lockDir, `${claimPrefix}${process.pid}-`));
+    const ownerFile = path.join(claim, 'pid');
+    try {
+      fs.writeFileSync(ownerFile, String(process.pid), { flag: 'wx', mode: 0o600 });
+      return use(claim, ownerFile);
+    } finally {
+      removeClaim(claim);
+    }
+  }
+
+  function acquire(): LockResult {
+    if (owned) return { ok: true };
+    try {
+      fs.mkdirSync(lockDir, { recursive: true });
+      const pid = readLockPid(file);
+      if (pid === null) {
+        withOwnerFile((_claim, ownerFile) => { owned = publishLock(ownerFile, file); });
+        return owned ? { ok: true } : { ok: false, kind: 'occupied' };
+      }
+      // Legacy lock files may be empty or malformed and have no verifiable owner.
+      if (pid === undefined) return { ok: false, kind: 'occupied' };
+      if (pidIsDead(pid)) return recover(pid);
+      // A live or inaccessible PID can be the bridge before it starts listening.
+      return { ok: false, kind: 'occupied', pid };
+    } catch (error) {
+      if (owned) release();
+      return { ok: false, kind: 'io', error };
+    }
+  }
+
+  function publishLock(ownerFile: string, target: string): boolean {
+    try {
+      // Publish the fully written PID exclusively, including if the process dies mid-write.
+      fs.linkSync(ownerFile, target);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return false;
+      throw error;
+    }
+  }
+
+  function withRecoveryClaim(stalePid: number, claim: string, ownerFile: string): LockResult | null {
+    let published = publishLock(ownerFile, recoveryFile);
+    if (!published) {
+      const recoveryPid = readLockPid(recoveryFile);
+      if (recoveryPid === null) {
+        published = publishLock(ownerFile, recoveryFile);
+      } else if (recoveryPid !== undefined && pidIsDead(recoveryPid)) {
+        // Every contender registers before scanning. Two contenders cannot both
+        // miss each other's claim while either is deleting the fixed marker.
+        for (const entry of fs.readdirSync(lockDir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !entry.name.startsWith(claimPrefix) || entry.name === path.basename(claim)) continue;
+          const claimant = Number(/^(\d+)-[A-Za-z0-9]+$/.exec(entry.name.slice(claimPrefix.length))?.[1]);
+          if (!Number.isInteger(claimant) || claimant <= 0 || claimant > 0x7fffffff) continue;
+          if (!pidIsDead(claimant)) return null;
+          removeClaim(path.join(lockDir, entry.name));
+        }
+        if (readLockPid(recoveryFile) === recoveryPid && pidIsDead(recoveryPid)) {
+          fs.unlinkSync(recoveryFile);
+        }
+        published = publishLock(ownerFile, recoveryFile);
+      }
+      if (!published) {
+        return { ok: false, kind: 'occupied', recovery: { file: recoveryFile, pid: readLockPid(recoveryFile) ?? undefined } };
+      }
+    }
+    try {
+      const currentPid = readLockPid(file);
+      if (currentPid === stalePid && pidIsDead(stalePid)) fs.unlinkSync(file);
+      else if (currentPid !== null) return { ok: false, kind: 'occupied' };
+      owned = publishLock(ownerFile, file);
+      if (owned) return { ok: true, recovered: true };
+      return { ok: false, kind: 'occupied' };
+    } finally {
+      fs.unlinkSync(recoveryFile);
+    }
+  }
+
+  function recover(pid: number): LockResult {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const result = withOwnerFile((claim, ownerFile) => withRecoveryClaim(pid, claim, ownerFile));
+      if (result) return result;
+      // Competing recoverers withdraw their claims before retrying at staggered intervals.
+      if (attempt < 4) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
+    }
+    return { ok: false, kind: 'occupied', recovery: { file: recoveryFile, pid: readLockPid(recoveryFile) ?? undefined } };
+  }
+
+  function release() {
+    if (!owned) return;
+    try {
+      if (Number(fs.readFileSync(file, 'utf8').trim()) === process.pid) fs.unlinkSync(file);
+      owned = false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') owned = false;
+    }
+  }
+
+  return { acquire, release };
+}

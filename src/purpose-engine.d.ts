@@ -1,0 +1,20 @@
+export function normalizePurposeConfig(input?: unknown, options?: { ownerQQ?: string | number | null }): {
+  enabled: boolean;
+  ownerUin: string;
+  gapMinMs: number;
+  gapMaxMs: number;
+  initialDelayMinMs: number;
+  dailyMax: number;
+  quietStart: string;
+  quietEnd: string;
+  idleThresholdMs: number;
+  materialWindowHours: number;
+  maxMaterials: number;
+  minMaterials: number;
+  retryMs: number;
+  maxAttempts: number;
+  historyLimit: number;
+  pendingTtlDays: number;
+  maxCandidates: number;
+  promptMaxChars: number;
+};

@@ -57,7 +57,7 @@ export function buildInstallChecks(ctx) {
   const snowOk = ['connected', 'ok', 'online'].includes(snowStateName);
   // 「怎么补」必须跟着状态走：桥接没跑时提示“先启动 SnowLuma”是错的，用户会去查 token。
   const snowFix = {
-    'bridge-down': '先启动 QQ 桥接（设置 → SurfCore → 概览），SnowLuma 可以后启动',
+    'bridge-down': '先启动 QQ 桥接（设置 → Amadeus → 概览），SnowLuma 可以后启动',
     'bridge-error': '桥接在跑但状态接口拒绝访问：多为 consoleToken 不一致，重启桥接',
     'needs-login': '打开 SnowLuma 控制台扫码登录',
     'not-running': '先启动 SnowLuma 并扫码登录',
@@ -79,7 +79,7 @@ export function buildInstallChecks(ctx) {
         ? `今日已用完：${blocked.map((row) => `${label(row.key)} ${row.dayCount}/${row.maxDay}`).join('、')}——额度内不会再回消息`
         : `今日已用：${guardRows.map((row) => `${label(row.key)} ${row.dayCount}/${row.maxDay || '不限'}`).join('、')}`,
       blocked.length
-        ? '设置 → SurfCore → QQ → 高级 → Token 防爆破，调高「私聊每天最多醒」；或等次日 00:00 自动重置'
+        ? '设置 → Amadeus → QQ → 高级 → Token 防爆破，调高「私聊每天最多醒」；或等次日 00:00 自动重置'
         : '');
   }
 

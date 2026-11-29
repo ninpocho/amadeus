@@ -1,5 +1,5 @@
 /**
- * 用本机 Edge 的 CDP 打开 DSH Web，点进「设置 → SurfCore」，截图。
+ * 用本机 Edge 的 CDP 打开 DSH Web，点进「设置 → Amadeus」，截图。
  * 仅用于本地验收，不修改任何配置。
  *
  * 运行：node scripts/ui-shot.mjs
@@ -115,9 +115,9 @@ try {
   })()`));
   await sleep(2500);
 
-  // 4. 设置里点「SurfCore」（找叶子节点，避免点到包含全部导航文字的祖先）
+  // 4. 设置里点「Amadeus」（找叶子节点，避免点到包含全部导航文字的祖先）
   console.log('section:', await evaluate(`(() => {
-    const leaves = [...document.querySelectorAll('*')].filter((e) => e.children.length === 0 && (e.textContent || '').trim() === 'SurfCore');
+    const leaves = [...document.querySelectorAll('*')].filter((e) => e.children.length === 0 && (e.textContent || '').trim() === 'Amadeus');
     for (const leaf of leaves) {
       const target = leaf.closest('button,[role="button"],a') || leaf.parentElement || leaf;
       if (target && typeof target.click === 'function') {
