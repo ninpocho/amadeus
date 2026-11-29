@@ -1018,7 +1018,7 @@ const LOCK_FILE = path.join(STATE_DIR, 'bridge.lock');
 let processLock;
 
 function acquireLock(port) {
-  processLock = createProcessLock({ file: LOCK_FILE, port: Number(port) || 3100 });
+  processLock = createProcessLock({ file: LOCK_FILE, port: Number(port) });
   const result = processLock.acquire();
   if (result.ok) {
     if (result.recovered) console.error('[bridge] 已接管过期锁文件。');
@@ -1026,7 +1026,9 @@ function acquireLock(port) {
   }
   if (result.kind === 'occupied') {
     const pid = result.pid ? `PID ${result.pid}，` : '';
-    console.error(`[bridge] 已有实例在运行（${pid}锁文件 ${LOCK_FILE}）。若确认其已死，删除该文件后重试。`);
+    const portStatus = { occupied: '控制台端口已占用。', free: '控制台端口空闲。', unknown: '无法确认控制台端口状态。' };
+    const recovery = result.recoveryFile ? `锁正在接管（${result.recoveryFile}）。` : '';
+    console.error(`[bridge] 无法取得单实例锁（${pid}锁文件 ${LOCK_FILE}）。${portStatus[result.portStatus] ?? ''}${recovery}请确认桥接已退出后再检查残留锁文件。`);
     process.exit(2);
   }
   console.error(`[bridge] 无法取得锁文件 ${LOCK_FILE}：${result.error?.message ?? result.error}`);
@@ -6841,7 +6843,7 @@ async function main() {
       log(`控制台服务错误: ${error?.message ?? error}`);
       if (error?.code === 'EADDRINUSE') {
         console.error(`[bridge] 控制台端口 ${port} 已被占用（可能已有实例在运行），退出。`);
-        process.exit(2);
+        return process.exit(2);
       }
       process.exit(1);
     });

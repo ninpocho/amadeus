@@ -11,7 +11,8 @@ const ok = (cond, label, extra = '') => {
 
 // 1) 明确密钥形态：必须打码；正常文本/哈希不能误伤
 {
-  const { SECRET_TOKEN_RE } = await import('../src/sensitive.js');
+  const { SECRET_TOKEN_RE, SENSITIVE_RE } = await import('../src/sensitive.js');
+  const { TokenRedactor } = await import('../src/bridge/logger.js');
   const hits = (text) => new RegExp(SECRET_TOKEN_RE.source, 'g').test(text);
   ok(hits('github_pat_11ABCDEFG0123456789_abcdefghijklmnop'), 'github_pat_ 被识别');
   ok(hits('ghp_abcdefghijklmnopqrstuvwxyz0123456789'), 'ghp_ 被识别');
@@ -20,6 +21,9 @@ const ok = (cond, label, extra = '') => {
   ok(hits('Bearer abcdefghijklmnopqrstuvwxyz.012345'), 'Bearer 被识别');
   ok(!hits('这是普通消息，没有密钥'), '普通消息不误伤');
   ok(!hits('d41d8cd98f00b204e9800998ecf8427e'), '32 位 md5 不误伤');
+  const redactor = new TokenRedactor(SENSITIVE_RE, SECRET_TOKEN_RE);
+  const credential = 'ghp_' + 'x'.repeat(25);
+  ok(redactor.redactKnownTokensOnly(`输入 ${credential}`) === '输入 ***', '仅脱敏令牌的路径也打码密钥');
 }
 
 // 2) 目的历史：silent/failed 不继承上一次文案，并记录 skipReason
@@ -51,10 +55,7 @@ const ok = (cond, label, extra = '') => {
   ok(bridge.includes("TIMEOUT_CODE_REQUIRED"), '空 code 返回结构化 400');
   ok(!/body\\.code \\?\\? 'TIMEOUT'/.test(bridge), '不再默认 TIMEOUT');
   ok(bridge.includes('noteSecretInInbound'), '入站密钥检测存在');
-  ok(bridge.includes('SECRET_TOKEN_RE'), '日志/活动脱敏使用 SECRET_TOKEN_RE');
-  ok(bridge.includes("new RegExp(SECRET_TOKEN_RE.source, 'g'), '***'"), 'redactKnownTokensOnly 也打码密钥');
-  // 2026-11-27：跨平台公开群消息 feed 已不存在；
-  // 入站/出站脱敏仍由上面的 SECRET_TOKEN_RE / redactKnownTokensOnly 断言覆盖。
+  ok(bridge.includes('new TokenRedactor(SENSITIVE_RE, SECRET_TOKEN_RE)'), '日志/活动脱敏使用 SECRET_TOKEN_RE');
 }
 
 if (failures) { console.error(`\n${failures} 项失败`); process.exit(1); }
