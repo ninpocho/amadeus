@@ -89,6 +89,16 @@ if (process.argv[2] === '--update-fixture') {
       assert.equal(current.context.wakeMaxChars, 500);
       assert.equal(current.send.longGapProbability, 1);
       assert.equal(h.state.sessions['group:456'], undefined);
+
+      for (const sendVoice of [true, false]) {
+        const updated = await save({ tools: { sendVoice } });
+        assert.equal(updated.status, 200);
+        assert.equal(updated.body.config.tools.sendVoice, sendVoice);
+        assert.equal((await get()).tools.sendVoice, sendVoice);
+        const reloaded = loadConfig(file, { env: {}, discoverLaunchToken: () => '' }).socialV2;
+        assert.equal(reloaded.tools.sendVoice, sendVoice);
+        assert.equal(reloaded.voice.enabled, false);
+      }
     } finally {
       await new Promise(resolve => server.close(resolve));
       await h.close();

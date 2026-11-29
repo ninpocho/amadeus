@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeSocialV2Config } from '../src/bridge/config.js';
 import {
   AUDIO_EXTS, describeAudio, formatBytes, formatDuration,
   inspectAudio, isAudioFile, listAudioFiles, parseTargetKey, resolveAudioSource
@@ -130,13 +131,10 @@ console.log('## 配置项（AI 发语音默认关闭，等语音库准备好再�
   } catch {
     console.log('  ℹ  本机没有 config.json（不入库）——本段只查随仓库发布的出厂默认');
   }
-  const cfg = exCfg;
-  const ex = exCfg;
-  ok(ex.socialV2?.voice?.dir === 'audio', 'config.example.json 含 voice 段');
-  // 代码里的默认值也必须一致，否则删掉 config.json 里那两行就会变回"默认开"
-  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge.js'), 'utf8');
-  ok(/sendVoice: false,/.test(bridgeSrc), 'bridge.js 里 tools 默认 sendVoice: false');
-  ok(/cfg\.socialV2\.voice = \{\s*\n\s*enabled: false,/.test(bridgeSrc), 'bridge.js 里 voice 默认 enabled: false');
+  ok(exCfg.socialV2?.voice?.dir === 'audio', 'config.example.json 含 voice 段');
+  const defaults = normalizeSocialV2Config({});
+  ok(defaults.tools.sendVoice === false, '配置缺省时关闭发语音工具');
+  ok(defaults.voice.enabled === false, '配置缺省时关闭语音总闸');
 }
 
 console.log('## MCP 工具与 bridge 路由');
@@ -212,9 +210,8 @@ console.log('## preset 人设已描述语音能力（否则 AI 不知道自己�
 console.log('## 控制台契约');
 {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'console.html'), 'utf8');
-  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge.js'), 'utf8');
   ok(html.includes('data-v2-tool="sendVoice"'), '控制台有 sendVoice 工具开关');
-  ok(bridgeSrc.includes("'sendVoice']"), 'config API 的 toolFlags 含 sendVoice');
+  // POST /api/socialV2/config 的语音开关往返由 test-bridge-config.mjs 验证。
   const uniq = (a) => [...new Set(a)].sort();
   const views = uniq([...html.matchAll(/data-view="([a-z0-9-]+)"/g)].map((m) => m[1]));
   const pages = uniq([...html.matchAll(/data-page="([a-z0-9-]+)"/g)].map((m) => m[1]));

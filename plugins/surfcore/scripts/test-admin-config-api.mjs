@@ -16,6 +16,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileStamp } from '../../../src/config-stamps.js';
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-admin-root-'));
 const tempDsh = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-admin-dsh-'));
@@ -96,6 +97,21 @@ try {
   assert.deepEqual(before.data.unified.admin.qq, '10001');
   assert.equal(before.data.unified.admin.gentle, false, '温柔模式默认关闭');
   assert.equal(readJson(unifiedFile).admin, undefined, 'GET 只读，不能偷偷写文件');
+  assert.ok(before.data.stamps.qq);
+  assert.equal(before.data.stamps.qq, fileStamp(qqConfigFile));
+  assert.equal(before.data.stamps.unified, fileStamp(unifiedFile));
+
+  const changedQq = { ...readJson(qqConfigFile), socialV2: { tools: { sendVoice: true } } };
+  fs.writeFileSync(qqConfigFile, JSON.stringify(changedQq));
+  const changedBytes = fs.readFileSync(qqConfigFile);
+  const stale = await invoke('POST', '/config', {
+    baseStamp: before.data.stamps,
+    qq: { socialV2: { tools: { sendVoice: false } } },
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.data.code, 'CONFIG_STALE');
+  assert.equal(stale.data.stamps.qq, fileStamp(qqConfigFile));
+  assert.deepEqual(fs.readFileSync(qqConfigFile), changedBytes);
 
   // 2) 设置页正常保存（全量 qq/unified，没动管理员）：ownerQQ 不能被抹掉。
   const unchanged = await invoke('POST', '/config', {

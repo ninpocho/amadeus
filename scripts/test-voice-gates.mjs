@@ -1,7 +1,6 @@
 // 回归：语音"三个闸门"与配置双写覆盖
 // 2026-10-29 复盘：MCP 在进程启动时按配置过滤工具 → 改了开关没重启，模型手里没有 qq_send_voice；
 // DSH 面板整份回写 qq 配置 → 会把控制台刚改的语音开关覆盖回 false。
-import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,15 +50,7 @@ const ok = (cond, label, extra = '') => {
   ok(/hint: '设置 → Amadeus → 语音/.test(src), '工具提示指向语音页');
 }
 
-// 4) 服务端保存必须支持并发拒绝（配置双写覆盖）
-{
-  const src = fs.readFileSync(path.resolve('plugins/surfcore/lib/index.js'), 'utf8');
-  ok(src.includes('CONFIG_STALE'), '保存冲突返回 CONFIG_STALE');
-  ok(src.includes('baseStamp'), '保存读取客户端带来的戳');
-  ok(/stamps: \{[\s\S]{0,200}qq: fileStamp\(QQ_CONFIG\)/.test(src), 'GET /config 返回 qq 戳');
-}
-
-// 5) 客户端：保存带戳、409 不盲目覆盖
+// 4) 客户端回传版本戳。GET 与保存冲突由插件的 test-admin-config-api.mjs 验证。
 {
   const src = fs.readFileSync(path.resolve('plugins/surfcore/lib/client.js'), 'utf8');
   ok(src.includes('baseStamp: configStamps'), '保存时回传 baseStamp');

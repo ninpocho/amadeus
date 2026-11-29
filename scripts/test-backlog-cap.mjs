@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { normalizeSocialV2Config } from '../src/bridge/config.js';
 
 const bridge = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
-assert.ok(bridge.includes('backlogMaxSessions: 3'), '默认 backlogMaxSessions 必须是 3');
-assert.ok(bridge.includes('backlogMaxSessions'), 'backlog 上限必须可配置');
+assert.equal(normalizeSocialV2Config({}).wake.backlogMaxSessions, 3, '默认 backlogMaxSessions 必须是 3');
+assert.equal(normalizeSocialV2Config({ wake: { backlogMaxSessions: 7 } }).wake.backlogMaxSessions, 7, 'backlog 上限必须可配置');
 assert.ok(!bridge.includes('all.sort((a, b) => b.unread - a.unread).slice(0, 5)'), '旧的硬编码 5 必须移除');
 assert.ok(bridge.includes('const cap = Math.max(1, Math.min(20, Number(cfg.socialV2?.wake?.backlogMaxSessions) || 3));'), 'cap 必须限制在 1~20');
 
