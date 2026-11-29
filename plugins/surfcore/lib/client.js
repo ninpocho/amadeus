@@ -1021,9 +1021,6 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
       "socialV2.wake.batchWindowDirectMs": { cost: 1 },
       "socialV2.proactive.enabled": { cost: 3 },
       "socialV2.proactive.probability": { cost: 3 },
-      "socialV2.sticker.includeInPrompt": { cost: 2 },
-      "socialV2.sticker.promptMaxStickers": { cost: 2 },
-      "socialV2.sticker.matchEveryNWakes": { cost: 2 },
       "socialV2.vision.imageInput": { cost: 3, restart: true },
       "socialV2.voice.enabled": { cost: 1, restart: true },
       "tokenGuard.maxWakesPerDay": { cost: 3 },
@@ -1244,9 +1241,8 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       sendGroup: "发群消息", sendPrivate: "发私聊", reply: "引用回复", sendBurst: "分条发送",
       sendMessage: "统一发送", waitMessages: "等消息", feedback: "反馈", getMyRecent: "看我最近",
       getMessageDetail: "消息详情", getActiveMembers: "活跃成员",
-      markRead: "标记已读", closeConversation: "对话收尾", memory: "轻量记忆", slangQuery: "查黑话", slangSubmit: "提交黑话",      getImages: "看图", getForwardMsg: "看合并转发", sendPoke: "拍一拍", listStickers: "表情列表",
-      getStickerImage: "表情图片", sendSticker: "发表情", setStickerRemark: "改表情备注",
-      stickerNote: "表情笔记", collectSticker: "收藏表情", getSelfImage: "看自己形象", sendVoice: "发语音",
+      markRead: "标记已读", closeConversation: "对话收尾", memory: "轻量记忆", slangQuery: "查黑话", slangSubmit: "提交黑话",      getImages: "看图", getForwardMsg: "看合并转发", sendPoke: "拍一拍",
+      getSelfImage: "看自己形象", sendVoice: "发语音",
     };
 
     const QQ_ADV_CATEGORIES = [
@@ -1256,7 +1252,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       { title: "唤醒与收尾", members: ["唤醒调度", "二代 · 唤醒调度", "对话收尾", "二代 · 对话收尾判断", "二代 · 上线补历史消息"] },
       { title: "发送与上下文", members: ["二代 · 发送与节奏", "二代 · 等待与上下文", "二代 · 主动与反馈"] },
       { title: "群聊与学习", members: ["黑话学习", "联网搜索"] },
-      { title: "工具与媒体", members: ["工具面", "二代 · 工具开关", "表情包", "图片能力", "语音"] },
+      { title: "工具与媒体", members: ["工具面", "二代 · 工具开关", "图片能力", "语音"] },
       { title: "其他", members: null },
     ];
 
@@ -3002,7 +2998,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       ["本地唤醒判断", "免费漏斗：垃圾消息/刚回过/醒太勤不唤醒", "QQ 页 · 唤醒与收尾"],
       ["主动搭话 / 目的机制", "频率和每日上限直接决定钱包；不需要就关", "目的页"],
       ["黑话学习", "后台会定期跑模型；关掉或拉长冷却更省", "QQ 页 · 黑话学习"],
-      ["表情包注入条数", "每轮都随提示词发一遍", "QQ 页 · 表情包"],
     ];
 
     const SAVE_TOKEN_PRESETS = {
@@ -3011,7 +3006,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["socialV2.wake.batchWindowMs", 12000],
         ["socialV2.wake.batchWindowPrivateMs", 6000],
         ["socialV2.wake.batchWindowDirectMs", 3000],
-        ["socialV2.sticker.promptMaxStickers", 4],
         ["socialV2.proactive.enabled", false],
         ["socialV2.cost.peakOffload", true],
       ],
@@ -3020,7 +3014,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["socialV2.wake.batchWindowMs", 6000],
         ["socialV2.wake.batchWindowPrivateMs", 4000],
         ["socialV2.wake.batchWindowDirectMs", 3000],
-        ["socialV2.sticker.promptMaxStickers", 8],
         ["socialV2.proactive.enabled", true],
         ["socialV2.cost.peakOffload", true],
       ],
@@ -3029,7 +3022,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["socialV2.wake.batchWindowMs", 4000],
         ["socialV2.wake.batchWindowPrivateMs", 3000],
         ["socialV2.wake.batchWindowDirectMs", 2000],
-        ["socialV2.sticker.promptMaxStickers", 12],
         ["socialV2.proactive.enabled", true],
         ["socialV2.cost.peakOffload", false],
       ],
@@ -3040,7 +3032,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       { path: "socialV2.wake.batchWindowMs", label: "群聊合并窗口", type: "number", min: 1000, max: 30000, step: 1000, unit: "ms", hint: "多条消息合并成一次唤醒", where: "QQ 页 · 唤醒与收尾" },
       { path: "socialV2.wake.batchWindowPrivateMs", label: "私聊合并窗口", type: "number", min: 1000, max: 30000, step: 1000, unit: "ms", hint: "私聊连续消息合并", where: "QQ 页 · 唤醒与收尾" },
       { path: "socialV2.wake.batchWindowDirectMs", label: "点名合并窗口", type: "number", min: 1000, max: 30000, step: 1000, unit: "ms", hint: "@/叫名字/拍一拍后等多久", where: "QQ 页 · 唤醒与收尾" },
-      { path: "socialV2.sticker.promptMaxStickers", label: "表情包注入条数", type: "number", min: 0, max: 30, step: 1, unit: "条", hint: "每轮随提示词带几条；0 = 不带", where: "QQ 页 · 表情包" },
       { path: "socialV2.proactive.enabled", label: "主动搭话", type: "bool", hint: "她主动找话题的次数；关掉最省", where: "目的页" },
       { path: "socialV2.cost.peakOffload", label: "峰时顺延", type: "bool", hint: "价格 ×2 的时段不跑后台任务", where: "QQ 页 · 回合形态与成本" },
     ];
@@ -3238,18 +3229,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       if (tools.length) {
         groups.push({ group: "二代 · 工具开关", note: "关掉即从模型工具面移除", fields: tools.map((key) => F(`socialV2.tools.${key}`, TOOL_LABELS[key] ?? key, key, "switch")) });
       }
-      groups.push({ group: "表情包", fields: [
-        F("socialV2.sticker.enabled", "启用表情包", "", "switch"),
-        F("socialV2.sticker.syncTtlMs", "同步 TTL（ms）", "", "number"),
-        F("socialV2.sticker.maxListCount", "列表上限", "", "number", { min: 1 }),
-        F("socialV2.sticker.includeInPrompt", "注入提示词", "", "switch"),
-        F("socialV2.sticker.promptMaxStickers", "提示词最多几张", "", "number", { min: 0 }),
-        F("socialV2.sticker.matchEveryNWakes", "每几次唤醒才带表情推荐", "默认 1=每次都带；调大=隔几次才带一次，省表情匹配与判断的 token（消息本身照常处理）", "number", { min: 1 }),
-        F("socialV2.sticker.collect.enabled", "允许收藏表情", "", "switch"),
-        F("socialV2.sticker.collect.maxPerMinute", "每分钟最多收藏", "", "number", { min: 0 }),
-        F("socialV2.sticker.collect.maxPerHour", "每小时最多收藏", "", "number", { min: 0 }),
-        F("socialV2.sticker.collect.maxRemarkChars", "备注最大字符", "", "number", { min: 0 }),
-      ]});
       groups.push({ group: "图片能力", note: "auto=查 DSH 模型目录；目录里找不到的第三方模型默认按“不支持”走文字兜底，避免 ACP 直接拒绝图片块。若你确认该模型支持图片，可强制选「支持」。", fields: [
         F("socialV2.vision.imageInput", "模型图片输入", "auto / 支持 / 不支持；改完重启 DSH", "select", { options: [["auto", "自动识别"], ["true", "支持图片输入"], ["false", "不支持（文字兜底）"]] }),
       ]});

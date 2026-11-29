@@ -23,7 +23,7 @@ import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
 import * as selfIdentity from '../src/self-identity.js';
 import * as slang from '../src/slang-learner.js';
-import * as sticker from '../src/sticker-lib.js';
+import { getStickerStatus } from '../src/sticker/index.js';
 import * as modelPrices from '../src/model-prices.js';
 import * as tokenLedger from '../src/token-ledger.js';
 import * as voiceLib from '../src/send-voice-lib.js';
@@ -122,7 +122,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, typeof content === 'string' ? content : JSON.stringify(content));
   }
-  const calls = { created: [], archived: [], sent: [], prompts: [], follows: [], cancelled: [], images: [], faces: [], http: [] };
+  const calls = { oneBotRequests: [], created: [], archived: [], sent: [], prompts: [], follows: [], cancelled: [], images: [], faces: [], http: [] };
   // 语音发送在桥接里是**直接 fetch 网关**（与文本/表情共用 sendChain，但要自己带 record 段），
   // 所以这里给 VM 注入一个记录型 fetch：既不让测试真的发 QQ 消息，又能断言发出的段内容。
   const fakeFetch = async (url, init = {}) => {
@@ -196,7 +196,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
       return { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+k3ioAAAAASUVORK5CYII=' };
     }
     async fetchFaceEntity(id) { calls.faces.push(id); return null; }
-    async request() { return { status: 'ok', retcode: 0, data: [{ emoji_id: 'fixture-sticker', url: 'https://public.invalid/sticker' }] }; }
+    async request(action) { calls.oneBotRequests.push(action); return { status: 'ok', retcode: 0, data: [] }; }
   }
   let source = fs.readFileSync(path.join(root, 'src/bridge.js'), 'utf8');
   // 去掉顶层 import（VM 里靠 context 注入提供这些绑定）。
@@ -220,7 +220,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   source = source.replace('  bot.onPrivateMessage(async (event) => {', `
   return {
     ensureSession, ensureSlangLearnerSession, resolvePresetName, resetOwnerSession, deliverPrompt, promptQueue,
-    sendTextBatch, sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api,
+    sendTextBatch, sendToQQ, handleIncoming, startConsoleServer, cfg, state, api,
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
@@ -276,7 +276,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     isLoopbackBaseUrl,
     probeDshBaseUrl: async () => true,
     discoverDshBaseUrl: async () => null,
-    ...markdown, ...sensitive, ...wait, ...safeFetch, createDshEventHandler, runDshEventStream, createLearnerTurns, createTurnCompletion, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, ...sticker,
+    ...markdown, ...sensitive, ...wait, ...safeFetch, createDshEventHandler, runDshEventStream, createLearnerTurns, createTurnCompletion, createTurnTracker, createWakeScheduler, isTimerWakeReason, ...inbound, ...groupParticipation, ...forward, ...selfIdentity, ...slang, getStickerStatus,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...fishGuard, ...tokenGuard,
     ...qqAt,
     ...modelOptions,

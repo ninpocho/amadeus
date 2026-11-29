@@ -45,6 +45,7 @@ test('snapshots are optional, partial snapshots require reading, and watermarks 
   assert.match(prefix, /可能附带【本次消息快照】/);
   assert.match(prefix, /partial=true[^。]*继续读取/);
   assert.match(prefix, /readThroughSeq 是桥接本地的 seq，不是 QQ messageId/);
+  assert.match(prefix, /引用和看图用消息的 messageId/);
   assert.match(prefix, /没有水位[^。]*省略 throughSeq/);
   assert.match(prefix, /首次进入会话、角色变化[^。]*qq_get_prompt/);
 });
@@ -70,14 +71,13 @@ test('conversation closure has a legal exit and stays distinct from diving', () 
   assert.match(prefix, /【回复后】[^\n]*先判断这段是不是已经自然收尾/);
 });
 
-test('social autonomy and visual, forwarding, sticker and web capabilities remain described', () => {
+test('social autonomy and visual, forwarding and web capabilities remain described', () => {
+  assert.doesNotMatch(prefix, /收藏|表情包|表情匹配|qq_\w*sticker/);
   for (const text of [
     '【反 AI 味：拒绝有求必应】', '【保持主体性】', '【学习群友策略】',
     '【不要当群管家/主持人】', '普通对话默认 1 条，最多 2 条', '不要用空格断句',
     '不会自动发送到 QQ', 'qq_get_message_images', 'qq_get_forward_msg', 'nestedForwardIds',
-    'qq_send_poke', 'qq_list_stickers', 'qq_get_sticker_image', 'qq_send_sticker',
-    'qq_collect_sticker', 'qq_sticker_note', 'qq_get_self_image',
-    'qq_set_sticker_remark', '只有管理端明确开启后才能用',
+    'qq_send_poke', 'qq_get_self_image',
     'qq_list_voices', 'qq_send_voice', 'verified=true 才代表这条语音确实落地',
     '是否可用以工具是否存在和返回为准', 'VOICE_TOOL_DISABLED', '不要假装发了语音',
     // text→本地 TTS：模型得知道能「说一句」并带语气标记，否则永远只发文字
@@ -96,7 +96,7 @@ test('autonomy limits stay described', () => {
     // 黑话面
     'qq_slang_query', 'qq_slang_submit', '不重复提交',
     // 频率上限
-    '普通闲聊约 3~5 轮一张', '别刷屏', '每条只能一张，不能附带文字', '不要频繁拍',
+    '不要频繁拍',
     // 会话令牌是硬前置，漏传会被拒绝。
     '作为 token 参数传入',
   ]) assert.ok(prefix.includes(text), `missing rule: ${text}`);

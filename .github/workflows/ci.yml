@@ -44,11 +44,11 @@ jobs:
       - name: Verify generated bridge modules are committed
         shell: pwsh
         run: |
-          $untracked = git ls-files --others --exclude-standard -- src/bridge src/conversation-policy src/persona
+          $untracked = git ls-files --others --exclude-standard -- src/bridge src/conversation-policy src/persona src/sticker
           if ($untracked) {
             throw "Untracked generated files:`n$untracked"
           }
-          git diff --ignore-cr-at-eol --exit-code -- src/bridge src/conversation-policy src/persona
+          git diff --ignore-cr-at-eol --exit-code -- src/bridge src/conversation-policy src/persona src/sticker
           if ($LASTEXITCODE -ne 0) {
             throw "Generated bridge files are out of sync with the TypeScript sources."
           }

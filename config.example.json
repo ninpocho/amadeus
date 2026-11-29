@@ -166,12 +166,6 @@
       "getImages": true,
       "getForwardMsg": true,
       "sendPoke": true,
-      "listStickers": true,
-      "getStickerImage": true,
-      "sendSticker": true,
-      "setStickerRemark": false,
-      "stickerNote": true,
-      "collectSticker": true,
       "getSelfImage": true,
       "sendVoice": false
     },
@@ -233,24 +227,6 @@
       "maxMs": 600000,
       "defaultQuietMs": 8000,
       "minQuietAfterNewMs": 10000
-    },
-    "sticker": {
-      "enabled": true,
-      "syncTtlMs": 60000,
-      "maxListCount": 100,
-      "includeInPrompt": true,
-      "promptMaxStickers": 8,
-      "matchEveryNWakes": 1,
-      "match": {
-        "topK": 2,
-        "minScore": 0.34
-      },
-      "collect": {
-        "enabled": true,
-        "maxPerMinute": 2,
-        "maxPerHour": 10,
-        "maxRemarkChars": 20
-      }
     },
     "voice": {
       "enabled": false,

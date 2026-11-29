@@ -78,7 +78,13 @@ try {
   const readPrompt = async () => {
     const response = await fetch(url, { headers });
     assert.equal(response.status, 200);
-    return (await response.json()).role;
+    const prompt = await response.json();
+    assert.equal('stickers' in prompt, false);
+    assert.ok(prompt.enabledTools.every(name => !name.includes('sticker')));
+    assert.ok(prompt.enabledTools.includes('qq_get_message_images'));
+    assert.ok(prompt.enabledTools.includes('qq_get_forward_msg'));
+    assert.ok(!layered.calls.oneBotRequests.includes('fetch_custom_face_detail'));
+    return prompt.role;
   };
   const role = await readPrompt();
   assert.match(role.hint, /角色包核心/);

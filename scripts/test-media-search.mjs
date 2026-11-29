@@ -241,6 +241,14 @@ await test('fetchMediaData 标注表情/图片，并保留 summary 与 emojiId',
     const failed = await h.fetchMediaData([{ kind: 'image', file: 'abc.jpg', url: 'https://multimedia.nt.qq.com.cn/x' }]);
     assert.equal(failed[0].kind, 'image');
     assert.match(String(failed[0].text), /图片获取失败/, '失败必须明确标注为图片');
+
+    const unavailable = await h.fetchMediaData([
+      { kind: 'sticker', summary: '[消息标签]', localNote: '旧标注' },
+      { kind: 'sticker', localNote: '旧标注' },
+    ]);
+    assert.match(unavailable[0].text, /消息标签/);
+    assert.match(unavailable[1].text, /表情获取失败/);
+    assert.ok(unavailable.every(item => !item.text.includes('旧标注')));
   } finally { await h.close(); }
 });
 

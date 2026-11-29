@@ -24,7 +24,7 @@
 
 三条必须记住的边界：
 
-1. **语音引擎不是仓库依赖**。不装也能聊天、能发表情、能发语音库里已有的音频（只需本机有 `ffprobe`/`ffmpeg`）；只是不能「现场合成」（`src/voice-packs.js:1-7`）。
+1. **语音引擎不是仓库依赖**。不装也能聊天、能发语音库里已有的音频（只需本机有 `ffprobe`/`ffmpeg`）；只是不能「现场合成」（`src/voice-packs.js:1-7`）。
 2. **QQ 侧没有「自动发语音」**。除了操作者手动试发，语音只能由模型主动调用工具产生（`dsh/agent-presets/qq-chat-v2/agent.cordis.yml:41`）。
 3. **「发出去了」只能由回执证明**。桥接会在发完后用 `get_msg` 回读 `record` 段，返回 `verified=true` 才算落地；模型被明确告知不许假装发过（`src/bridge.js:2286-2315`、`src/mcp-snowluma-safe.js:1195`）。
 

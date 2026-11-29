@@ -18,7 +18,6 @@ async function test(name, run, { observe = false } = {}) {
     wake: { preSleepWaitEnabled: observe, preSleepWaitMs: 1000 },
     wait: { minMs: 100, maxMs: 2000, minQuietAfterNewMs: 0 },
     proactive: { enabled: false },
-    sticker: { enabled: false },
   } } });
   const st = h.getSocialV2State(KEY);
   const server = h.startConsoleServer();

@@ -260,11 +260,22 @@ function exampleDefaults() {
   return readJson(QQ_CONFIG_EXAMPLE, {}) ?? {};
 }
 
+function removeRetiredStickerConfig(config) {
+  if (!isPlainObject(config.socialV2)) return;
+  delete config.socialV2.sticker;
+  if (!isPlainObject(config.socialV2.tools)) return;
+  for (const flag of ['listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker']) {
+    delete config.socialV2.tools[flag];
+  }
+}
+
 /** QQ 配置：模板默认值 + 用户文件。只用于展示/合并，不改文件。 */
 export function readQqConfig() {
   const defaults = exampleDefaults();
   const user = readJson(QQ_CONFIG, {}) ?? {};
-  return { config: deepMerge(defaults, user), hasUserFile: Object.keys(user).length > 0 };
+  const config = deepMerge(defaults, user);
+  removeRetiredStickerConfig(config);
+  return { config, hasUserFile: Object.keys(user).length > 0 };
 }
 
 /**
@@ -321,9 +332,10 @@ function finiteNumber(value, fallback, min, max, { integer = false } = {}) {
   return integer ? Math.round(clamped) : clamped;
 }
 
-/** 保存前的 QQ 侧收敛：只做安全范围/类型校正，不认识的键原样保留。 */
+/** 保存前校正 QQ 配置的范围和类型，并清除已退役的设置。 */
 export function normalizeQqConfig(input) {
   const cfg = clone(input ?? {});
+  removeRetiredStickerConfig(cfg);
   cfg.allow = isPlainObject(cfg.allow) ? cfg.allow : {};
   cfg.deny = isPlainObject(cfg.deny) ? cfg.deny : {};
   cfg.allow.private = normalizeIdList(cfg.allow.private);

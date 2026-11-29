@@ -11,7 +11,7 @@
 
 **两个 MCP 手 + 一张面具。**
 
-- `snowluma`（42 个 `qq_*` 工具）是主力手：读消息、发消息、等待、表情、语音、记忆。
+- `snowluma`是主力手：读消息、发消息、等待、查阅入站媒体、语音、记忆。
 - `snowluma-host`（1 个）是探活手：只问 SnowLuma 在不在，**没有启停能力**（EULA）。
 - `web-search-safe`（2 个）是外部信息手：只读搜索与抓取，带 SSRF 防护。
 - preset 决定"她是谁、在哪说话"：`qq-chat`（旧版自动转发 / 黑话学习会话）与 `qq-chat-v2`（白名单群通道）。
@@ -36,7 +36,7 @@
 ## 2. `qq_*` 工具全表（42 个）
 
 **配置开关**列对应 `config.json` 的 `socialV2.tools.<key>`（`true` 才注册；默认只有
-`setStickerRemark` 与 `sendVoice` 是 `false`）。**需要令牌**列：二代模式下所有 `qq_*` 调用都要带
+`sendVoice` 默认为 `false`）。**需要令牌**列：二代模式下所有 `qq_*` 调用都要带
 `x-agent-token`（会话令牌）+ `x-agent-call: 1`。
 
 ### 2.1 只读：状态与名单
@@ -47,7 +47,6 @@
 | `qq_get_active_members` | 最近活跃成员（判断话题参与者） | `getActiveMembers` |
 | `qq_get_self_image` | 看自己的 Q 版形象（DeepSeek 小鲸鱼） | `getSelfImage` |
 | `qq_list_voices` | 语音库清单（名字/时长/大小） | `sendVoice` |
-| `qq_list_stickers` | 收藏表情清单（编号/情绪/内容/关键词） | `listStickers` |
 
 ### 2.2 只读：消息与上下文
 
@@ -75,7 +74,6 @@
 | `qq_reply_and_finish` | 回话 + 收尾一次完成（`messages` 支持字符串或数组） | —（常驻） | 对方明确提问/求助时拒绝收尾 |
 | `qq_send_burst` | 分多条发（随机真人间隔） | `sendBurst` | 最多 8 条 |
 | `qq_send_poke` | 拍一拍（群聊需 targetUserId） | `sendPoke` | 频率限制 |
-| `qq_send_sticker` | 发一张收藏表情（一条只能一张，不能带文字） | `sendSticker` | 同上 |
 | `qq_send_voice` | 发语音：`text` 现场合成 / `voice` 用语音库现成文件 | `sendVoice`（默认**关**） | 需引擎；120 字；2/分钟 |
 
 ### 2.4 等待与状态机
@@ -89,16 +87,12 @@
 > **沉睡前观察**是硬约束：决定潜水/收尾前必须先用 `qq_wait_for_messages(timeoutMs=300000)` 完成一次
 > 静默观察，桥接会校验；`purpose="reply"` 的短静默**不能**代替它。
 
-### 2.5 记忆、黑话、表情管理、反馈
+### 2.5 记忆、黑话、反馈
 
 | 工具 | 作用 | 开关 |
 | --- | --- | --- |
 | `qq_memory_append` / `qq_memory_query` / `qq_memory_remove` / `qq_memory_clear` | 轻量记忆（进行中的话题 / 想说的话 / 对某人的印象） | `memory` |
 | `qq_slang_query` / `qq_slang_submit` | 查已确认的群聊黑话 / 提交候选词 | `slangQuery` / `slangSubmit` |
-| `qq_collect_sticker` | 收藏别人发的表情，并写情绪/内容/关键词 | `collectSticker` |
-| `qq_sticker_note` | 给自己的收藏表情写语义（本地记忆，不改 QQ 备注） | `stickerNote` |
-| `qq_get_sticker_image` | 看某个收藏表情长什么样 | `getStickerImage` |
-| `qq_set_sticker_remark` | 改 QQ 官方备注（写操作，默认**关**） | `setStickerRemark` |
 | `qq_report_feedback` | 向控制台反馈问题/困惑 | `feedback` |
 
 ---

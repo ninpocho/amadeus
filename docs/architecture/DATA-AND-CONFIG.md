@@ -124,13 +124,12 @@
 | 子段 | 关键键 | 作用 |
 | --- | --- | --- |
 | 总开关 | `enabled`、`autoReplyCheckMs`、`agentPreset`（`qq-chat-v2`）、`provideRecommendations` | 二代是"一切皆工具"，文本不自动发送 |
-| `tools` | 31 个布尔开关 | **逐个工具的开关**：发消息/引用/分条/等待/表情/语音/记忆/黑话/收尾…默认全开，`setStickerRemark` 与 `sendVoice` 默认**关** |
+| `tools` | 布尔开关 | 按工具配置发消息、引用、分条、等待、媒体读取、语音、记忆、黑话及收尾等能力。配置默认开启，`sendVoice` 默认关闭 |
 | `wake` | `defaultMode`（diving）、`preSleepWaitEnabled`、`preSleepWaitMs`（300000）、`batchWindowMs`、`maxWakePerMinute/Hour`、`noActionLimit`、`recommended*` | 唤醒调度与"沉睡前观察"的强制窗口 |
 | `closure` | `enabled`、`cooldownMs`（20 分钟）、`requireNoOpenQuestion`、`promptInWake`、`maxSummaryChars`、`maxNextOpeningChars` | 对话收尾：冷却只压普通概率唤醒，@/提问/私聊不压 |
 | `send` | `burstMaxMessages`（8）、`maxSendPerMinute/Hour`、`maxMessageChars`（500）、`gap*` | 发送节流与硬上限（超长 400、超条数 429） |
 | `tokenGuard` | `maxWakesPerDay`（群 20 / 私聊 10）、`minWakeGapMs`（2 分钟）、`directBypassGap`、`maxOutboundPerTurn`、`maxDailyCostCNY` | 防爆破：@/引用/拍一拍可越过 2 分钟间隔，但每日次数仍生效 |
 | `wait` | `defaultMs`、`minMs/maxMs`、`defaultQuietMs`、`minQuietAfterNewMs` | `qq_wait_for_messages` 的参数边界 |
-| `sticker` | `syncTtlMs`、`maxListCount`、`includeInPrompt`、`promptMaxStickers`、`match.topK/minScore`、`collect.*` | 表情包语义化与收藏限流 |
 | `voice` | 见 §1.10.1 | 语音 |
 | `proactive` | `enabled`、`checkInterval*`、`idleThresholdMs`、`probability` | 二代自己的主动搭话（与目的机制是**两套**，可分别关） |
 | `feedback` | `maxLength`、`notifyOwnerOnError` | `qq_report_feedback` 工具 |
@@ -213,11 +212,11 @@
 | 文件 | W | R | 说明 |
 | --- | --- | --- | --- |
 | `sessions.json` 🔒 | 桥接 | 桥接/插件 | QQ 会话与 DSH 会话映射、会话策略、群聊人格切换状态及主人私聊重置边界 |
-| `social-v2.json` 🔒 | 桥接 | 桥接/插件 | 二代仿真全部状态：未读池、唤醒配置、收尾记录、表情、鱼群、token 计数。（单文件约 400KB 量级） |
+| `social-v2.json` 🔒 | 桥接 | 桥接/插件 | 二代仿真全部状态：未读池、唤醒配置、收尾记录、鱼群、token 计数。（单文件约 400KB 量级） |
 | `console-token` 🔒 | 桥接 | 控制台 | 自动生成的控制台令牌 |
 | `bridge.lock` | 桥接 | 桥接 | 单实例锁（PID + 端口二次判据） |
 | `bridge.log` / `.log.1` | 桥接 | 控制台 | 运行日志（滚一代）；`qq-activity.log` 是"说了什么"的活动日志（500 行） |
-| `slang.json` / `stickers.json` | 桥接 | 桥接/控制台 | 黑话库、表情库（含语义标注） |
+| `slang.json` | 桥接 | 桥接/控制台 | 黑话库 |
 | `tool-calls.jsonl` | 桥接 | 控制台 | 工具调用审计（按时间追加） |
 | `token-usage.jsonl` | 桥接 | 控制台 | 逐轮 token 用量明细（看板数据源） |
 | `greetings.json` | 桥接 | 桥接 | 早安问候状态（今天发没发、重试次数） |

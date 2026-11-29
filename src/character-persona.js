@@ -628,7 +628,7 @@ export function migrateLegacy({ personaFile, memoryDir = LEGACY_MEMORY_DIR, stat
   for (const file of MEMORY_APPEND_FILES) {
     linkOrCopy(path.join(memoryDir, file), path.join(paths.memoryDir, file));
   }
-  // 平台运行状态 / 行为账本：只迁状态文件；凭证/表情包/二进制工具留在全局。
+  // 平台运行状态 / 行为账本：只迁状态文件；凭证/二进制工具留在全局。
   if (stateDir) {
     try {
       for (const entry of fs.readdirSync(stateDir, { withFileTypes: true })) {

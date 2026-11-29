@@ -26,7 +26,6 @@ const TOOL_SHORT = {
   'mcp__snowluma__qq_reply': 'reply',
   'mcp__snowluma__qq_send_burst': 'burst',
   'mcp__snowluma__qq_send_poke': 'poke',
-  'mcp__snowluma__qq_send_sticker': 'sticker',
   'mcp__snowluma__qq_send_voice': 'voice',
   'mcp__snowluma__qq_close_conversation': 'close',
   'mcp__snowluma__qq_mark_read': 'mark_read',
@@ -40,7 +39,7 @@ const TOOL_SHORT = {
   'mcp__web-search-safe__web_search': 'web_search',
   'mcp__web-search-safe__web_fetch': 'web_fetch'
 };
-const SEND_TOOLS = new Set(['send', 'send_private', 'reply', 'burst', 'poke', 'sticker', 'voice']);
+const SEND_TOOLS = new Set(['send', 'send_private', 'reply', 'burst', 'poke', 'voice']);
 const TERMINAL_TOOLS = new Set(['close', 'mark_read', 'set_wake']);
 
 function shortName(name) {
