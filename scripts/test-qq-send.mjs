@@ -36,9 +36,14 @@ for (const key of ['group:456', 'private:123']) {
   try {
     await h.ensureSession(key);
     const token = h.getSocialV2State(key).agentToken;
-    const denied = await h.sendTextBatch(key, ['first', token]);
+    const denied = await h.sendTextBatch(key, ['first', token.slice(0, 16), token.slice(16)]);
     assert.equal(denied.code, 'send.audit');
     assert.equal(calls, 0);
+    if (key.startsWith('group')) {
+      h.retireSession(key);
+      assert.throws(() => h.assertOutboundAuditOk(key, `audio-${token}.wav`), /文件名疑似包含敏感信息/);
+      await h.ensureSession(key);
+    }
     const pending = h.sendTextBatch(key, ['first', 'second']);
     await wait.promise;
     if (key.startsWith('private')) await h.resetOwnerSession(key);

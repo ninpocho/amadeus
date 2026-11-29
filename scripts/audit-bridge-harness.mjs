@@ -18,6 +18,7 @@ import { runDshEventStream } from '../src/bridge/dsh-event-stream.js';
 import { createLearnerTurns } from '../src/bridge/learner-turns.js';
 import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { createTurnTracker } from '../src/bridge/turn-tracker.js';
+import { createBridgeLogger, createCappedLogger, TokenRedactor } from '../src/bridge/logger.js';
 import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
 import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
@@ -268,6 +269,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
   const context = vm.createContext({
+    createBridgeLogger, createCappedLogger, TokenRedactor,
     fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
     // 锁文件探测用（bridge.js 顶层的 consolePortInUse）；

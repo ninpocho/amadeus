@@ -21,6 +21,7 @@ import { runDshEventStream } from './bridge/dsh-event-stream.js';
 import { createLearnerTurns } from './bridge/learner-turns.js';
 import { createTurnCompletion } from './bridge/turn-completion.js';
 import { createTurnTracker } from './bridge/turn-tracker.js';
+import { createBridgeLogger, createCappedLogger, TokenRedactor } from './bridge/logger.js';
 import { readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText, createJsonStore } from './bridge/fs-store.js';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
@@ -481,56 +482,15 @@ function isSendToolName(name) {
   return SEND_TOOL_RE.test(String(name ?? ''));
 }
 
-// 已知的二代 agent token 集合：日志/活动/出站文本统一脱敏，防止令牌被模型泄露到 QQ。
-const KNOWN_AGENT_TOKENS = new Set();
-
-// 会话 → 该会话「当前代 + 上一代」agentToken 的索引（见 rememberAgentToken）。
-//
-// 为什么必须有这份索引：retireSession() 每次轮换 token 都会把**新** token 塞进
-// KNOWN_AGENT_TOKENS，而 reconcileSessionPolicies() 在**任何**策略变化（切模式、改白名单、
-// preset 清单变动）时都会退役全部会话 —— 于是每切一次模式，每个会话就在集合里永久多留一个
-// token，且只有 /reset、/api/session/reset、/api/socialV2/reset 会删。集合只增不减，而
-// redactSensitiveText()（每写一行日志）和 出站内容审计（每条出站消息）
-// 都要先复制整个集合再线性扫，长期运行后这两条热路径会被拖垮。
-//
-// 选择「按会话替换」而不是硬性 LRU 上限：硬上限在会话多的时候会淘汰掉**仍然有效**的 token，
-// 那等于把活令牌漏到 QQ，属于削弱安全边界。按会话记账时集合大小 ≈ 会话数 × 2，且每个会话
-// 一定保留当前代（活令牌必然可脱敏）与上一代（模型上下文里最可能残留的那一个）；会话被删除
-// 时用 forgetAgentToken() 整体摘除。第三代已经在两次轮换之前，不可能还在上下文里，直接丢弃。
-const CONVERSATION_TOKENS = new Map();
-const MAX_KNOWN_AGENT_TOKENS = 512;
-
-/**
- * 记录某会话的当前 agentToken：丢掉它两代之前的旧 token，避免集合无界增长。
- * 另加一层上限兜底（防止异常路径下会话 key 无界增多），淘汰顺序是「先扔非活代」。
- */
-function rememberAgentToken(key, token) {
-  const tk = String(token ?? '');
-  if (!tk) return;
-  const prev = CONVERSATION_TOKENS.get(key);
-  if (prev && prev[0] === tk) return;
-  const next = prev ? [tk, prev[0]] : [tk];
-  if (prev && prev[1]) KNOWN_AGENT_TOKENS.delete(prev[1]);
-  CONVERSATION_TOKENS.set(key, next);
-  KNOWN_AGENT_TOKENS.add(tk);
-  if (KNOWN_AGENT_TOKENS.size > MAX_KNOWN_AGENT_TOKENS) {
-    // 只淘汰已经不属于任何会话**当前代**的 token（即更早的旧代）。
-    // 当前代一个都不能丢：脱敏漏掉活令牌就是把令牌发到 QQ，比内存占用严重得多。
-    const live = new Set([...CONVERSATION_TOKENS.values()].map((pair) => pair[0]));
-    for (const old of [...KNOWN_AGENT_TOKENS]) {
-      if (KNOWN_AGENT_TOKENS.size <= MAX_KNOWN_AGENT_TOKENS) break;
-      if (!live.has(old)) KNOWN_AGENT_TOKENS.delete(old);
-    }
-  }
-}
-
-/** 会话被彻底移除（重置/清空工作区/退订）时，连同它的 token 一起从脱敏集合摘掉。 */
-function forgetAgentToken(key) {
-  const prev = CONVERSATION_TOKENS.get(key);
-  if (!prev) return;
-  for (const tk of prev) KNOWN_AGENT_TOKENS.delete(tk);
-  CONVERSATION_TOKENS.delete(key);
-}
+const tokenRedactor = new TokenRedactor(SENSITIVE_RE, SECRET_TOKEN_RE);
+const { log, appendActivity, logThrottled } = createBridgeLogger({
+  bridgeFile: BRIDGE_LOG,
+  activityFile: ACTIVITY_LOG,
+  redactor: tokenRedactor,
+  stdout: line => console.log(line),
+});
+const redactSensitiveText = text => tokenRedactor.redactSensitiveText(text);
+const redactKnownTokensOnly = text => tokenRedactor.redactKnownTokensOnly(text);
 
 // 读取 DSH 模型能力的在途 Promise：withTimeout 只做 Promise.race，不会取消底层 RPC，
 // 因此并发刷新会各自留下一个不可取消的请求。这里做去重，同一时刻只发一个。
@@ -613,21 +573,6 @@ function recordModelUsed(sessionId, data = {}) {
   return patchModelStatus({ lastUsed: used, sessions });
 }
 
-// 敏感文本脱敏：把 SENSITIVE_RE 命中的片段替换为 ***，供日志/反馈/活动记录写入前使用。
-// SENSITIVE_RE 未带 g 标志，这里动态补 g 以替换所有命中片段。
-function redactSensitiveText(text) {
-  let raw = String(text ?? '');
-  try {
-    const flags = SENSITIVE_RE.flags.includes('g') ? SENSITIVE_RE.flags : SENSITIVE_RE.flags + 'g';
-    raw = raw.replace(new RegExp(SECRET_TOKEN_RE.source, 'g'), '********');
-    raw = raw.replace(new RegExp(SENSITIVE_RE.source, flags), '********');
-  } catch {}
-  for (const token of KNOWN_AGENT_TOKENS) {
-    if (token && raw.includes(token)) raw = raw.split(token).join('***');
-  }
-  return raw;
-}
-
 // 防止底层网关把文本中的 [CQ: 当作 CQ 码解析：替换为全角冒号。
 function escapeCqText(text) {
   return String(text ?? '').replace(/\[CQ:/gi, '[CQ：');
@@ -644,13 +589,6 @@ function unquoteJsonString(value) {
     } catch {}
   }
   return value;
-}
-
-// QQ 活动日志：每次收发都追加一行，供 WebUI 侧 agent 汇报 QQ 动态。
-const appendActivityLog = createCappedLogger(ACTIVITY_LOG, 500);
-function appendActivity(line) {
-  // 本地时间：此前用 toISOString() 写的是 UTC，日志时间与本地时间差 8 小时，排查时对不上。
-  appendActivityLog(`[${localClock()}] ${redactSensitiveText(String(line).replace(/[\r\n]+/g, ' '))}\n`);
 }
 
 // 读取角色/模式状态：{"role": "傲娇助手", "mode": "active"|"silent"}
@@ -1177,75 +1115,6 @@ function releaseLock() {
   } catch {}
 }
 
-// ── 工具 ────────────────────────────────────────────────────────────────────
-// 日志同时输出到 stdout 与 state/bridge.log（守护窗口不可见时也能排查）
-
-/** 单条日志的最大长度：一条异常巨大的错误对象不能把整个日志文件变成 5MB。 */
-const LOG_LINE_MAX = 1000;
-
-/**
- * 带行数上限的追加写日志。
- *
- * 为什么不能「append 之后再读回整个文件数行数」：那样每写一行都要同步读一遍整个文件，
- * 到上限后还要整文件重写一次。实测 bridge.log 到了 2000 行（约 200KB）时，
- * 单次 log() 要 17ms 左右，而每条 QQ 消息会打 2~4 条日志 —— 每条消息白扔几十毫秒的
- * 事件循环。这里改成**内存计数器**：只在启动时数一次，之后 O(1) 追加，
- * 到上限才轮转，轮转用 rename 到 `.1`（不是整文件重写，也不会写坏）。
- */
-function createCappedLogger(file, maxLines) {
-  let lines = -1; // -1 = 还没数过
-  return function append(text) {
-    try {
-      fs.mkdirSync(STATE_DIR, { recursive: true });
-      if (lines < 0) {
-        try {
-          lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length;
-        } catch {
-          lines = 0;
-        }
-      }
-      fs.appendFileSync(file, text, 'utf8');
-      lines += 1;
-      if (lines > maxLines) {
-        // 轮转：当前文件改名为 .1（覆盖上一个备份），新文件从零开始。
-        try {
-          fs.renameSync(file, `${file}.1`);
-        } catch {
-          // 改名失败（被占用等）就退化成截断，保证文件不会无限增长。
-          fs.writeFileSync(file, '', 'utf8');
-        }
-        lines = 0;
-      }
-    } catch {}
-  };
-}
-
-/** 本地时间 HH:MM:SS。此前用的是 toISOString()，写进日志的是 UTC，和本地时间差 8 小时。 */
-function localClock(atMs = Date.now()) {
-  const d = new Date(atMs);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-const appendBridgeLog = createCappedLogger(BRIDGE_LOG, 2000);
-
-function log(...args) {
-  let line;
-  try {
-    const body = args
-      .map((a) => redactSensitiveText(typeof a === 'string' ? a : JSON.stringify(a)))
-      .join(' ')
-      .replace(/[\r\n]+/g, ' ');
-    line = `${localClock()} [bridge] ${body.length > LOG_LINE_MAX ? `${body.slice(0, LOG_LINE_MAX)}…[截断]` : body}`;
-  } catch {
-    line = `${localClock()} [bridge] (日志参数无法序列化)`;
-  }
-  // console.log 必须自成一个 try：stdout 的读者（守护窗口）消失时会抛 EPIPE，
-  // 而 log() 是从 socket 事件回调里被调用的 —— 一旦抛出就会变成未捕获异常把进程带走。
-  try { console.log(line); } catch {}
-  appendBridgeLog(`${line}\n`);
-}
-
 // 主人特权操作审计（单写者：桥接；插件只读）。写入失败不阻塞业务，health 由 /api/status 暴露。
 const ownerAudit = createOwnerAudit({ dir: STATE_DIR, log: (...args) => log(...args) });
 const auditOnceAt = new Map();
@@ -1427,7 +1296,7 @@ async function main() {
    */
   function assertOutboundAuditOk(key, subject) {
     const text = String(subject ?? '');
-    const hasKnownToken = [...KNOWN_AGENT_TOKENS].some((t) => t && text.includes(t));
+    const hasKnownToken = tokenRedactor.containsKnownToken(text);
     if (shouldAuditKey(key) && (SENSITIVE_RE.test(text) || hasKnownToken)) {
       log(`⚠️ 语音发送被安全策略拦截 (${key})：${hasKnownToken ? '文件名含会话令牌' : '文件名疑似含敏感信息'}`);
       appendActivity(`${key} [voice] 发送被拦截（文件名疑似敏感信息${hasKnownToken ? '/会话令牌' : ''}）`);
@@ -2760,7 +2629,7 @@ async function main() {
     if (st) {
       // 保留旧 token 在脱敏集合中，但撤销它的调用权限。
       st.agentToken = crypto.randomBytes(24).toString('hex');
-      rememberAgentToken(key, st.agentToken);
+      tokenRedactor.remember(key, st.agentToken);
       st.bootstrapSent = false;
       st.modelSeenSeqs = new Set();
     }
@@ -2784,7 +2653,7 @@ async function main() {
     queueRetries.delete(key);
     retireSession(key, false, '主人重置私聊');
     clearSocialV2Timers(key);
-    forgetAgentToken(key);
+    tokenRedactor.forget(key);
     socialV2.conversations.delete(key);
     messageMediaStore.delete(key);
     seenForwardIds.delete(key);
@@ -3019,17 +2888,6 @@ async function main() {
       return { ok: false, code: 'SEND_RECENTLY_FAILED', reason: `最近发送失败：${snowlumaHealth.lastSendError || '未知'}` };
     }
     return { ok: true };
-  }
-
-  const logThrottle = new Map();
-  /** 同一 tag 在 ms 内只打一次日志（未授权会话/守卫重试会刷屏）。 */
-  function logThrottled(tag, ms, message) {
-    const now = Date.now();
-    const last = logThrottle.get(tag) ?? 0;
-    if (now - last < ms) return false;
-    logThrottle.set(tag, now);
-    log(message);
-    return true;
   }
 
   /**
@@ -4993,7 +4851,7 @@ async function main() {
               api.events.forget?.(sid);
             }
             delete state.sessionPolicies[key];
-            forgetAgentToken(key);
+            tokenRedactor.forget(key);
             socialV2.conversations.delete(key);
             seenForwardIds.delete(key);
           }
@@ -6984,8 +6842,7 @@ async function main() {
           clearAllSocialV2Timers();
           // 清空工作区 = 所有会话连同 token 一起作废，两张表整体清掉（比逐会话摘除更不容易漏）。
           socialV2.conversations.clear();
-          CONVERSATION_TOKENS.clear();
-          KNOWN_AGENT_TOKENS.clear();
+          tokenRedactor.clear();
           saveSocialV2State();
           for (const key of Object.keys(state.sessions)) sessions.detach(key);
           delete state.freshOwner;
@@ -7076,15 +6933,6 @@ async function main() {
 
   // QQ 发送队列（顺序发送 + 间隔，避免触发频率限制）
   let sendChain = Promise.resolve();
-  function redactKnownTokensOnly(text) {
-    let s = String(text ?? '');
-    for (const token of KNOWN_AGENT_TOKENS) {
-      if (token && s.includes(token)) s = s.split(token).join('***');
-    }
-    try { s = s.replace(new RegExp(SECRET_TOKEN_RE.source, 'g'), '***'); } catch {}
-    return s;
-  }
-
   // 最近一次发送是否全部成功（按 key）。调用方据此决定要不要刷新「我发过言了」的时间戳 ——
   // 旧实现把发送失败吞成一行日志后**照常 resolve**，于是调用方以为发言成功，
   // 更新 lastAiReplyAt / 活跃调度，实际群里什么都没收到，而且只有一行滚动日志能看出问题。
@@ -7800,7 +7648,7 @@ async function main() {
 
   async function sendTextBatch(key, messages, { original, delays = [], reply, at, remember = false, guard } = {}) {
     const audit = auditTextBatch(messages, original, shouldAuditKey(key),
-      [consoleToken, ...Array.from(CONVERSATION_TOKENS.values(), pair => pair[0])], redactSensitiveText);
+      [consoleToken, ...tokenRedactor.currentTokens()], redactSensitiveText);
     if (audit.sensitive) recordSecurityAudit(key, audit.safe.join('\n'), audit.containsToken, audit.blocked);
     if (audit.blocked) return { ok: false, code: 'send.audit', error: '回复含敏感信息，已拦截整批',
       hint: '移除敏感内容后重新发送', sent: 0, failed: messages.length,
@@ -8229,7 +8077,7 @@ async function main() {
         // 上一次自然收尾记录（对话结束点 + 下次接法）；没有收过尾时为 null。
         closure: null
       };
-      rememberAgentToken(key, st.agentToken);
+      tokenRedactor.remember(key, st.agentToken);
       socialV2.conversations.set(key, st);
       scheduleProactiveCheckV2(key);
     }
@@ -8331,7 +8179,7 @@ async function main() {
               }
             }
           }
-          rememberAgentToken(key, st.agentToken);
+          tokenRedactor.remember(key, st.agentToken);
           socialV2.conversations.set(key, st);
           // 重启后从已持久化的消息与 seenForwardIds 字段重建“本会话见过的 forward id”
           {
