@@ -61,7 +61,7 @@ try {
   await evaluate(`(() => {
     const nav=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').trim()==='通用设置');
     const container=nav?.parentElement ?? document.body;
-    const target=[...container.querySelectorAll('button,a,[role="button"],[role="tab"]')].find(e=>(e.innerText||'').trim()==='SurfCore');
+    const target=[...container.querySelectorAll('button,a,[role="button"],[role="tab"]')].find(e=>(e.innerText||'').trim()==='Amadeus');
     target?.click();
   })()`);
   await sleep(2500);

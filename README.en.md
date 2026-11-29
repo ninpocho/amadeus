@@ -1,6 +1,8 @@
-# SurfCore
+# Amadeus
 
-SurfCore connects QQ to DeepSeek Harness (DSH) on Windows. SnowLuma handles QQ traffic, a local bridge routes messages, and a DSH plugin provides settings and configures agent sessions. This fork derives from [Mieksido/surfcore](https://github.com/Mieksido/surfcore) under the [MIT license](LICENSE). [中文](README.md)
+Amadeus connects QQ to DeepSeek Harness (DSH) on Windows. SnowLuma handles QQ traffic, a local bridge routes messages, and a DSH plugin provides settings and configures agent sessions. This fork derives from [Mieksido/surfcore](https://github.com/Mieksido/surfcore) under the [MIT license](LICENSE). [中文](README.md)
+
+For compatibility with existing installations, the DSH plugin package, data directory and some interfaces still use `surfcore`. The old installer and forced-update instructions in `dist/` are upstream artifacts; use the installation guide below for Amadeus.
 
 ## Getting started
 

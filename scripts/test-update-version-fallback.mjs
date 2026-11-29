@@ -270,7 +270,7 @@ try {
     const restore = stubFetch({ version: '0.7.0' });
     try {
       const { inspectComponent } = await import('../plugins/surfcore/lib/updates.js');
-      const r = await inspectComponent({ id: 'surfcore', name: 'SurfCore 本体', kind: 'git', dir, versionRepo: repo });
+      const r = await inspectComponent({ id: 'surfcore', name: 'Amadeus 本体', kind: 'git', dir, versionRepo: repo });
       // 有更新但缺安装证据：检查阶段必须显示"被阻止"，不能进待办（否则点了失败、下次又弹）
       ok(r.status === 'blocked', '事故现场 → status=blocked', JSON.stringify(r));
       ok(r.code === 'evidence-insufficient', '事故现场 → code=evidence-insufficient', String(r.code));

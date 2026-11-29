@@ -193,7 +193,7 @@
 | `extensions` | `enabled`、`disabled` | 扩展总开关与禁用列表 |
 | `platforms` | `enabled`（qq）、`planned`（tieba）、`start.qq`、`hideConsoles` | **平台启动开关的唯一真相**（关掉即停，打开即启） |
 | `ui` | `activeTab`、`showAdvanced` | 界面偏好 |
-| `updates` | `enabled`、`checkOnStart`、`startDelayMs`（20s）、`intervalMs`（6h）、`components[]`、`voice.localVersionUrl`、`voice.cloudVersionUrl` | **组件更新**（2026-10-26）：一个面板同时查 SurfCore 本体 / 两个语音包 / 自定义组件。两条通道：**git**（`fetch` 只读 + `merge --ff-only`，本地有改动或未推送提交被拒）与 **release**（比 `version.json` 里的版本号，下 zip → sha256 校验 → 交给组件自己的安装器）。`components[]` 每项 `{id,name,dir,kind,branch,versionUrl}` 可把别的仓库纳入检查。状态落 `updates.json`（`dismissed[id]=remote commit 或版本号`，"不再提示本次"只对这一版生效） |
+| `updates` | `enabled`、`checkOnStart`、`startDelayMs`（20s）、`intervalMs`（6h）、`components[]`、`voice.localVersionUrl`、`voice.cloudVersionUrl` | **组件更新**（2026-10-26）：一个面板同时查 Amadeus 本体 / 两个语音包 / 自定义组件。两条通道：**git**（`fetch` 只读 + `merge --ff-only`，本地有改动或未推送提交被拒）与 **release**（比 `version.json` 里的版本号，下 zip → sha256 校验 → 交给组件自己的安装器）。`components[]` 每项 `{id,name,dir,kind,branch,versionUrl}` 可把别的仓库纳入检查。状态落 `updates.json`（`dismissed[id]=remote commit 或版本号`，"不再提示本次"只对这一版生效） |
 
 记忆卡子键（`memoryCard.*`，完整语义见 [MEMORY_CARD.md](../work/MEMORY_CARD.md)）：
 `enabled`、`maxChars`、`warnChars`（60000）、`injectMaxChars.qq`（2200）、`recentDays`（7）、

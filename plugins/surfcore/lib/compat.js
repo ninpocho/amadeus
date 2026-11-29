@@ -290,7 +290,7 @@ export function scanPluginCompatibility({
       confidence: 'confirmed',
       title: '找不到 DSH profile',
       evidence: { dshHome, profiles: profiles.map((p) => p.name) },
-      impact: '无法读取已安装插件和 SurfCore 策略，体检没有可信输入。',
+      impact: '无法读取已安装插件和 Amadeus 策略，体检没有可信输入。',
       recommendation: '确认 DSH 已安装、DSH_HOME 正确，并至少有一个 profiles/<name>/package.json。',
     });
     return base;
@@ -404,7 +404,7 @@ export function scanPluginCompatibility({
     });
   }
 
-  // 已知本地工具在 QQ 会话被隐藏是预期边界，但 SurfCore 自己要确认策略仍在。
+  // 已知本地工具在 QQ 会话被隐藏是预期边界，但 Amadeus 自己要确认策略仍在。
   if (!safeExact.includes('ask_user_question') || safeExact.length < 2 || safePrefixes.length < 1) {
     add({
       code: 'COMPAT_POLICY_EMPTY',

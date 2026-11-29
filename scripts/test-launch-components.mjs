@@ -32,7 +32,7 @@ assert.ok(client.includes('snowluma.launchMode'), '设置页必须能切回 lega
 assert.ok(index.includes("'stop-snowluma'") && index.includes('stopSnowLuma'), '孤儿 SnowLuma 必须能在插件里关闭');
 assert.ok(client.includes('关闭 SnowLuma'), 'SnowLuma 设置卡必须有「关闭 SnowLuma」按钮');
 
-for (const text of ['一键启动 SurfCore', '一键停止（全部）', 'voiceBranch', '语音分支', '向量模型']) {
+for (const text of ['一键启动 Amadeus', '一键停止（全部）', 'voiceBranch', '语音分支', '向量模型']) {
   assert.ok(client.includes(text), `前端必须有一键启动/停止/语音分支/向量模型：${text}`);
 }
 assert.ok(client.includes('launchErr'), '启动失败必须显示在界面上');

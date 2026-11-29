@@ -3,7 +3,7 @@
   "version": "0.8.9",
   "private": true,
   "license": "MIT",
-  "description": "SurfCore — QQ ↔ DeepSeek Harness bridge + merged QQ plugin: one repo, one settings window, QQ presets.",
+  "description": "Amadeus — QQ ↔ DeepSeek Harness bridge + merged QQ plugin: one repo, one settings window, QQ presets.",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"

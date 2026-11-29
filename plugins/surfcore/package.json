@@ -2,7 +2,7 @@
   "name": "surfcore",
   "version": "0.8.9",
   "private": true,
-  "description": "SurfCore —— QQ 桥接 + 合体插件：统一设置窗口、跨会话脱敏记忆、身份对齐、鱼群保护、可扩展的平台接入层（贴吧预留）与插件接口。",
+  "description": "Amadeus —— QQ 桥接 + 合体插件：统一设置窗口、跨会话脱敏记忆、身份对齐、鱼群保护、可扩展的平台接入层（贴吧预留）与插件接口。",
   "type": "module",
   "main": "./lib/index.js",
   "exports": {

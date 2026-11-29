@@ -42,7 +42,7 @@
    - **语音额外收紧**：`qq_send_voice` 只能发**语音库**（`socialV2.voice.dir`，默认 `qq-bridge/audio/`）里的文件，不能发任意本地路径、URL 或 base64（防 prompt injection 拿本机文件当语音外发）；另有独立的时长/体积/频率上限（`socialV2.voice.*`），额度与文本发送分开计数。详见 [语音子系统](docs/work/SUBSYSTEM-VOICE.md)。
 5. **发送禁令（模型层）**：persona 明确规定只有「管理端明确指示」或「【管理员】标记的明确要求」才可使用发送工具；禁止写"我已回复/消息已发送（message_id）"类汇报。
 6. **回复审计（桥接层硬拦截）**：agent 回复文本若包含本机路径（`C:\`、`/home/` 等）或凭据特征（token/password/secret/api key 等）→ **整条拦截不发送**，并告知"被安全策略拦截"。
-7. **人格按会话组装**。SurfCore 插件为白名单群和主人私聊在同一个 DSH system prompt section 组装人格。角色切换由管理入口处理。[角色人格](docs/work/CHARACTER_PERSONA.md)
+7. **人格按会话组装**。Amadeus 插件为白名单群和主人私聊在同一个 DSH system prompt section 组装人格。角色切换由管理入口处理。[角色人格](docs/work/CHARACTER_PERSONA.md)
 8. **静默模式**：`current-role.json` 的 `mode: "silent"` 时，群友消息不再投递给 agent（仅记录日志），只有管理员消息可对话。
 9. **入站人的黑名单（`deny.users`）**：桥接在 `handleIncoming()` 的**最前面**按发送者拦一次（`senderBlocked()`）—— 名单里的人，无论在哪个群还是私聊，消息一律不入库、不进上下文、不写记忆卡、不计鱼群、不触发唤醒；`handlePokeNotice()` 同样拦（拍一拍不能当唤醒后门）。优先级高于 `allow.*` 和 `allowAllWhenEmpty`；**只拦入站**，不放松发送侧白名单。设置页在「QQ 白名单」卡片正下方。
 10. **来源与自我识别**。群聊唤醒携带 SnowLuma 登录信息中的已知昵称和 QQ 号，并加入【来源判断】。合并转发通过工具返回的 `platform`、`source` 和 `notice` 标明来源。QQ 中收到的图片和截图按其传递渠道判断来源，图中内容的作者另行判断。

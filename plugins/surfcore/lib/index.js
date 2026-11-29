@@ -221,7 +221,7 @@ export function apply(ctx) {
   billing.start();
 
   // ── 组件更新（2026-10-26 用户要求）──────────────────────────────────────
-  // 检查 SurfCore 本体 + 用户登记的扩展：只读 git fetch，更新只允许 --ff-only。
+  // 检查 Amadeus 本体 + 用户登记的扩展：只读 git fetch，更新只允许 --ff-only。
   // 组件清单每次动态解析：换路径 / 新扩展都不用重启插件。
   const updates = createUpdatesService({
     stateDir: STATE_DIR,
@@ -232,10 +232,10 @@ export function apply(ctx) {
     components: () => {
       const list = [];
       const updCfg = readUnified().config?.updates ?? {};
-      // 1) SurfCore 本体：源码树，走 git
-      list.push({ id: 'surfcore', name: 'SurfCore 本体', dir: QQBOT_ROOT, kind: 'git', branch: 'main', versionRepo: 'Mieksido/surfcore' });
+      // 1) Amadeus 本体：源码树，走 git
+      list.push({ id: 'surfcore', name: 'Amadeus 本体', dir: QQBOT_ROOT, kind: 'git', branch: 'main', versionRepo: 'phlzy/Amadeus' });
       // 2) 语音包**不进入自动更新列表**：它是离线运行时/模型/vendor 包，
-      //    不是 SurfCore 那种代码 zip；统一 updateFromZip 会按 surfcore-* + package.json
+      //    不是 Amadeus 那种代码 zip；统一 updateFromZip 会按 surfcore-* + package.json
       //    解析而必然失败（2026-10-30 用户反馈）。需要新包时在「语音」页重新导入离线包，
       //    由 voice-pack-import 保留 config.toml / .venv / models / vendor。
       //    语音包自己的 version.json / models.json 仍由语音页/包管理读取。
@@ -1863,7 +1863,7 @@ export function apply(ctx) {
     if (bridge && bridge.running === false) {
       return {
         state: 'bridge-down',
-        hint: 'QQ 桥接没在跑：设置 → SurfCore → 概览 → 启动 QQ 桥接（桥接起来之后才轮到 SnowLuma）',
+        hint: 'QQ 桥接没在跑：设置 → Amadeus → 概览 → 启动 QQ 桥接（桥接起来之后才轮到 SnowLuma）',
       };
     }
     if (bridge && bridge.ok === false) {
@@ -1879,7 +1879,7 @@ export function apply(ctx) {
     if (!hasRuntimeState) {
       return {
         state: 'bridge-not-running',
-        hint: 'QQ 桥接还没运行：设置 → SurfCore → 概览 → 启动 QQ（启动后再体检）',
+        hint: 'QQ 桥接还没运行：设置 → Amadeus → 概览 → 启动 QQ（启动后再体检）',
       };
     }
     const webui = snowLumaWebui();
@@ -1894,7 +1894,7 @@ export function apply(ctx) {
     if (webuiUp) {
       return { state: 'needs-login', hint: `SnowLuma 已启动但还没登录：打开 ${webui.url} 扫码/登录` };
     }
-    return { state: 'not-running', hint: 'SnowLuma 没在运行：设置 → SurfCore → 概览 → 一键启动（会按需打开控制台）' };
+    return { state: 'not-running', hint: 'SnowLuma 没在运行：设置 → Amadeus → 概览 → 一键启动（会按需打开控制台）' };
   }
 
   /**
@@ -1931,7 +1931,7 @@ export function apply(ctx) {
       fs.mkdirSync(stateDir, { recursive: true });
       const vbsPath = path.join(stateDir, 'snowluma-launch.vbs');
       fs.writeFileSync(vbsPath, [
-        "' 由 SurfCore 生成：隐藏窗口（样式 0）启动 SnowLuma，避免留黑框",
+        "' 由 Amadeus 生成：隐藏窗口（样式 0）启动 SnowLuma，避免留黑框",
         "' explorer.exe 打开本文件 → wscript 退出后 node 成为孤儿进程，脱离 DSH 进程树",
         'Set sh = CreateObject("WScript.Shell")',
         `sh.CurrentDirectory = "${vbsEsc(cwd)}"`,
@@ -1952,7 +1952,7 @@ export function apply(ctx) {
     }
     const cfg = readQqConfig().config?.snowluma ?? {};
     if (cfg.allowLaunch !== true) {
-      return { ok: false, error: '未开启「允许插件打开 SnowLuma」：设置 → SurfCore → QQ → SnowLuma' };
+      return { ok: false, error: '未开启「允许插件打开 SnowLuma」：设置 → Amadeus → QQ → SnowLuma' };
     }
     const webui = snowLumaWebui();
 
@@ -2157,7 +2157,7 @@ export function apply(ctx) {
           if (allReady(bridge)) {
             const snow = bridge?.snowluma ?? {};
             pluginLog(`启动检查通过：qq=${qq} DSH=${bridge.dshBaseUrl ?? '?'} SnowLuma=${snow.connected} 账号=${snow.accountOnline}`);
-            showStartupPopup('SurfCore 启动完成', successLines(bridge).join('\n'), 30);
+            showStartupPopup('Amadeus 启动完成', successLines(bridge).join('\n'), 30);
             return;
           }
           await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -2168,7 +2168,7 @@ export function apply(ctx) {
           const bridge = await bridgeStatus().catch(() => null);
           if (bridge) last = { bridge };
           if (bridge && allReady(bridge)) {
-            showStartupPopup('SurfCore 启动完成', successLines(bridge).join('\n'), 30);
+            showStartupPopup('Amadeus 启动完成', successLines(bridge).join('\n'), 30);
             return;
           }
         } catch {}
@@ -2176,7 +2176,7 @@ export function apply(ctx) {
         const snow = bridge.snowluma ?? {};
         const snowDiag = await diagnoseSnowLuma(snow, { bridge }).catch(() => ({ state: 'unknown', hint: '' }));
         pluginLog(`启动检查未通过：qq=${qq} running=${Boolean(bridge.running)} dshReady=${Boolean(bridge.dshReady)} dshBaseUrl=${bridge.dshBaseUrl ?? '?'} snow=${Boolean(snow.connected)} snowState=${snowDiag.state} account=${Boolean(snow.accountOnline)}`);
-        showStartupPopup('SurfCore 启动状态', [
+        showStartupPopup('Amadeus 启动状态', [
           '还没全部就绪：',
           '',
           ...(qq ? [
@@ -2841,7 +2841,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
         ok: false,
         code: data.code || 'DSH_MODEL_BRIDGE',
         error: data.error || result.error || 'QQ 桥接不可用',
-        hint: data.hint || '先启动 QQ 桥接，再刷新模型列表；若桥接版本旧，请重启桥接/升级 SurfCore',
+        hint: data.hint || '先启动 QQ 桥接，再刷新模型列表；若桥接版本旧，请重启桥接/升级 Amadeus',
       }),
     });
   }
@@ -2863,7 +2863,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
         ok: false,
         code: data.code || 'DSH_EFFORT_BRIDGE',
         error: data.error || result.error || 'QQ 桥接不可用',
-        hint: data.hint || '先启动 QQ 桥接，再保存思考强度；若桥接版本旧，请重启桥接/升级 SurfCore',
+        hint: data.hint || '先启动 QQ 桥接，再保存思考强度；若桥接版本旧，请重启桥接/升级 Amadeus',
       }),
     });
   }
@@ -2885,7 +2885,7 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
         ok: false,
         code: data.code || 'DSH_FOLLOW_BRIDGE',
         error: data.error || result.error || 'QQ 桥接不可用',
-        hint: data.hint || '先启动/重启 QQ 桥接；桥接版本旧时升级 SurfCore',
+        hint: data.hint || '先启动/重启 QQ 桥接；桥接版本旧时升级 Amadeus',
       }),
     });
   }

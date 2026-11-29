@@ -81,7 +81,7 @@ try {
   const mkService = (dir, extra = {}) => createUpdatesService({
     stateDir: path.join(dir, '.state'),
     components: () => [{
-      id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test',
+      id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test',
       archiveUrl: 'https://example.com/archive/main.zip', ...extra,
     }],
     pluginLog: () => {},
@@ -339,7 +339,7 @@ try {
     }));
     const svc = createUpdatesService({
       stateDir,
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/t' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/t' }],
       pluginLog: () => {},
     });
     const la = svc.status().lastApply;
@@ -588,7 +588,7 @@ try {
     fs.writeFileSync(path.join(stateDir, 'updates-pending.json'), JSON.stringify({ kind: 'zip', staging: path.join(keep, 'surfcore-0.8.6-dev.4'), target: dir }));
     const svc = createUpdatesService({
       stateDir,
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
       pluginLog: () => {},
     });
     await svc.check({ fetch: false });
@@ -604,13 +604,13 @@ try {
     fs.writeFileSync(path.join(stateDir, 'updates.json'), JSON.stringify({
       lastCheckAt: Date.now(),
       results: [{
-        id: 'surfcore', name: 'SurfCore 本体', dir, available: true,
+        id: 'surfcore', name: 'Amadeus 本体', dir, available: true,
         installedVersion: '0.7.3', latestVersion: 'db18896', updateAvailable: true,
       }],
     }));
     const svc = createUpdatesService({
       stateDir,
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/t' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/t' }],
       pluginLog: () => {},
     });
     const st = svc.status();
@@ -652,7 +652,7 @@ try {
     const dir = makeTarget('dev-channel', '0.8.6', { withMeta: true });
     const svc = createUpdatesService({
       stateDir: path.join(dir, '.state'),
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
       pluginLog: () => {},
       channel: () => 'dev',
     });
@@ -682,7 +682,7 @@ try {
     const dir = makeTarget('dev-newer', '0.8.6-dev.1', { withMeta: true });
     const svc = createUpdatesService({
       stateDir: path.join(dir, '.state'),
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
       pluginLog: () => {},
       channel: () => 'dev',
     });
@@ -704,7 +704,7 @@ try {
     const dir = makeTarget('channel-reset', '0.8.6', { withMeta: true });
     const svc = createUpdatesService({
       stateDir: path.join(dir, '.state'),
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
       pluginLog: () => {},
       channel: () => 'dev',
     });
@@ -728,7 +728,7 @@ try {
     const dir = makeTarget('stable-no-dev', '0.8.6', { withMeta: true });
     const svc = createUpdatesService({
       stateDir: path.join(dir, '.state'),
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
       pluginLog: () => {},
       channel: () => 'stable',
     });
@@ -750,7 +750,7 @@ try {
     const devZip = makeZip({ version: '0.8.6-dev.3' });
     const svc = createUpdatesService({
       stateDir: path.join(dir, '.state'),
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
       pluginLog: () => {},
       channel: () => 'dev',
     });
@@ -797,7 +797,7 @@ try {
     fs.utimesSync(old, new Date(past), new Date(past));
     const svc = createUpdatesService({
       stateDir,
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test' }],
       pluginLog: () => {},
     });
     await svc.check({ fetch: false });
@@ -817,7 +817,7 @@ try {
     const zip = makeZip({ version: '0.7.1' });
     const svc = createUpdatesService({
       stateDir,
-      components: () => [{ id: 'surfcore', name: 'SurfCore 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test-localmod' }],
+      components: () => [{ id: 'surfcore', name: 'Amadeus 本体', dir, kind: 'version', versionRepo: 'Mieksido/surfcore-test-localmod' }],
       pluginLog: () => {},
     });
     const restore = stubFetch(async (u) => {

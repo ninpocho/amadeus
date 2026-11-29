@@ -1,6 +1,6 @@
-# SurfCore 文档
+# Amadeus 文档
 
-SurfCore 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。
+Amadeus 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。
 
 > **文档政策**：`docs/` 只保留**当前有效**的说明。过时、错误、已被取代的内容直接删除，不归档、不建历史目录。
 > 模块级文档（bridge 拆分后的模块说明）等重构完成后再按新结构重写；重构期间不维护半成品文档。

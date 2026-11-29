@@ -12,7 +12,7 @@
 
 依据维护者对 **DSH 0.2.2-rc.5** 安装包的核对，默认 profile 加载 token-meter 和 compaction-basic。宿主在 agent 执行步骤前评估上下文压力，也可在请求因溢出失败时尝试恢复。`ctx.compaction` 供宿主插件使用，UI 提供 `/compact`；该版本没有对应的 Remote API。桥接沿用普通会话，排障时可在会话事件中查看 `compaction/start`、`compaction/summary`、`compaction/end`。
 
-后端默认开启自动压缩，`thresholdRatio=0.8`、`headroomTokens=65536`。实际阈值还取决于模型窗口和输出预留。摘要会产生模型调用和 token 用量。调整 desktop profile 的压缩参数会影响该 profile 下的其他 DSH 会话；SurfCore 沿用宿主配置。
+后端默认开启自动压缩，`thresholdRatio=0.8`、`headroomTokens=65536`。实际阈值还取决于模型窗口和输出预留。摘要会产生模型调用和 token 用量。调整 desktop profile 的压缩参数会影响该 profile 下的其他 DSH 会话；Amadeus 沿用宿主配置。
 
 ## 主人私聊：从重置后的消息重新开始
 

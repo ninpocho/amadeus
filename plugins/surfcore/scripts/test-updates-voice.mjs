@@ -62,6 +62,6 @@ try {
 const indexSource = fs.readFileSync(path.resolve('lib/index.js'), 'utf8');
 assert.ok(!/id: 'surfvoice-local'/.test(indexSource), '语音包不得再登记为自动更新组件');
 const clientSource = fs.readFileSync(path.resolve('lib/client.js'), 'utf8');
-assert.ok(clientSource.includes('语音包不参与 SurfCore 的「检查更新」'), '语音页必须说明手动重新导入');
+assert.ok(clientSource.includes('语音包不参与 Amadeus 的「检查更新」'), '语音页必须说明手动重新导入');
 
 console.log('✅ test-updates-voice 通过');

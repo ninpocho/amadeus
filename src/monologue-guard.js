@@ -79,7 +79,7 @@ export function evaluateMonologue({ sendTimes = [], lastIncomingAt = 0, now = Da
 export function monologueAlertText(result, config = DEFAULT_MONOLOGUE_GUARD) {
   const cfg = normalizeMonologueGuard(config);
   const seconds = Math.round(cfg.windowMs / 1000);
-  return `【SurfCore 告警】检测到 ${Math.round(seconds / 60)} 分钟内只有我在说话（${result.selfSends ?? '?'} 条），且没有任何人回复。`
+  return `【Amadeus 告警】检测到 ${Math.round(seconds / 60)} 分钟内只有我在说话（${result.selfSends ?? '?'} 条），且没有任何人回复。`
     + `\n已自动暂停该会话的自动唤醒 ${Math.round(cfg.suspendMs / 60000)} 分钟，避免死循环继续消耗。`
     + '\n如果这是正常对话（比如我在分条汇报），回复任意一句即可恢复。';
 }

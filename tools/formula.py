@@ -10,7 +10,7 @@
   python formula.py "论文.pdf" --all --out out.md
   python formula.py "论文.pdf" --pages 3-3 --dpi 240 --vlm http://127.0.0.1:8080/v1
 
-前置：本机 llama-server 已在跑 Qwen3-VL（SurfCore 的 VLM，默认 8080）。
+前置：本机 llama-server 已在跑 Qwen3-VL（Amadeus 的 VLM，默认 8080）。
 没有的话启动 F:\\llm\\start-vlm.ps1。
 """
 

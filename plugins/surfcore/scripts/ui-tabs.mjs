@@ -51,14 +51,14 @@ try {
   await sleep(1000);
   await evaluate(`(() => { const l=[...document.querySelectorAll('*')].find(e=>e.children.length===0&&(e.textContent||'').trim()==='设置'); (l?.closest('button,[role="menuitem"],a')||l?.parentElement)?.click(); })()`);
   await sleep(2000);
-  // 在「设置」对话框内找 SurfCore 入口。
-  // 不能全局找文本 = 'SurfCore'：左侧工作区列表里也有一个同名工作区（2026-10-23 踩到，
+  // 在「设置」对话框内找 Amadeus 入口。
+  // 不能全局找文本 = 'Amadeus'：左侧工作区列表里也有一个同名工作区（2026-10-23 踩到，
   // 旧写法点中了工作区，于是每张截图都是「账号与余额」）。这里以「通用设置」为锚点，
-  // 在同一个导航容器里找 SurfCore。
+  // 在同一个导航容器里找 Amadeus。
   const sec = await evaluate(`(() => {
     const nav=[...document.querySelectorAll('button')].find(e=>(e.innerText||'').trim()==='通用设置');
     const container=nav?.parentElement ?? document.body;
-    const target=[...container.querySelectorAll('button,a,[role="button"],[role="tab"]')].find(e=>(e.innerText||'').trim()==='SurfCore');
+    const target=[...container.querySelectorAll('button,a,[role="button"],[role="tab"]')].find(e=>(e.innerText||'').trim()==='Amadeus');
     if(!target) return 'not found';
     target.click(); return target.tagName;
   })()`);

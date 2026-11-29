@@ -157,7 +157,7 @@ const BRIDGE_LOG = path.join(STATE_DIR, 'bridge.log');
 // 记忆卡：插件宿主（DSH）是唯一写卡的人；桥接只追加 inbox + 读现成的 QQ 注入块。
 // 位置必须和插件 paths.js 的 MEMORY_DIR 一致，否则会出现「卡在写、桥接读不到」。
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-// 插件（SurfCore 宿主）与桥接共享的额度目录。插件写 token-usage-daily.json，
+// 插件（Amadeus 宿主）与桥接共享的额度目录。插件写 token-usage-daily.json，
 // 桥接读它做「QQ 今日额度 / 总额度」闸门；插件没跑时回落到自己的 ledger。
 // 路径用桥接自己的 DSH_HOME 拼，别在 VM 测试里落到真实 ~/.dsh。
 const SURFCORE_DIR = path.join(DSH_HOME, 'surfcore');
@@ -1343,7 +1343,7 @@ async function main() {
     if (!vc.tts.enabled) {
       const err = new Error('语音合成未开启（socialV2.voice.tts.enabled）');
       err.code = 'voice.tts-disabled'; err.stage = 'config';
-      err.hint = '设置 → SurfCore → 全部参数 → socialV2.voice.tts.enabled 打开';
+      err.hint = '设置 → Amadeus → 全部参数 → socialV2.voice.tts.enabled 打开';
       throw err;
     }
     if (say.length > vc.tts.maxChars) throw codedVoiceError(new Error(`要说的话最多 ${vc.tts.maxChars} 字（收到 ${say.length}）`));
@@ -5257,7 +5257,7 @@ async function main() {
               name: 'send', ok: toolOn && v.enabled,
               detail: `${v.enabled ? '语音可用' : '语音总闸已关'} · 工具${cfg.socialV2?.tools?.sendVoice === false ? '关' : '开'} · 本分钟已发 ${perMin}/${v.maxPerMinute} · 本小时 ${perHour}/${v.maxPerHour}`,
               code: toolOn && v.enabled ? '' : 'voice.tool-disabled',
-              hint: toolOn && v.enabled ? '' : '设置 → SurfCore → 语音 → 页顶「语音开关」：打开总闸与「发语音」工具，保存后重启 DSH',
+              hint: toolOn && v.enabled ? '' : '设置 → Amadeus → 语音 → 页顶「语音开关」：打开总闸与「发语音」工具，保存后重启 DSH',
             });
           }
           sendJson({ ok: stages.every((x) => x.ok), route, endpoint, stages });
@@ -5565,7 +5565,7 @@ async function main() {
             sendJson({
               ok: false, code: 'VOICE_DISABLED',
               error: '语音功能已关闭（总闸）',
-              hint: '设置 → SurfCore → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH',
+              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH',
             }, 403);
             return;
           }
@@ -5577,7 +5577,7 @@ async function main() {
             sendJson({
               ok: false, code: 'VOICE_TOOL_DISABLED',
               error: '工具开关未启用：qq_send_voice',
-              hint: '设置 → SurfCore → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
+              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
             }, 403);
             return;
           }
@@ -5691,7 +5691,7 @@ async function main() {
               ok: false,
               code: 'VOICE_DISABLED',
               error: '语音功能已关闭（总闸）',
-              hint: '设置 → SurfCore → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH，工具列表才会刷新',
+              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH，工具列表才会刷新',
             }, 403);
             return;
           }
@@ -5703,7 +5703,7 @@ async function main() {
               ok: false,
               code: 'VOICE_TOOL_DISABLED',
               error: '工具未启用：qq_list_voices / qq_send_voice',
-              hint: '设置 → SurfCore → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
+              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
             }, 403);
             return;
           }
@@ -6806,7 +6806,7 @@ async function main() {
           const percent = Math.max(0, Math.min(999, Number(body.percent) || 0));
           const chars = Math.max(0, Math.min(10_000_000, Number(body.chars) || 0));
           const maxChars = Math.max(0, Math.min(10_000_000, Number(body.maxChars) || 0));
-          const message = `【记忆卡】容量已到 ${percent}%（${chars}/${maxChars} 字）。该压缩了：打开 DSH → 设置 → SurfCore → 记忆。`;
+          const message = `【记忆卡】容量已到 ${percent}%（${chars}/${maxChars} 字）。该压缩了：打开 DSH → 设置 → Amadeus → 记忆。`;
           try {
             const delivery = await sendTextBatch(`private:${cfg.ownerQQ}`, [message]);
             if (!delivery.ok) throw new Error(delivery.error);
@@ -8621,7 +8621,7 @@ async function main() {
       if (st && Number(st.budgetNoticeAt) > 0 && now - Number(st.budgetNoticeAt) < 60 * 60 * 1000) return;
       if (st) { st.budgetNoticeAt = now; try { saveSocialV2State(); } catch {} }
       log(`[token-guard] ${key}（${reason}）：${text}；这是主人直接说话，仍照常回复`);
-      void sendToQQ(key, `【SurfCore】${text}。这条是您直接说的，仍照常回复；自动唤醒已暂停。`).catch(() => {});
+      void sendToQQ(key, `【Amadeus】${text}。这条是您直接说的，仍照常回复；自动唤醒已暂停。`).catch(() => {});
     };
     // 额度是独立的（设置页「Token 额度」），不随「Token 防爆破」总开关一起关掉。
     const usage = bridgeDailyUsage();
@@ -9793,7 +9793,7 @@ async function main() {
     if (!personaReady) {
       const code = 'persona.section-unavailable';
       const error = 'DSH 暂时无法确认 QQ 人格注入';
-      const hint = '确认本机 DSH 已加载与桥接同版本的 SurfCore 插件，并能读取会话映射';
+      const hint = '确认本机 DSH 已加载与桥接同版本的 Amadeus 插件，并能读取会话映射';
       if (opts.fromRetryQueue) throw Object.assign(new Error(`${error}。${hint}`), { code });
       if (!opts.wakeReason && !opts.ownerMessage) return { ok: false, code, error, hint };
       log(`[persona] ${error}，已保留消息待重试 (${key})。 ${hint}`);
@@ -12172,7 +12172,7 @@ async function main() {
       catch (error) { log(`⚠️ 取消回合失败 ${key || sessionId}：${error?.message ?? error}`); }
       if (!key) return;
       try {
-        await sendToQQ(key, `【SurfCore】本轮已停止，避免继续消耗：${stop.reason}。修复后回复「继续」可开新回合；详情见设置 → 诊断。`);
+        await sendToQQ(key, `【Amadeus】本轮已停止，避免继续消耗：${stop.reason}。修复后回复「继续」可开新回合；详情见设置 → 诊断。`);
       } catch (error) {
         log(`⚠️ 回合止血通知发送失败 ${key}：${error?.message ?? error}`);
       }

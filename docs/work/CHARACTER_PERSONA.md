@@ -34,7 +34,7 @@
 
 在角色页编辑一份 `persona.md`，写入身份、性格、长期关系和通用语气。`qq-group` 和 `qq-private` 是可选的场景补充，各自随对应会话的主卡一起使用。
 
-本机 DSH 的 SurfCore 插件通过 `surfcore:qq-persona` system prompt section 提供人格。组装时按会话 ID 查找唯一 QQ 映射。群聊核对准入和预设，私聊核对当前主人及私聊策略。两条通道共用身份底座和主卡，各自可以通过对应的场景文件扩展。`qq_get_prompt` 使用同一份人格渲染逻辑。
+本机 DSH 的 Amadeus 插件通过 `surfcore:qq-persona` system prompt section 提供人格。组装时按会话 ID 查找唯一 QQ 映射。群聊核对准入和预设，私聊核对当前主人及私聊策略。两条通道共用身份底座和主卡，各自可以通过对应的场景文件扩展。`qq_get_prompt` 使用同一份人格渲染逻辑。
 
 人格组装按仿真模式筛选小节，再应用 `role.maxInjectChars` 的字符预算。未启用角色包时，按 `state/current-role.json` 选择 `roles/` 里的人格文件。桥接在提交前确认会话映射已落盘且宿主已注册 section。暂时无法确认时，群聊唤醒和主人私聊来信进入重试队列。[QQ 会话生命周期](../architecture/SESSION-LIFECYCLE.md)
 

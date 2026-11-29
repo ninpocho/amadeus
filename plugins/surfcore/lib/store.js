@@ -84,7 +84,7 @@ export const DEFAULT_UNIFIED = {
     hideConsoles: true,
   },
   ui: { activeTab: 'overview', showAdvanced: false },
-  // 组件更新（2026-10-26）：检查 SurfCore 本体 / 用户登记的扩展。
+  // 组件更新（2026-10-26）：检查 Amadeus 本体 / 用户登记的扩展。
   // 只做 git 快进；`components` 里可以自己加 `{id,name,dir,branch}` 把别的仓库纳入检查。
   updates: {
     enabled: true,

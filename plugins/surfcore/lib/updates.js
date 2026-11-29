@@ -2,7 +2,7 @@
  * 组件更新检查 / 应用（2026-10-26 用户需求）。
  *
  * 管的是"一坨可独立更新的东西"：
- *   · SurfCore 本体（本仓库）        ← DSH 插件与桥接都在里面
+ *   · Amadeus 本体（本仓库）        ← DSH 插件与桥接都在里面
  *   · 语音包（surfvoice-local / -cloud）  ← 装在 voice-packs 目录下
  *   · 未来加入的扩展                  ← 配置里 `updates.components[]` 登记
  *
@@ -248,7 +248,7 @@ export function writeInstalledMeta(dir, meta) {
 }
 
 /**
- * 首次 zip 解压安装没有安装证据。只允许对“看起来确实是 SurfCore 的解压目录”做一次性迁移，
+ * 首次 zip 解压安装没有安装证据。只允许对“看起来确实是 Amadeus 的解压目录”做一次性迁移，
  * 且必须由 UI 明确确认、先备份；git 工作副本永远不走这条路。
  */
 function isTrustedZipInstall(dir) {
@@ -1574,7 +1574,7 @@ export function createUpdatesService({ stateDir, components, blockedReason = () 
         return fail({
           ok: false, status: 'failed', stage: 'verify', code: 'verify.bad-archive',
           reason: '解压后没有找到仓库根目录（package.json 不存在）',
-          hint: '这个包可能不是 SurfCore 安装包：请手动下载正式包',
+          hint: '这个包可能不是 Amadeus 安装包：请手动下载正式包',
         });
       }
 
@@ -1622,7 +1622,7 @@ export function createUpdatesService({ stateDir, components, blockedReason = () 
         if (!isTrustedZipInstall(dir)) {
           return fail({
             ok: false, status: 'blocked', stage: 'preflight', code: 'evidence-untrusted',
-            reason: '目录不像 SurfCore 解压安装（package.json 名称不符，或是 git 工作副本）',
+            reason: '目录不像 Amadeus 解压安装（package.json 名称不符，或是 git 工作副本）',
             hint: '不自动覆盖：请确认安装目录，或按官方 Release 手动下载',
           });
         }

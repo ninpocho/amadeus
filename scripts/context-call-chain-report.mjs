@@ -260,7 +260,7 @@ function fmt(n) { return Number(n || 0).toLocaleString('en-US'); }
 
 export function formatChains(report) {
   const lines = [];
-  lines.push('=== SurfCore 调用链报告（Phase 1A，只读） ===');
+  lines.push('=== Amadeus 调用链报告（Phase 1A，只读） ===');
   lines.push(`wake=${report.wakes} delivered=${report.delivered} closed=${report.closed} observedOnly=${report.observedOnly} errors=${report.errors}`);
   lines.push(`model calls/wake: p50=${report.modelCalls.p50} p90=${report.modelCalls.p90} p99=${report.modelCalls.p99} max=${report.modelCalls.max}`);
   lines.push(`cost/wake=¥${report.avgCost} total=¥${report.totalCost} avgDuration=${Math.round(report.avgDurationMs / 1000)}s`);

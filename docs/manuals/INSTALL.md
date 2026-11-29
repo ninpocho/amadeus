@@ -1,4 +1,4 @@
-# 在 Windows 安装 SurfCore
+# 在 Windows 安装 Amadeus
 
 准备 Node.js 22.13 或更新版本、DSH 和 SnowLuma。已有本地工作区时，从安装依赖继续。
 
@@ -24,7 +24,7 @@ SnowLuma 是第三方的 QQ 运行时，**本项目不打包、不代装**（EUL
 
 ---
 
-## 2. 拿到 SurfCore
+## 2. 拿到 Amadeus
 
 ```powershell
 cd D:\
@@ -111,7 +111,7 @@ node scripts/setup-dsh.mjs desktop
 
 ## 5. 启动，让它跑起来
 
-重启 DSH 后：**设置 → SurfCore → 概览 → 点「启动QQ」**。
+重启 DSH 后：**设置 → Amadeus → 概览 → 点「启动QQ」**。
 
 或者命令行：
 
@@ -165,7 +165,7 @@ node scripts\fetch-models.mjs      # 下载模型并校验
 
 | 症状 | 原因 | 解决 |
 | --- | --- | --- |
-| 设置页没有 SurfCore | 没装进 DSH / 没重启 | 重跑 `node scripts/setup-dsh.mjs`，**完全退出 DSH 再开** |
+| 设置页没有 Amadeus | 没装进 DSH / 没重启 | 重跑 `node scripts/setup-dsh.mjs`，**完全退出 DSH 再开** |
 | 桥接起来了，但收不到消息 | SnowLuma 没登录 / token 不对 / 端口不对 | 看控制台「运行总览」；核对 `snowluma.*` 与 SnowLuma 界面上的端口 |
 | 群里 @ 她没反应 | 群名单遗漏或桥接已暂停 | 设置 → QQ → 白名单；控制台确认没暂停 |
 | 她只会聊天，不调工具 | MCP 没挂上 / 工具被安全守卫限制 | 重跑 setup；看设置页工具开关 |

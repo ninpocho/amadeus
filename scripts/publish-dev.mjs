@@ -15,7 +15,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
-const repoArg = args.find((a) => a.includes('/')) || 'Mieksido/surfcore';
+const repoArg = args.find((a) => a.includes('/')) || 'phlzy/Amadeus';
 const yes = args.includes('--yes');
 const existing = args.includes('--existing'); // 重试上传时用：HEAD 已是 build(dev)
 const token = process.env.GH_TOKEN;
@@ -177,7 +177,7 @@ const body = [
 ].join('\n');
 const rel = await api('POST', `/repos/${repoArg}/releases`, {
   tag_name: tag,
-  name: `SurfCore ${tag}`,
+  name: `Amadeus ${tag}`,
   body,
   prerelease: true,
   draft: false,

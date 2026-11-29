@@ -37,7 +37,7 @@
 SnowLuma 的 WebUI/控制台端口**会漂移**（见过 5099、5100）。
 
 - 以它启动时打印的地址为准；
-- SurfCore 的诊断只看 OneBot 的 3000/3001（HTTP/WS），与控制台端口无关；
+- Amadeus 的诊断只看 OneBot 的 3000/3001（HTTP/WS），与控制台端口无关；
 - 控制台连不上不影响桥接，只要 OneBot 那两个端口在监听。
 
 ## 三、OneBot 配置要点
@@ -46,7 +46,7 @@ SnowLuma 的 WebUI/控制台端口**会漂移**（见过 5099、5100）。
 | --- | --- |
 | HTTP | `127.0.0.1:3000` |
 | WebSocket | `127.0.0.1:3001` |
-| accessToken | 两个 server 各有一份，**不要混用**；SurfCore 的 `snowluma.accessToken` 填 HTTP 那份 |
+| accessToken | 两个 server 各有一份，**不要混用**；Amadeus 的 `snowluma.accessToken` 填 HTTP 那份 |
 | 配置落盘 | `<SnowLuma>/app/config/onebot_<QQ号>.json` |
 
 注意：`snowluma.launcherPath` 填**根目录**（里面有 `app`），`snowluma.homeDir` 填 `app` 目录
@@ -83,7 +83,7 @@ SnowLuma 的 WebUI/控制台端口**会漂移**（见过 5099、5100）。
    双击能起来、且能自动注入 + 自动登录（SnowLuma 会记住扫码状态）；
 2. **关掉会话里那个挂起任务**（或等会话结束）；
 3. **双击 `start-snowluma.bat`** 重新起一份——这时它是独立的顶层进程，不再属于 DSH；
-4. **SurfCore 设置里关掉 `snowluma.allowLaunch`**（默认关），让它只检测、不代启动；
+4. **Amadeus 设置里关掉 `snowluma.allowLaunch`**（默认关），让它只检测、不代启动；
 5. 重启 DSH 验证：QQ 仍在、桥接能连上（OneBot 3000/3001 在监听）。
 
 ### 想开机自启（不用管理员权限）

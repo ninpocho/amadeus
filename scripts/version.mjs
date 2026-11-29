@@ -74,7 +74,7 @@ function show() {
   const plugin = readJson(PLUGIN_PKG);
   const tag = latestTag();
   const ahead = commitsSince(tag);
-  console.log(`SurfCore            v${root.version}`);
+  console.log(`Amadeus            v${root.version}`);
   console.log(`  插件 package.json  v${plugin.version}${plugin.version === root.version ? '' : '  ← 不一致！'}`);
   console.log(`  最新 tag           ${tag || '(还没有 tag)'}${tag && tag !== `v${root.version}` ? `  ← 与 v${root.version} 不一致` : ''}`);
   console.log(`  tag 之后提交       ${ahead.length} 个${ahead.length ? '  ← 需要 bump 并打 tag' : ''}`);
@@ -213,7 +213,7 @@ function tag() {
   if (existing) {
     console.log(`tag ${name} 已存在`);
   } else {
-    git(['tag', '-a', name, '-m', `SurfCore ${name}`]);
+    git(['tag', '-a', name, '-m', `Amadeus ${name}`]);
     console.log(`已创建 tag ${name}`);
   }
   if (argv.includes('--push')) {

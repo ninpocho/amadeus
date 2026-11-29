@@ -47,8 +47,8 @@ const ok = (cond, label, extra = '') => {
   const src = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
   ok(src.includes("code: 'VOICE_DISABLED'"), '总闸关闭返回 VOICE_DISABLED');
   ok(src.includes("code: 'VOICE_TOOL_DISABLED'"), '工具关闭返回 VOICE_TOOL_DISABLED');
-  ok(/hint: '设置 → SurfCore → 语音/.test(src), '总闸提示指向语音页');
-  ok(/hint: '设置 → SurfCore → 语音/.test(src), '工具提示指向语音页');
+  ok(/hint: '设置 → Amadeus → 语音/.test(src), '总闸提示指向语音页');
+  ok(/hint: '设置 → Amadeus → 语音/.test(src), '工具提示指向语音页');
 }
 
 // 4) 服务端保存必须支持并发拒绝（配置双写覆盖）
