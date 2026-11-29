@@ -8,6 +8,7 @@
 
 | 日期 | 案例 | 一句话 |
 | --- | --- | --- |
+| 2026-11-29 | [重命名后的安装清单](2026-11-29-rebrand-install-manifest.md) | 按改名提交的 Git blob 更新哈希，恢复 CI 校验 |
 | 2026-11-29 | [Windows 桥接启动竞争](2026-11-29-windows-bridge-lock.md) | 持锁进程尚未监听时也能阻止重复启动 |
 | 2026-11-29 | [退役 QQ 收藏表情库](2026-11-29-retire-sticker-library.md) | 删除收藏工具、同步和推荐，收件媒体继续走原有接口 |
 | 2026-11-29 | [QQ 人格统一接入 DSH system prompt](2026-11-29-group-persona-system-prompt.md) | 群聊和主人私聊按当前会话映射组装人格，桥接确认宿主就绪后投递 |
