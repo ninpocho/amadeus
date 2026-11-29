@@ -1,9 +1,9 @@
-// 人格卡按仿真模式取用（src/role-card.js）的离线单测。
+// 人格卡按仿真模式取用（src/persona/card.js）的离线单测。
 // 保证：模式标记能被正确识别与剥离、未标记的老卡片行为不变、真实人格卡可用。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from '../src/role-card.js';
+import { parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from '../src/persona/card.js';
 
 const CARD = [
   '# 角色卡：测试',

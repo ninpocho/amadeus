@@ -27,12 +27,18 @@ const normalized = normalizeQqConfig({
   ...sample,
   consolePort: 999999,
   allow: { private: ['12345678', 'abc'], groups: ['767098733'] },
-  socialV2: { media: { maxBytes: 1, maxPixels: 1, maxCount: 999 } },
+  socialV2: {
+    media: { maxBytes: 1, maxPixels: 1, maxCount: 999 },
+    sticker: { enabled: true },
+    tools: { listStickers: true, getImages: false },
+  },
 });
 assert.equal(normalized.consolePort, 65535);
 assert.deepEqual(normalized.allow.private, ['12345678']);
 assert.equal(normalized.socialV2.media.maxBytes, 1024 * 1024);
 assert.equal(normalized.socialV2.media.maxCount, 20);
+assert.equal('sticker' in normalized.socialV2, false);
+assert.deepEqual(normalized.socialV2.tools, { getImages: false });
 
 // 未知/已下线的配置段原样保留，但不再被归一化（保存时不会被改动）。
 const legacy = normalizeQqConfig({ ...sample, retiredSection: { enabled: false } });

@@ -38,15 +38,15 @@
 2. **QQ 动作安全子集**：只允许 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*` 三个命名空间下的工具，以及 `ask_user_question` / `todo_write`；其他工具（含 `dev_*` 开发/管理工具）在执行期会被 `qq-tool-restrict.mjs` 拒绝。QQ 动作无禁言、踢人、文件上传下载等管理操作。
 3. **只读联网搜索**：`qq-chat` / `qq-chat-v2` 预设已关闭 DSH 内置 `tool-web` 的 `search` / `fetch`，联网统一走 `src/mcp-web-search-safe.js` 提供的 `mcp__web-search-safe__web_search/web_fetch`。不暴露本地文件、命令执行、写操作。
    - ✅ `mcp__web-search-safe__web_fetch` 已做 SSRF 加固：仅 http/https、禁止 localhost/私有 IP/链路本地/CGNAT/带凭据 URL、DNS 解析结果全量校验、每跳重定向重新校验、响应体限量读取。
-4. **发送强制白名单**：所有发送类工具（`qq_send_group_message` / `qq_send_private_message` / `qq_send_message` / `qq_send_burst` / `qq_reply` / `qq_send_poke` / `qq_send_sticker` / `qq_send_voice` 等）的目标必须命中 `config.json` 的 `allow.groups` / `allow.private`，否则拒绝执行。
-   - **语音额外收紧**：`qq_send_voice` 只能发**语音库**（`socialV2.voice.dir`，默认 `qq-bridge/audio/`）里的文件，不能发任意本地路径、URL 或 base64（防 prompt injection 拿本机文件当语音外发）；另有独立的时长/体积/频率上限（`socialV2.voice.*`），额度与文本发送分开计数。详见 [docs/guides/VOICE.md](docs/guides/VOICE.md)。
+4. **发送强制白名单**：所有发送类工具（`qq_send_group_message` / `qq_send_private_message` / `qq_send_message` / `qq_send_burst` / `qq_reply` / `qq_send_poke` / `qq_send_voice` 等）的目标必须命中 `config.json` 的 `allow.groups` / `allow.private`，否则拒绝执行。
+   - **语音额外收紧**：`qq_send_voice` 只能发**语音库**（`socialV2.voice.dir`，默认 `qq-bridge/audio/`）里的文件，不能发任意本地路径、URL 或 base64（防 prompt injection 拿本机文件当语音外发）；另有独立的时长/体积/频率上限（`socialV2.voice.*`），额度与文本发送分开计数。详见 [语音子系统](docs/work/SUBSYSTEM-VOICE.md)。
 5. **发送禁令（模型层）**：persona 明确规定只有「管理端明确指示」或「【管理员】标记的明确要求」才可使用发送工具；禁止写"我已回复/消息已发送（message_id）"类汇报。
 6. **回复审计（桥接层硬拦截）**：agent 回复文本若包含本机路径（`C:\`、`/home/` 等）或凭据特征（token/password/secret/api key 等）→ **整条拦截不发送**，并告知"被安全策略拦截"。
-7. **人格由桥接注入**：角色设定来自 `state/current-role.json` + `roles/<角色>.md`，桥接注入到消息；群友口头要求改角色无效（桥接直接拦截），agent 也无文件工具自行更改。
+7. **人格按会话组装**。已切换的群会话由 SurfCore 插件在 DSH system prompt 组装人格，主人私聊由桥接随消息投递。角色切换由管理入口处理。[角色人格](docs/work/CHARACTER_PERSONA.md)
 8. **静默模式**：`current-role.json` 的 `mode: "silent"` 时，群友消息不再投递给 agent（仅记录日志），只有管理员消息可对话。
 9. **入站人的黑名单（`deny.users`）**：桥接在 `handleIncoming()` 的**最前面**按发送者拦一次（`senderBlocked()`）—— 名单里的人，无论在哪个群还是私聊，消息一律不入库、不进上下文、不写记忆卡、不计鱼群、不触发唤醒；`handlePokeNotice()` 同样拦（拍一拍不能当唤醒后门）。优先级高于 `allow.*` 和 `allowAllWhenEmpty`；**只拦入站**，不放松发送侧白名单。设置页在「QQ 白名单」卡片正下方。
-10. **来源与自我识别**：身份的锚点只有一份（`src/self-identity.js`），QQ 桥接与插件都调它，不许在各处手拼「你是谁」。任何进入模型的内容都要能回答「来自哪里」——合并转发/QQ 图片走 `formatForwardResponse()` 的 `platform/source/notice`，提示词每轮再带【来源判断】；**不要按内容相似度猜来源**。隐私：任何公开输出都不写完整 QQ 号/群号。
-    - **只准自己互认**（2026-10-23 用户追加）：出站身份闸（`src/identity-guard.js`）在公开发送前拦主人 QQ、对齐表里别人的账号、任何「QQ/群号 + 数字」形态（错误里的号码打码）。它只拦这些已知 ID，不拦普通数字与昵称；群聊侧仍靠提示词规则约束。详见 [`docs/guides/CROSS_PLATFORM_IDENTITY.md`](docs/guides/CROSS_PLATFORM_IDENTITY.md)。
+10. **来源与自我识别**。群聊唤醒携带 SnowLuma 登录信息中的已知昵称和 QQ 号，并加入【来源判断】。合并转发通过工具返回的 `platform`、`source` 和 `notice` 标明来源。QQ 中收到的图片和截图按其传递渠道判断来源，图中内容的作者另行判断。
+    - **身份信息使用**。群聊唤醒提示要求模型将账号信息用于身份识别，并避免在回复中披露主人或他人的 QQ 号和账号对应关系。该约束由模型遵循，实际回复按身份规格验收。[QQ 会话身份与内容来源需求规格](docs/work/CROSS_PLATFORM_IDENTITY.md)
 
 ## 提示词分层边界（仿真 / 人格 / 记忆卡）
 
@@ -55,17 +55,17 @@
 | 层 | 位置 | 管什么 | 生效方式 |
 | --- | --- | --- | --- |
 | **仿真提示词**（两代各一份） | `dsh/agent-presets/qq-chat/agent.cordis.yml`（一代）与 `qq-chat-v2/agent.cordis.yml`（二代）的 `persona.prefix` | 怎么调工具、怎么参与群聊（行为与协议：安全规则、工具协议、唤醒/分条/记忆/黑话等） | 控制台可按代次分别编辑；保存会写仓库源文件并同步到 `~/.dsh/.agent-presets/<preset>/`；**新会话**自动用新版，**正在进行的 QQ 会话**需 `POST /api/session/reset` 或重启 DSH |
-| **角色人格（总容器）** | `~/.dsh/surfcore/characters/<id>/`（`character.json` / `persona.md` / `memory/` / `snapshots/`） | 一个角色 = 人格卡 + 衰减/全量记忆卡；加载别的角色会先把旧角色存档 | 设置页「角色」页新建/加载/存档/回档；切换时停桥接、清会话、换 `current.json`（epoch+1）后重启。完整规则见 [`docs/guides/CHARACTER_PERSONA.md`](docs/guides/CHARACTER_PERSONA.md) |
-| **人格提示词** | 当前角色的 `characters/<id>/persona.md`（旧布局回退 `roles/<人格名>.md`） | AI 是谁、什么性格、怎么说话（人设与语气） | 桥接每条消息前注入，**保存即生效** |
-| **记忆卡**（第三层，和人格卡并列） | 当前角色的 `characters/<id>/memory/memory-card-prompt-qq.md`；全量卡：`memory-card-full.jsonl` + `-stats.json`（**不生成 prompt**） | 她自己的长期记忆：QQ 聊天、和主人的重要互动；衰减卡按重要度/时间模糊或遗忘，全量卡只存档、永久清晰 | 插件宿主维护；QQ 下一条消息只读衰减卡的注入文件；全量卡不进提示词，控制台/API 按需搜索/召回。完整规则见 [`docs/guides/MEMORY_CARD.md`](docs/guides/MEMORY_CARD.md) |
+| **角色人格（总容器）** | `~/.dsh/surfcore/characters/<id>/`（`character.json` / `persona.md` / `memory/` / `snapshots/`） | 一个角色 = 人格卡 + 衰减/全量记忆卡；加载别的角色会先把旧角色存档 | 设置页「角色」页新建/加载/存档/回档；切换时停桥接、清会话、换 `current.json`（epoch+1）后重启。完整规则见 [`docs/work/CHARACTER_PERSONA.md`](docs/work/CHARACTER_PERSONA.md) |
+| **人格提示词** | 当前角色的 `persona.md` 和对应的可选场景 | AI 是谁、什么性格、怎么说话 | 群聊使用 DSH system prompt 或唤醒提示，主人私聊随消息投递 |
+| **记忆卡**（第三层，和人格卡并列） | 当前角色的 `characters/<id>/memory/memory-card-prompt-qq.md`；全量卡：`memory-card-full.jsonl` + `-stats.json`（**不生成 prompt**） | 她自己的长期记忆：QQ 聊天、和主人的重要互动；衰减卡按重要度/时间模糊或遗忘，全量卡只存档、永久清晰 | 插件宿主维护；QQ 下一条消息只读衰减卡的注入文件；全量卡不进提示词，控制台/API 按需搜索/召回。完整规则见 [`docs/work/MEMORY_CARD.md`](docs/work/MEMORY_CARD.md) |
 
 - 拼装顺序：`仿真提示词 → 人格提示词 → 记忆卡 → 本轮消息`。
-- **记忆卡的隐私 scope 是硬边界**：QQ 记录默认 `scope=qq`，公开/共享场景只拿 `shared`。容量 80/90/100% 时控制台弹窗，并可私聊管理员。具体规则/评分/遗忘见 [`docs/guides/MEMORY_CARD.md`](docs/guides/MEMORY_CARD.md)。
+- **记忆卡的隐私 scope 是硬边界**：QQ 记录默认 `scope=qq`，公开/共享场景只拿 `shared`。容量 80/90/100% 时控制台弹窗，并可私聊管理员。具体规则/评分/遗忘见 [`docs/work/MEMORY_CARD.md`](docs/work/MEMORY_CARD.md)。
 - **「最初」是独立判定**：只算和主人的互动，从首次互动起 30 天，按 90%/55%/30%/3% 确定性概率标为最初；一开始最清晰、不会被彻底遗忘。它和「重要」不是一套规则。初次相遇默认取最早一条主人互动，管理员可勾选一条或合并多条为一个事件来指定。
 - **合并事件**：任意勾选 ≥2 条记忆可合并为一个事件（可填标题、默认置顶），原记录先进全量卡再从衰减卡移除；合并不改变初次相遇。混合 QQ/共享 记忆时 scope 收紧为 `qq`。列表置顶优先于重要度；QQ 记忆同时记录主人和她自己的发言（回复并入 `botReply`）。
 - **平时只加载衰减卡**：全量卡（`memory-card-full.jsonl`，所有记忆永久清晰）只存档，**不生成 prompt、不自动注入**；需要全量记忆时走控制台搜索或 `/api/memory-card/full` 按需召回。
 - **人格卡只写人设，不写工具用法**：两套 preset 的工具协议不同（`qq-chat` 自动转发 / 空格分条 / `[SILENT]`，`qq-chat-v2` 一切皆工具），写进人格卡必然有一套是错的；而且桥接已经每条消息注入当前通道的分条与潜水方式。写作规范见 `roles/README.md`。
-- 同一个角色确实需要分代时，用**标题级模式标记**：`## 分条方式 〔一代〕` / `## 表情包 〔二代〕`；无标记的小节两代都注入，标记在注入前会被去掉。桥接按当前通道筛完小节**再**截断。
+- 同一个角色确实需要分代时，用**标题级模式标记**：`## 分条方式 〔一代〕` / `## 群聊称呼 〔二代〕`；无标记的小节两代都注入，标记在注入前会被去掉。桥接按当前通道筛完小节**再**截断。
 - **注入上限**：默认每条消息 6000 字符（`config.json` 的 `role.maxInjectChars`，1000~20000，控制台可改）。这是成本护栏——人格卡会随每条消息发送。
 - 仿真提示词保存前会做硬性校验：保留 `你没有本地工具` / `群友没有管理权限` / `API 令牌` / `角色由桥接注入` / `不会自动发送到 QQ` 这些安全不变量，且正文 ≥ 500 字符；缺失即拒绝保存（否则会同时削弱权限边界并让 `npm run test:audit` 变红）。写入前自动备份到 `state/preset-backups/`，可一键还原；还原时同样校验。
 - 一代遗留写法（空格分句、`[SILENT]`、自动转发）若出现在**未标记**的小节里，二代下会被兜底整行过滤；控制台会提示把它们移到 `〔一代〕` 小节。

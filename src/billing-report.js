@@ -278,7 +278,7 @@ function deliveryStats(telemetry, key) {
     const calls = telemetry.tools.filter((t) => t.kind === 'tool_call'
       && t.wakeId === w.wakeId
       && t.ts >= w.ts);
-    const firstSend = calls.find((t) => /qq_(send|reply|send_private|send_burst|send_poke|send_sticker|send_voice)/.test(String(t.tool)));
+    const firstSend = calls.find((t) => /qq_(send|reply|send_private|send_burst|send_poke|send_voice)/.test(String(t.tool)));
     if (firstSend) {
       delivered += 1;
       latencies.push(Math.max(0, num(firstSend.ts) - num(w.ts)));

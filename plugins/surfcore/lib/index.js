@@ -26,6 +26,10 @@ import {
   QQ_CONFIG, QQBOT_ROOT, STATE_DIR, UNIFIED_FILE, ensureDirs, findNodeExe, maskPath,
 } from './paths.js';
 import { resolvePersonaFile } from './persona.js';
+import { PERSONA_SCENE_LABELS } from '../../../src/persona/composition.js';
+import { createGroupPersonaSection } from '../../../src/persona/dsh-section.js';
+import { GROUP_PERSONA_HEALTH_PATH } from '../../../src/persona/group-session.js';
+import { readQqSelfIdentity } from '../../../src/self-identity.js';
 import { discoverSnowLumaConnection } from '../../../src/snowluma-conn.js';
 import { unwrapSchemaValue } from '../../../src/schema-values.js';
 import { findSnowLumaInstall as findSnowLumaInstallIn, normalizeSnowLumaInstall, snowLumaMissingReport } from './snowluma-install.js';
@@ -36,7 +40,7 @@ import {
   deleteCharacter, manualSnapshot, migrateIfNeeded, restoreCharacterSnapshot, switchToCharacter,
   updateCharacterFromPayload,
 } from './characters.js';
-import { activeMemoryPaths, activePersonaLayers, readCurrentCharacter, touchCharacter } from '../../../src/character-persona.js';
+import { activeMemoryPaths, activePersonaFile, activePersonaScenes, readCurrentCharacter, readPersonaScene, touchCharacter } from '../../../src/character-persona.js';
 import {
   backupFile, listBackups, pathSummary,
   readAll, readJson, readQqConfig, readUnified,
@@ -59,7 +63,7 @@ import { createGateEventStore } from '../../../src/gate-events.js';
 import { normalizeAllowlist } from '../../../src/allowlist.js';
 import { createUpdatesService, resumePendingApply } from './updates.js';
 import {
-  adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
+  adminFromQqConfig, adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
 } from '../../../src/admin-identity.js';
 import {
   applyMemoryCardAction, compactMemoryCardNow, fullMemoryCardSnapshot, memoryCardIdle, memoryCardSnapshot,
@@ -79,7 +83,6 @@ import { summarizeQqFishGuard } from './qq-fish-guard.js';
 import { fileStamp, isStale } from '../../../src/config-stamps.js';
 import { createContextTelemetry } from '../../../src/context-telemetry.js';
 import { createBillingService } from './billing.js';
-import { createPersonaClassifier } from './persona-classify.js';
 
 // 版本号只有一个来源：仓库根 package.json（与 plugins/surfcore/package.json 必须一致，
 // 由 scripts/version.mjs check 与 test-version.mjs 把关）。
@@ -208,7 +211,6 @@ export function apply(ctx) {
     log: (message) => pluginLog(message),
   });
   // A+B 账单：每 10 分钟刷新到 ~/.dsh/surfcore/billing；只读，不调用模型。
-  const personaClassifier = createPersonaClassifier({ ctx, log: (message) => pluginLog(message), tokenBudget });
 
   const billing = createBillingService({
     stateDir: STATE_DIR,
@@ -532,6 +534,24 @@ export function apply(ctx) {
   };
 
   const disposers = [];
+  const groupPersona = createGroupPersonaSection({
+    root: QQBOT_ROOT,
+    stateDir: QQ_STATE_DIR(),
+    activePersonaFile,
+    readScene: readPersonaScene,
+    getOwnerName: config => adminFromQqConfig(config).displayName,
+    getNickname: () => readQqSelfIdentity(QQ_STATE_DIR()).nickname,
+    log: pluginLog,
+  });
+  ctx.inject?.(['systemPrompt'], (scope) => {
+    try {
+      const dispose = groupPersona.register(scope.systemPrompt);
+      if (dispose) scope.effect(() => dispose);
+    } catch {
+      pluginLog('[persona] DSH system prompt section 注册失败，群聊人格暂不可用');
+    }
+  });
+
   function route(kind, pathname, handler) {
     disposers.push(ctx.webServer.register({
       kind,
@@ -890,66 +910,6 @@ export function apply(ctx) {
     }
   }
 
-  async function handlePersonaClassify(req, res) {
-    if (req.method !== 'POST') {
-      json(res, 405, { ok: false, code: 'PERSONA_CLASSIFY_METHOD', error: '只支持 POST', hint: '用角色页的「智能拆分」按钮' });
-      return;
-    }
-    try {
-      const body = JSON.parse(await readBody(req) || '{}');
-      const text = String(body.text ?? '');
-      const drafts = await personaClassifier.classify(text);
-      drafts.daily = withDailyIdentity(drafts.daily);
-      json(res, 200, { ok: true, drafts, note: '这是草稿；请检查/编辑后逐层保存。' });
-    } catch (error) {
-      const code = String(error?.code || 'PERSONA_CLASSIFY_FAILED');
-      const message = String(error?.message ?? error);
-      const unavailable = code.includes('UNAVAILABLE') || code.includes('NO_MODEL');
-      const internal = error instanceof ReferenceError || /is not defined|is not a function|Cannot read|undefined is not/i.test(message);
-      const hint = internal
-        ? '这是插件内部错误，不是人格卡内容问题；请把错误码/报错发给作者，或手动填写各层'
-        : code === 'PERSONA_CLASSIFY_EMPTY_INPUT'
-          ? '先写一点人格内容（核心/语气/日常/场景）再拆分'
-          : code === 'PERSONA_CLASSIFY_TOO_LARGE'
-            ? '人格卡超过 64KB，先精简或手动分层'
-            : code === 'PERSONA_CLASSIFY_BAD_JSON'
-              ? '模型输出不是可解析的 JSON；可以重试，或手动填写各层'
-              : unavailable
-                ? '确认 DSH 模型服务已就绪；也可以手动填写各层'
-                : '检查人格卡内容，或手动填写各层';
-      json(res, 400, {
-        ok: false,
-        code: internal ? 'PERSONA_CLASSIFY_INTERNAL' : code,
-        error: internal ? `人格拆分内部错误：${message}` : message,
-        hint,
-      });
-    }
-  }
-
-  function personaIdentityLine() {
-    const cur = readCurrentCharacter();
-    const name = String(cur?.name || '').trim() || '这个角色';
-    let admin = {};
-    try {
-      const unified = readUnified();
-      const qq = readQqConfig();
-      admin = adminSummary(unified?.config?.admin ?? qq?.config?.admin);
-    } catch {}
-    const owner = String(admin?.displayName || '').trim() || '主人';
-    return `你是${name}；你的主人是${owner}。`;
-  }
-
-  function withDailyIdentity(text, identity = personaIdentityLine()) {
-    const body = String(text ?? '').trim();
-    if (!body) return identity;
-    if (body.includes(identity)) return body;
-    // 已有明确“我是谁/主人是谁”的旧日常也保留，不重复堆。
-    if (/你是|我是/.test(body) && /主人/.test(body)) return body;
-    return `${identity}
-
-${body}`;
-  }
-
   async function handleLimitMute(req, res) {
     if (req.method !== 'POST') { json(res, 405, { ok: false, code: 'LIMIT_MUTE_METHOD', error: '只支持 POST' }); return; }
     try {
@@ -963,44 +923,29 @@ ${body}`;
   }
 
   async function handlePersona(req, res) {
-    const layerPaths = () => {
-      const layers = activePersonaLayers();
-      return layers ? {
-        core: layers.core || resolvePersonaFile(),
-        full: layers.full || path.join(path.dirname(layers.core || resolvePersonaFile()), 'persona.full.md'),
-        daily: layers.daily,
-        tone: layers.tone,
-        scenes: layers.scenes,
-        scenesDir: layers.scenesDir,
-      } : { core: resolvePersonaFile(), full: path.join(path.dirname(resolvePersonaFile()), 'persona.full.md'), daily: '', tone: '', scenes: {}, scenesDir: '' };
+    const corePath = resolvePersonaFile();
+    const scenePaths = activePersonaScenes();
+    const backupTarget = (name) => {
+      if (/^persona-\d/.test(name)) return { path: corePath, label: 'persona' };
+      const scene = Object.keys(scenePaths).find((id) => name.startsWith(`persona-scene-${id}-`));
+      if (scene) return { path: scenePaths[scene], label: `persona-scene-${scene}` };
+      return null;
     };
-    const sceneLabels = { 'qq-group': 'QQ 群聊', 'qq-private': 'QQ 私聊' };
     if (req.method === 'GET') {
-      const paths = layerPaths();
-      const core = readTextFile(paths.core);
-      const daily = paths.daily ? withDailyIdentity(readTextFile(paths.daily)) : withDailyIdentity('');
-      const scenes = {};
-      for (const [id, file] of Object.entries(paths.scenes || {})) {
-        scenes[id] = { path: file, text: readTextFile(file), chars: readTextFile(file).length };
-      }
-      const backups = listBackups(120).filter((item) => /^persona(?:-|$)/.test(item.name));
+      const core = readTextFile(corePath);
+      const scenes = Object.fromEntries(Object.entries(scenePaths).map(([id, file]) => {
+        const text = readTextFile(file);
+        return [id, { path: file, text, chars: text.length }];
+      }));
       json(res, 200, {
-        ok: true,
-        path: paths.core,
-        text: core,
-        chars: core.length,
-        mtime: mtimeIso(paths.core),
-        layers: {
-          core: { path: paths.core, text: core, chars: core.length },
-          full: { path: paths.full, text: readTextFile(paths.full) || core, chars: (readTextFile(paths.full) || core).length },
-          tone: { path: paths.tone, text: readTextFile(paths.tone), chars: readTextFile(paths.tone).length },
-          daily: { path: paths.daily, text: daily, chars: daily.length },
-          scenes,
-        },
-        sceneLabels,
-        backups,
-        note: '人格卡分层：persona.md 是核心；persona.tone.md 是语气；persona.daily.md 是日常；persona.scenes/* 是场景。所有层都手动编辑，不会自动改写。',
+        ok: true, path: corePath, text: core, chars: core.length, mtime: mtimeIso(corePath),
+        scenes, sceneLabels: PERSONA_SCENE_LABELS,
+        backups: listBackups(120).filter((item) => backupTarget(item.name)),
       });
+      return;
+    }
+    if (req.method !== 'POST') {
+      json(res, 405, { ok: false, code: 'PERSONA_METHOD', error: '只支持 GET 和 POST', hint: '用角色页读取或保存人格卡' });
       return;
     }
     const body = JSON.parse(await readBody(req) || '{}');
@@ -1009,52 +954,34 @@ ${body}`;
       if (!name) { json(res, 400, { ok: false, error: '备份名非法' }); return; }
       const source = path.join(BACKUP_DIR, name);
       if (!fs.existsSync(source)) { json(res, 404, { ok: false, code: 'PERSONA_BACKUP_MISSING', error: '备份不存在', hint: '刷新备份列表后重试' }); return; }
-      const paths = layerPaths();
-      let target = paths.core;
-      let label = 'persona';
-      if (name.startsWith('persona-daily-')) { target = paths.daily; label = 'persona-daily'; }
-      else if (name.startsWith('persona-full-')) { target = paths.full; label = 'persona-full'; }
-      else if (name.startsWith('persona-tone-')) { target = paths.tone; label = 'persona-tone'; }
-      else if (name.startsWith('persona-scene-')) {
-        const scene = Object.keys(sceneLabels).find((id) => name.startsWith(`persona-scene-${id}-`));
-        if (!scene) { json(res, 400, { ok: false, code: 'PERSONA_SCENE_UNKNOWN', error: '备份对应的场景未知', hint: '检查备份文件名' }); return; }
-        target = paths.scenes?.[scene] || '';
-        label = `persona-scene-${scene}`;
+      const target = backupTarget(name);
+      if (!target) {
+        json(res, 400, { ok: false, code: 'PERSONA_BACKUP_TARGET', error: '备份不属于当前可编辑的人格文件', hint: '从角色页的备份列表选择主卡或场景备份' });
+        return;
       }
-      if (!target) { json(res, 400, { ok: false, code: 'PERSONA_LAYER_UNAVAILABLE', error: '这个层在当前角色里没有路径（可能未启用角色系统）', hint: '先创建/加载角色' }); return; }
-      backupFile(target, label);
-      fs.copyFileSync(source, target);
+      const backup = backupFile(target.path, target.label);
+      writeTextAtomic(target.path, fs.readFileSync(source, 'utf8'));
       const cur = readCurrentCharacter();
       if (cur) touchCharacter(cur.id);
-      json(res, 200, { ok: true, restored: name, target, text: readTextFile(target), layers: layerPaths() });
+      json(res, 200, { ok: true, restored: name, target: target.path, backup, text: readTextFile(target.path) });
       return;
     }
-    const layer = String(body.layer || 'core');
-    const scene = String(body.scene || '');
-    const paths = layerPaths();
-    let target = paths.core;
-    let label = 'persona';
-    if (layer === 'full') {
-      target = paths.full;
-      label = 'persona-full';
-    } else if (layer === 'tone') {
-      target = paths.tone;
-      label = 'persona-tone';
-    } else if (layer === 'daily') {
-      target = paths.daily;
-      label = 'persona-daily';
-    } else if (layer === 'scene') {
-      if (!sceneLabels[scene]) { json(res, 400, { ok: false, code: 'PERSONA_SCENE_UNKNOWN', error: `未知场景：${scene}`, hint: '只支持 qq-group / qq-private' }); return; }
-      target = paths.scenes?.[scene] || '';
-      label = `persona-scene-${scene}`;
-    }
-    if (!target) {
-      json(res, 400, { ok: false, code: 'PERSONA_LAYER_UNAVAILABLE', error: '这个层在当前角色里没有路径（可能未启用角色系统）', hint: '先创建/加载角色' });
+    const layer = String(body.layer ?? 'core');
+    const scene = String(body.scene ?? '');
+    if (layer !== 'core' && layer !== 'scene') {
+      json(res, 400, { ok: false, code: 'PERSONA_LAYER_UNKNOWN', error: '未知人格文件类型', hint: '请选择主卡或当前角色的场景补充' });
       return;
     }
+    const sceneKnown = Object.hasOwn(scenePaths, scene);
+    if (layer === 'scene' && !sceneKnown) {
+      json(res, 400, { ok: false, code: 'PERSONA_SCENE_UNKNOWN', error: '场景不可用', hint: '先加载角色，再选择 QQ 群聊或 QQ 私聊场景' });
+      return;
+    }
+    const target = layer === 'scene' ? scenePaths[scene] : corePath;
+    const label = layer === 'scene' ? `persona-scene-${scene}` : 'persona';
     const text = String(body.text ?? '');
-    if ((layer === 'core' || layer === 'full') && text.length < 50) { json(res, 400, { ok: false, code: 'PERSONA_CORE_TOO_SHORT', error: '人格卡太短（至少 50 字）', hint: '整卡/核心是每次注入的底座，不能留空' }); return; }
-    if (text.length > 64 * 1024) { json(res, 400, { ok: false, code: 'PERSONA_TOO_LARGE', error: '人格内容超过 64KB', hint: '拆成核心/场景/日常层，或精简内容' }); return; }
+    if (layer === 'core' && text.trim().length < 50) { json(res, 400, { ok: false, code: 'PERSONA_CORE_TOO_SHORT', error: '人格卡太短（至少 50 字）', hint: '主卡至少填写 50 字' }); return; }
+    if (text.length > 64 * 1024) { json(res, 400, { ok: false, code: 'PERSONA_TOO_LARGE', error: '人格内容超过 64KB', hint: '精简主卡或场景补充' }); return; }
     const scan = scanText(text);
     const severe = scan.secrets.length > 0 || scan.pii.some((hit) => hit.severe);
     if (severe) {
@@ -1068,10 +995,10 @@ ${body}`;
       return;
     }
     const backup = backupFile(target, label);
-        writeTextAtomic(target, text.endsWith('\n') ? text : `${text}\n`);
+    writeTextAtomic(target, text.endsWith('\n') ? text : `${text}\n`);
     const cur = readCurrentCharacter();
     if (cur) touchCharacter(cur.id);
-    json(res, 200, { ok: true, layer, scene: layer === 'scene' ? scene : '', chars: text.length, backup, path: target, layers: layerPaths() });
+    json(res, 200, { ok: true, layer, scene: layer === 'scene' ? scene : '', chars: text.length, backup, path: target });
   }
 
   // ── 记忆卡（角色的长期记忆）──────────────────────────────────────────────
@@ -1680,10 +1607,10 @@ ${body}`;
       const source = path.join(BACKUP_DIR, name);
       if (!fs.existsSync(source)) { json(res, 404, { ok: false, code: 'PERSONA_BACKUP_MISSING', error: '备份不存在', hint: '刷新备份列表后重试' }); return; }
       const map = [
-        ['qq-config-', QQ_CONFIG], ['unified-config-', path.join(STATE_DIR, 'config.json')],
-        ['persona-', resolvePersonaFile()],
+        [/^qq-config-/, QQ_CONFIG], [/^unified-config-/, path.join(STATE_DIR, 'config.json')],
+        [/^persona-\d/, resolvePersonaFile()],
       ];
-      const hit = map.find(([prefix]) => name.startsWith(prefix));
+      const hit = map.find(([pattern]) => pattern.test(name));
       if (!hit) { json(res, 400, { ok: false, error: '这个备份不支持一键恢复（请手动复制）' }); return; }
       backupFile(hit[1], 'before-restore');
       fs.copyFileSync(source, hit[1]);
@@ -3113,7 +3040,6 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
     if (pathname === `${API_PREFIX}/characters`) { await handleCharacters(req, res, url); return; }
     if (pathname === `${API_PREFIX}/persona`) { await handlePersona(req, res); return; }
     if (pathname === `${API_PREFIX}/limit-mute`) { await handleLimitMute(req, res); return; }
-    if (pathname === `${API_PREFIX}/persona/classify`) { await handlePersonaClassify(req, res); return; }
     if (pathname === `${API_PREFIX}/group-policy`) { await handleGroupPolicy(req, res); return; }
     if (pathname === `${API_PREFIX}/preferences/scan`) {
       if (req.method !== 'GET') { json(res, 405, { ok: false, error: '只支持 GET' }); return; }
@@ -3244,8 +3170,9 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
     await record.handler(req, res, { url, extensionId: id });
   });
 
-  route('exact', '/dsh-surfcore/health', async (req, res) => {
-    json(res, 200, { ok: true, name, version: VERSION, privacyPolicyVersion: PRIVACY_POLICY_VERSION });
+  route('exact', GROUP_PERSONA_HEALTH_PATH, async (req, res) => {
+    const sessionId = new URL(req.url, 'http://127.0.0.1').searchParams.get('groupPersonaSession');
+    json(res, 200, { ok: true, name, version: VERSION, privacyPolicyVersion: PRIVACY_POLICY_VERSION, ...groupPersona.health(sessionId) });
   });
 
   // 启动后异步做的事（不阻塞插件激活）

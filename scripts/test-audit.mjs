@@ -75,7 +75,7 @@ const tests = [
   'test-backup-prune.mjs',
   // 媒体兜底：p.qpic/gxh 候选、失败标签兜底、非多模态文字路径。
   'test-media-fallback.mjs',
-  // 人格层读取：tone 必须读 persona.tone.md，不能回落核心。
+  // 人格场景文件按会话读取。
   'test-persona-layer-read.mjs',
   // QQ @：@我 + @别人不能一票否决；self_id 缺失回退 selfUserId。
   'test-qq-at.mjs',
@@ -102,10 +102,7 @@ const tests = [
   // wake triggers 白名单、memory-update 边界、wait 租约归一化、md/黑话/表情/账本；
   // 本轮新增：/api/send/* 失败路径的作用域错误（R15）、群聊落库丢表情识别字段（R16）。
   'test-audit-regressions.mjs',
-  // 表情语义层：编号分配、情绪识别、本地注意力编码、语境匹配、注入文本；
-  // 以及表情库/工具面接线（编号可当 stickerId、收藏时带 emotion/content）。
-  'test-sticker-semantics.mjs', 'test-stickers.mjs',
-  // 图片/表情链路（动图/表情包字段、CDN 优先与 emoji_id 兜底）+ 联网搜索
+  // 入站图片与表情（CDN 优先与 emoji_id 兜底）+ 联网搜索
   // （DSH 同一路 DeepSeek 搜索、Bing RSS 兜底、凭据优先级与端点安全；
   //  本轮新增：空结果 note 必须在写缓存之前生成，否则缓存命中丢掉提示）。
   'test-media-search.mjs',
@@ -249,8 +246,6 @@ const tests = [
   'test-action-planner.mjs',
   // SnowLuma 未启动时不能弹断线告警。
   'test-snowluma-startup-warning.mjs',
-  // 人格语气/智能拆分：只出草稿，用户编辑保存。
-  'test-persona-classify.mjs',
   // A+B 账单：角色/会话 Markdown + 自动写入服务。
   'test-billing-report.mjs',
   'test-billing-service.mjs',

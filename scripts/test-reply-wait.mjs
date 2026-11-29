@@ -7,7 +7,7 @@ import { bridgeHarness } from './audit-bridge-harness.mjs';
 async function fixture(run, cfg = {}) {
   const h = await bridgeHarness({ config: { socialV2: {
     wait: { minMs: 100, maxMs: 600000, minQuietAfterNewMs: 100 },
-    proactive: { enabled: false }, sticker: { enabled: false },
+    proactive: { enabled: false },
     ...cfg,
   } } });
   const key = 'group:456';

@@ -39,7 +39,7 @@ ok(missing.length === 0, '清单里的文件都存在', missing.slice(0, 5).join
 // 2026-10-30 事故：工作区 CRLF / git 提交 LF → 清单与发布包 92 处哈希不符。
 {
   const crypto = await import('node:crypto');
-  const probe = ['.gitignore', 'README.en.md', 'docs/guides/VERSIONS.md', 'docs/guides/DSH_SETUP.md', 'package.json'];
+  const probe = ['.gitignore', 'README.en.md', 'docs/manuals/VERSIONS.md', 'docs/manuals/DSH_SETUP.md', 'package.json'];
   let checked = 0; const bad = [];
   for (const rel of probe) {
     let blob;
@@ -48,7 +48,7 @@ ok(missing.length === 0, '清单里的文件都存在', missing.slice(0, 5).join
     checked += 1;
     if (manifest.files?.[rel] !== hash) bad.push(rel);
   }
-  ok(checked >= 3, `抽查 ${checked} 个文件的 blob 哈希`, '样本文件读不到');
+  ok(checked === probe.length, `抽查 ${checked}/${probe.length} 个文件的 blob 哈希`, '样本文件读不到');
   ok(bad.length === 0, '清单哈希 == git blob 哈希（不是工作区文件）', bad.join('、'));
 }
 

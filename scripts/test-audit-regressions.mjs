@@ -29,7 +29,6 @@ import { runDshEventStream } from '../src/bridge/dsh-event-stream.js';
 import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { mdToPlain } from '../src/md-to-plain.js';
 import { extractJsonArray } from '../src/slang-learner.js';
-import { sanitizeStickerText } from '../src/sticker-lib.js';
 import { createTokenLedger } from '../src/token-ledger.js';
 import { DEFAULT_PRICE_TABLE } from '../src/model-prices.js';
 
@@ -405,14 +404,6 @@ await test('R12 extractJsonArray 对大量 "[" 不退化（扫描次数有上限
   const elapsed = Date.now() - t0;
   assert.equal(out, null);
   assert.ok(elapsed < 1000, `扫描必须有界（实际 ${elapsed}ms）`);
-});
-
-// ── R13. 表情文本截断不切开代理对 ──────────────────────────────────────────
-await test('R13 sanitizeStickerText 截断不产生孤立代理', async () => {
-  const text = sanitizeStickerText('a'.repeat(199) + '😀', 200);
-  const last = text.charCodeAt(text.length - 1);
-  assert.ok(!(last >= 0xd800 && last <= 0xdbff), '结尾不能是孤立高代理');
-  assert.equal([...text].length <= 200, true);
 });
 
 // ── R14. token 账本：被基线覆盖的淘汰桶不得重复计费 ─────────────────────────

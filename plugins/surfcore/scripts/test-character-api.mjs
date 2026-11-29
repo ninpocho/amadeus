@@ -115,23 +115,18 @@ try {
   assert.equal(detailA.status, 200);
   assert.match(detailA.data.persona, /甲 的人格卡/);
 
-  // 人格卡分层 API：核心保留 persona.md，日常/场景写入独立文件；保存后能被快照/回档带上。
+  // 人格主卡和场景分别编辑，角色快照会覆盖两者。
   const personaGet = await invoke('GET', '/persona');
   assert.equal(personaGet.status, 200, JSON.stringify(personaGet.data));
-  assert.ok(personaGet.data.layers?.core?.path?.endsWith('persona.md'));
-  assert.ok(personaGet.data.layers?.daily?.path?.endsWith('persona.daily.md'));
+  assert.ok(personaGet.data.path?.endsWith('persona.md'));
   for (const scene of ['qq-group', 'qq-private']) {
-    assert.ok(personaGet.data.layers?.scenes?.[scene]?.path?.endsWith(`${scene}.md`), `缺少场景路径 ${scene}`);
+    assert.ok(personaGet.data.scenes?.[scene]?.path?.endsWith(`${scene}.md`), `缺少场景路径 ${scene}`);
   }
-  for (const [layer, scene, text] of [
-    ['daily', '', '日常：最近在忙人格分层。'],
-    ['scene', 'qq-group', 'QQ 群聊：先看气氛再开口。'],
-    ['scene', 'qq-private', 'QQ 私聊：对主人更直接。'],
-  ]) {
-    const savedLayer = await invoke('POST', '/persona', { layer, scene, text });
-    assert.equal(savedLayer.status, 200, JSON.stringify(savedLayer.data));
-  }
-  assert.match(fs.readFileSync(pathsB.personaDaily, 'utf8'), /人格分层/);
+  const savedScene = await invoke('POST', '/persona', { layer: 'scene', scene: 'qq-private', text: 'QQ 私聊：对主人更直接。' });
+  assert.equal(savedScene.status, 200, JSON.stringify(savedScene.data));
+  const unsupported = await invoke('POST', '/persona', { layer: 'tone', text: 'fixture' });
+  assert.equal(unsupported.status, 400);
+  assert.equal(unsupported.data.code, 'PERSONA_LAYER_UNKNOWN');
   assert.match(fs.readFileSync(pathsB.personaScenes['qq-private'], 'utf8'), /更直接/);
   const unknownScene = await invoke('POST', '/persona', { layer: 'scene', scene: 'nope', text: 'x' });
   assert.equal(unknownScene.status, 400);
@@ -142,6 +137,10 @@ try {
   assert.equal(snap.status, 200, JSON.stringify(snap.data));
   const slot = snap.data.slot;
   assert.ok(slot.startsWith('manual-测试-'));
+  const editedScene = await invoke('POST', '/persona', { layer: 'scene', scene: 'qq-private', text: '回档前改坏场景' });
+  assert.equal(editedScene.status, 200);
+  const addedScene = await invoke('POST', '/persona', { layer: 'scene', scene: 'qq-group', text: '存档后新增的群聊场景' });
+  assert.equal(addedScene.status, 200);
 
   const updated = await invoke('POST', '/characters', { action: 'update', id: createdB.data.character.id, personaText: '# 角色卡：乙\n\n被改坏的人格。' });
   assert.equal(updated.status, 200, JSON.stringify(updated.data));
@@ -150,7 +149,8 @@ try {
   const restored = await invoke('POST', '/characters', { action: 'restore', id: createdB.data.character.id, slot });
   assert.equal(restored.status, 200, JSON.stringify(restored.data));
   assert.match(fs.readFileSync(pathsB.persona, 'utf8'), /乙 的人格卡/);
-  assert.match(fs.readFileSync(pathsB.personaDaily, 'utf8'), /人格分层/, '回档必须恢复人格日常层');
+  assert.match(fs.readFileSync(pathsB.personaScenes['qq-private'], 'utf8'), /更直接/, '回档必须恢复私聊场景');
+  assert.equal(fs.readFileSync(pathsB.personaScenes['qq-group'], 'utf8'), '', '回档必须清空存档时不存在的场景');
   assert.ok(store.readCurrentCharacter().epoch > 2, '回档后 epoch 必须递增');
 
   const list = await invoke('GET', '/characters');

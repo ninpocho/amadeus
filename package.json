@@ -27,7 +27,6 @@
     "test-vision": "node scripts/test-vision-media.mjs",
     "test-forward": "node scripts/test-forward.mjs",
     "test-slang": "node scripts/test-slang-learn.mjs",
-    "test-stickers": "node scripts/test-stickers.mjs",
     "test-voice": "node scripts/test-voice.mjs",
     "test-voice:gui": "node scripts/test-voice-gui.mjs",
     "test-voice:system": "node scripts/test-voice-system.mjs",
@@ -87,6 +86,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@types/node": "22.20.2",
     "typescript": "5.9.3"
   }
 }

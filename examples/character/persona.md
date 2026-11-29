@@ -32,5 +32,5 @@
    之后由插件每 10 分钟从 inbox 摄取、衰减、压缩——**不要手写 records**。
 4. **运行状态**：`state/` 目录留给插件写运行状态，不提交进仓库。
 
-详见 [docs/guides/CHARACTER_PERSONA.md](../../docs/guides/CHARACTER_PERSONA.md) 与
-[docs/guides/MEMORY_CARD.md](../../docs/guides/MEMORY_CARD.md)。
+详见 [docs/work/CHARACTER_PERSONA.md](../../docs/work/CHARACTER_PERSONA.md) 与
+[docs/work/MEMORY_CARD.md](../../docs/work/MEMORY_CARD.md)。

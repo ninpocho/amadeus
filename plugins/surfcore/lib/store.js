@@ -34,9 +34,6 @@ export const DEFAULT_UNIFIED = {
   persona: {
     // 留空 = 自动取 roles/ 下第一张 .md；新用户不需要改代码，也不需要叫某个固定名字。
     file: '',
-    compactChars: 2200,
-    // full = 整卡注入（完整但费 token）；split = 分层注入（省 token，可能不完整）。
-    mode: 'full',
   },
   // 管理员身份：唯一真相在合体层，保存时投影到 QQ config.json 的 ownerQQ / admin。
   // 默认先留空：升级后 readAll() 会用旧字段推导，不需要用户重填。
@@ -263,11 +260,22 @@ function exampleDefaults() {
   return readJson(QQ_CONFIG_EXAMPLE, {}) ?? {};
 }
 
+function removeRetiredStickerConfig(config) {
+  if (!isPlainObject(config.socialV2)) return;
+  delete config.socialV2.sticker;
+  if (!isPlainObject(config.socialV2.tools)) return;
+  for (const flag of ['listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker']) {
+    delete config.socialV2.tools[flag];
+  }
+}
+
 /** QQ 配置：模板默认值 + 用户文件。只用于展示/合并，不改文件。 */
 export function readQqConfig() {
   const defaults = exampleDefaults();
   const user = readJson(QQ_CONFIG, {}) ?? {};
-  return { config: deepMerge(defaults, user), hasUserFile: Object.keys(user).length > 0 };
+  const config = deepMerge(defaults, user);
+  removeRetiredStickerConfig(config);
+  return { config, hasUserFile: Object.keys(user).length > 0 };
 }
 
 /**
@@ -299,6 +307,7 @@ export function platformStartsFrom(user = {}) {
 export function readUnified() {
   const user = readJson(UNIFIED_FILE, {}) ?? {};
   const config = deepMerge(DEFAULT_UNIFIED, user);
+  config.persona = { file: String(config.persona?.file ?? '') };
   config.platforms = isPlainObject(config.platforms) ? config.platforms : {};
   config.platforms.start = platformStartsFrom(user);
   return {
@@ -323,9 +332,10 @@ function finiteNumber(value, fallback, min, max, { integer = false } = {}) {
   return integer ? Math.round(clamped) : clamped;
 }
 
-/** 保存前的 QQ 侧收敛：只做安全范围/类型校正，不认识的键原样保留。 */
+/** 保存前校正 QQ 配置的范围和类型，并清除已退役的设置。 */
 export function normalizeQqConfig(input) {
   const cfg = clone(input ?? {});
+  removeRetiredStickerConfig(cfg);
   cfg.allow = isPlainObject(cfg.allow) ? cfg.allow : {};
   cfg.deny = isPlainObject(cfg.deny) ? cfg.deny : {};
   cfg.allow.private = normalizeIdList(cfg.allow.private);
@@ -417,6 +427,7 @@ export function saveUnified(incoming) {
   const current = readUnified().config;
   const next = deepMerge(current, clone(incoming ?? {}));
   next.version = 1;
+  next.persona = { file: String(next.persona?.file ?? '') };
   // 记忆卡上限必须按引擎的边界收敛：否则输入 999999 会原样落盘，界面显示 999999、
   // 实际注入/容量按 100000 算，用户会以为「改了没生效」。
   next.memoryCard = normalizeMemoryCardConfig(next.memoryCard);

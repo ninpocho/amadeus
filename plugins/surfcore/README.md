@@ -7,7 +7,7 @@
 ## 它合体了什么
 
 - **原来 qq-mode-console 的 QQ 设置**：模式命名空间、ownerQQ、桥接控制。
-- **QQ 桥接的全部常用参数**：DSH/SnowLuma 连接、白名单/黑名单（含按**人**拉黑的「QQ 黑名单」卡片）、一代/二代仿真、social/socialV2/chat/slang/webSearch、工具开关、表情、语音、群聊分层、**QQ 早安问候**、**上线补历史消息（默认开）**。
+- **QQ 桥接的全部常用参数**：DSH/SnowLuma 连接、白名单/黑名单（含按**人**拉黑的「QQ 黑名单」卡片）、一代/二代仿真、social/socialV2/chat/slang/webSearch、工具开关、图片能力、语音、群聊分层、**QQ 早安问候**、**上线补历史消息（默认开）**。
 - **上线补历史消息（2026-10-24）**：桥接启动或 QQ 账号重新上线时，用 OneBot 历史接口补看离线期间错过的白名单会话，按 messageId + 时间水位去重后并入未读（`history=true`）；可在设置页关掉，默认勾选打开。
 - **对话收尾判断（2026-10-24）**：每段对话有自然终点。设置页 QQ → 高级 →「对话收尾」可调开关/冷却/是否拒绝未答提问；模型通过 `qq_close_conversation` 结束一段对话（不发消息、留 summary/nextOpening、保持唤醒），不是潜水、不需要沉睡前观察。结束记录跨重启保留，下次唤醒带「上次收在哪」。
 - **Token 防爆破**：单会话每天唤醒上限（群 20 / 私聊 10）、两次苏醒至少 2 分钟、每次醒来最多发 8 条；被 @/引用/叫到/拍一拍可越过 2 分钟间隔立即醒（每日次数/额度仍生效）；和鱼群守则同时生效（鱼群先拦、Token 后拦），不是替代。
@@ -179,7 +179,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 - `GET/POST /dsh-surfcore/api/memory-card`（`maintain` / `compact` / `pin` / `forget` / `ack` / `add` / `restore` / `set-first-meet` / `clear-first-meet`）；
 - `GET /dsh-surfcore/api/memory-card/full?q=&limit=`（全量卡状态 / 全文预览 / 关键词召回，只读）。
 
-完整规则、评分表、配置项与验证步骤见 [`docs/guides/MEMORY_CARD.md`](../../docs/guides/MEMORY_CARD.md)。
+完整规则、评分表、配置项与验证步骤见 [`docs/work/MEMORY_CARD.md`](../../docs/work/MEMORY_CARD.md)。
 
 ## QQ 早安问候
 
@@ -295,7 +295,6 @@ plugins/surfcore/
     store.js       两份配置 + 备份 + 脱敏
     characters.js  角色包 / 人格卡 / 存档与回档
     persona.js     当前人设卡解析（角色优先，其次 persona.file）
-    persona-classify.js 人设卡分层拆分（核心 / 语气 / 日常 / 场景）
     memory-card.js 记忆卡维护器（唯一写卡者：摄取/遗忘/压缩/告警/渲染）
     vector-memory.js 向量记忆维护器（独立存储 + 召回）
     voice-health.js 语音配置体检

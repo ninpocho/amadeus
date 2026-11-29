@@ -7,7 +7,7 @@
  *   node scripts/version.mjs bump patch|minor|major|rc
  *   node scripts/version.mjs tag [--push]         # 打 v{version} 注释 tag
  *
- * 规则（详见 docs/guides/VERSIONS.md）：
+ * 规则（详见 docs/manuals/VERSIONS.md）：
  *   1. 版本号只写在根 package.json；plugins/surfcore/package.json 必须与之相同；
  *   2. 代码里不许硬编码版本（index.js 从 package.json 读）；
  *   3. 发布 = 打 tag；tag 必须等于 v{version}，且 tag 之后不能有未发布提交；

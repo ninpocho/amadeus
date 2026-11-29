@@ -18,6 +18,6 @@
 
 群聊上下文压缩由 DSH 负责。主人私聊重置只影响该会话键，下条消息从空白上下文开始。具体行为见[QQ 会话生命周期](SESSION-LIFECYCLE.md)。
 
-- `group` 表示消息来自群。这个分类本身不会检查群白名单。会话指纹与提示词直接使用来源通道。[来源分类](../../src/channel.js) · [准入边界](BOUNDARIES.md)
+- `group` 表示消息来自群。这个分类本身不会检查群白名单。会话指纹与提示词直接使用来源通道。[来源分类](../../src/channel.js) · [准入边界](../standards/BOUNDARIES.md)
 - 桥接把待应用的会话权限写进 `session-permissions.json`，插件定时读取并更新 DSH。两端都会改写同一份 JSON；如果读写交错，旧快照可能覆盖刚加入的请求。排查权限时需要同时看桥接写入和宿主应用两个步骤。[插件队列](../../plugins/surfcore/lib/session-permission-queue.js)
 - `enqueueForRetry` 以提示文本判断是否已在重试队列中。两条内容相同、实际独立的消息可能只留下一个待重试项。[桥接实现](../../src/bridge.js)

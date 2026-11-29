@@ -163,24 +163,6 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
   } catch (error) { failures++; console.error('FAIL console reset cleanup:', error.message); }
   finally { await new Promise((resolve) => server.close(resolve)); await h.close(); }
 }
-{
-  const image = Buffer.from('89504e470d0a1a0a00000000', 'hex');
-  let body;
-  const h = await bridgeHarness({ globals: {
-    safeFetchBuffer: async () => ({ buffer: image }),
-    validateFetchUrl: async () => { throw new Error('must fetch validated bytes instead of passing a URL'); },
-    fetch: async (_url, init) => {
-      body = JSON.parse(init.body);
-      return { ok: true, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) };
-    },
-  } });
-  try {
-    await h.sendStickerV2('group:456', 'fixture-sticker');
-    assert.equal(body.message.find((part) => part.type === 'image').data.file, 'base64://' + image.toString('base64'));
-    console.log('PASS sticker sending gives OneBot validated bytes, never a URL to refetch');
-  } catch (error) { failures++; console.error('FAIL safe sticker sending:', error.message); }
-  finally { await h.close(); }
-}
 // ── 语音发送（AI 通道）的安全边界 ────────────────────────────────────────────
 // 语音比文本更"重"（真的会说话、不可撤回），所以这里逐条钉住它的闸门：
 // 来源只能是语音库、白名单必须命中、限流要生效、文件名审计要拦住本机路径。
@@ -440,6 +422,7 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
     const consoleStatus = JSON.parse((await call('/api/status', 'GET', adminOnly)).body);
     assert.ok('ownerQQ' in consoleStatus);
     assert.ok(consoleStatus.snowluma, '控制台应包含上游健康快照');
+    assert.deepEqual(consoleStatus.sticker, { available: false });
     // 同一批管理端点，管理员（仅控制台令牌）应可正常访问
     const adminOk = await call('/api/dsh/model', 'GET', adminOnly);
     assert.equal(adminOk.status, 200, '管理员应能访问 /api/dsh/model');

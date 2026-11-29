@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-apply-'));
@@ -465,7 +465,6 @@ try {
 
   // 5.5) 更新助手跑完后校验：版本不符 → .failed(verify.version-mismatch)；一致 → 记录 verified
   {
-    const { execFileSync } = await import('node:child_process');
     const helper = path.resolve('scripts/apply-update.mjs');
     const runHelper = (name, stagedVersion, toVersion, opts = {}) => {
       const target = makeTarget(name, '0.7.0', { withMeta: true });
@@ -475,21 +474,26 @@ try {
       // Equal-length versions can also have identical timestamps on Windows runners.
       const fileTime = new Date('2020-01-01T00:00:00Z');
       for (const dir of [target, staging]) fs.utimesSync(path.join(dir, 'package.json'), fileTime, fileTime);
+      // Robocopy classifies equal-size, equal-time files with different attributes as tweaked.
+      execFileSync('attrib.exe', ['+H', path.join(target, 'package.json')], { windowsHide: true });
       fs.writeFileSync(path.join(staging, 'release', 'install-manifest.json'), JSON.stringify({ version: stagedVersion, files: {} }));
       const stateDir = path.join(base, `${name}-state`);
       fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(target, 'config.json'), 'user config');
+      fs.writeFileSync(path.join(staging, 'config.json'), 'example config');
+      fs.writeFileSync(path.join(target, 'local-notes.txt'), 'user file');
+      fs.mkdirSync(path.join(staging, 'state'));
+      fs.writeFileSync(path.join(staging, 'state', 'example.json'), '{}');
       const pendingFile = path.join(stateDir, 'updates-pending.json');
       fs.writeFileSync(pendingFile, JSON.stringify({
         kind: 'zip', component: 'surfcore', target, staging, to: toVersion,
-        waitPid: 999999, txn: name, from: '0.7.0', logFile: path.join(stateDir, 'apply.log'),
+        txn: name, from: '0.7.0', logFile: path.join(stateDir, 'apply.log'),
         meta: { version: toVersion, sha: REMOTE_SHA },
       }));
       if (opts.staleFailed) fs.writeFileSync(`${pendingFile}.failed`, JSON.stringify({ component: 'surfcore', error: '旧失败', code: 'apply.failed', at: '2020-01-01T00:00:00.000Z' }));
-      let code = 0;
-      try {
-        execFileSync(process.execPath, [helper, '--pending', pendingFile], { stdio: 'ignore' });
-      } catch (e) { code = e.status ?? 1; }
-      return { target, stateDir, pendingFile, code };
+      const result = spawnSync(process.execPath, [helper, '--pending', pendingFile], { encoding: 'utf8' });
+      if (result.error) throw result.error;
+      return { target, stateDir, pendingFile, code: result.status, output: (result.stdout + result.stderr).trim() };
     };
 
     const bad = runHelper('verify-mismatch', '9.9.8', '9.9.9');
@@ -497,16 +501,21 @@ try {
     ok(fs.existsSync(`${bad.pendingFile}.failed`), '助手：写 .failed 证据');
     const jf = JSON.parse(fs.readFileSync(`${bad.pendingFile}.failed`, 'utf8'));
     ok(jf.code === 'verify.version-mismatch', '助手：code=verify.version-mismatch', String(jf.code));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(bad.target, 'package.json'), 'utf8')).version,
+      '9.9.8', '应在暂存版本实际复制后验证版本');
     ok(!fs.existsSync(bad.pendingFile), '助手：失败后删掉 pending（.failed 才是唯一真相）');
 
     const okRun = runHelper('verify-ok', '9.9.9', '9.9.9', { staleFailed: true });
-    ok(okRun.code === 0, '助手：版本一致时成功退出', String(okRun.code));
+    assert.equal(okRun.code, 0, `助手：版本一致时应成功退出\n${okRun.output}`);
     const applied = fs.readdirSync(path.join(okRun.stateDir, 'updates-applied')).filter((f) => f.endsWith('.json'));
     ok(applied.length === 1, '助手：写应用记录');
     const rec = JSON.parse(fs.readFileSync(path.join(okRun.stateDir, 'updates-applied', applied[0]), 'utf8'));
     ok(rec.verified === true && rec.version === '9.9.9', '助手：记录带 verified 与版本', JSON.stringify(rec));
     ok(fs.existsSync(path.join(okRun.target, '.installed-manifest.json')), '助手：写入安装清单副本');
     ok(!fs.existsSync(`${okRun.pendingFile}.failed`), '助手：成功后清掉旧 .failed（不会永远显示旧失败）');
+    assert.equal(fs.readFileSync(path.join(okRun.target, 'config.json'), 'utf8'), 'user config');
+    assert.equal(fs.readFileSync(path.join(okRun.target, 'local-notes.txt'), 'utf8'), 'user file');
+    assert.equal(fs.existsSync(path.join(okRun.target, 'state')), false);
   }
 
   // 5.55) 未知 kind：结构化失败，不默认当 zip

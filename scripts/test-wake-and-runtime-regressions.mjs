@@ -137,7 +137,6 @@ console.log('## 8. 回合形态 / 峰时 / 等待方式（接线 + 默认值）'
   ok(ui.includes('socialV2.wait.mode'), '设置页有等待方式开关')
   ok(ui.includes('applyPreset(') && ui.includes('套用「省钱」'), '花费页有三档省钱预设')
   ok(ui.includes('SAVE_TOKEN_FIELDS') && ui.includes('将改') && ui.includes('应用改动'), '预设展开后可看到改动项并直接编辑')
-  ok(ui.includes('persona.mode') && ui.includes('人格卡拆分注入'), '省钱预设包含人格卡拆分，且弹窗有说明')
   ok(ui.includes('安装任务') && ui.includes('qbw-meter') && ui.includes('progress'), 'Embedding 安装进度面板在通用区且带百分比')
   ok(ui.includes('asset?.size') && ui.includes('安装包'), '检查更新时显示安装包大小')
   ok(/indeterminate: !dl \|\| dl\.percent == null/.test(ui), '更新有百分比时不再使用跑马灯')
@@ -188,7 +187,7 @@ console.log('## 11. 交付位置：省钱入口必须在 Token 额度页最上�
   ok(ui.includes('打开省钱清单'), '入口是一个明确的按钮')
 }
 
-console.log('## 12. 成本标签 / 重启标记 / 每会话额度 / 表情频率 / 搜索框')
+console.log('## 12. 成本标签 / 重启标记 / 每会话额度 / 搜索框')
 {
   const ui = read('plugins/surfcore/lib/client.js')
   const bridge = read('src/bridge.js')
@@ -200,17 +199,12 @@ console.log('## 12. 成本标签 / 重启标记 / 每会话额度 / 表情频率
   ok(ui.includes('^socialV2\\.tools\\.'), '工具开关自动带"重启"标记（工具表在 DSH 启动时固化）')
   ok(ui.includes('badge: f.badge'), '字段渲染会把 badge 传下去')
 
-  ok(ui.includes('socialV2.sticker.matchEveryNWakes'), '设置页有表情推荐频率')
   ok(ui.includes('socialV2.tokenGuard.perGroupEnabled'), '设置页有每会话额度开关')
   ok(ui.includes('socialV2.tokenGuard.perGroupDailyCostCNY'), '设置页有每会话每日上限')
 
-  ok(bridge.includes('function stickerMatchDueV2('), '桥接有表情推荐频率闸门')
-  ok(bridge.includes('stickerMatchDueV2(key) ? stickerMatchFor(messages)'), 'unread 路径接了频率闸门')
-  ok(bridge.includes('stickerMatchDueV2(key) ? stickerMatchFor(newMessages)'), 'wait 路径接了频率闸门')
   ok(bridge.includes('function perGroupSpentToday('), '桥接有按会话当日花费查询（带缓存）')
   ok(bridge.includes('per-group-budget'), '超每会话额度会结构化拒绝唤醒')
 
-  ok(example.socialV2?.sticker?.matchEveryNWakes === 1, '示例配置：表情推荐默认每次都带')
   ok(example.socialV2?.tokenGuard?.perGroupEnabled === false, '示例配置：每会话额度默认关')
   ok(example.socialV2?.tokenGuard?.perGroupDailyCostCNY === 0, '示例配置：每会话上限默认 0')
 

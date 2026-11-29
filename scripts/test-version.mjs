@@ -1,6 +1,6 @@
 // 版本一致性回归：防止"改了一处忘了另一处"。
 //
-// 规则见 docs/guides/VERSIONS.md：
+// 规则见 docs/manuals/VERSIONS.md：
 //   1. 版本号只在根 package.json；插件那份必须一致；
 //   2. 代码里不许硬编码版本（index.js 从 package.json 读）；
 //   3. CHANGELOG 必须有当前版本的小节；
