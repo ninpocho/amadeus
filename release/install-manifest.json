@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "version": "0.8.9",
   "source": "git:HEAD",
-  "generatedAt": "2026-11-29T12:02:50.992Z",
+  "generatedAt": "2026-11-29T12:07:39.584Z",
   "files": {
     ".github/workflows/ci.yml": "aef235fabcbf347f299df6487f208c64dd35643e1561a37163a6ffc1e16cb1e9",
     ".gitignore": "7999eeae654e6f1e9fd6565ea48496ffd32b2f5fbf657ac8e03f5c659e8584cd",
@@ -144,7 +144,7 @@
     "plugins/surfcore/scripts/test-updates.mjs": "6cef8039797335a1f5d19652ce70c379598f1bc4c516e85527fd0a55296fa6b0",
     "plugins/surfcore/scripts/test-voice-flatten.mjs": "a534e8d79d6f9758e59bbf4f3d86bea606f253ad2d777c796f59abf6ddfd0bd9",
     "plugins/surfcore/scripts/test-voice-health.mjs": "dbe63b8cdb7409d35079d9211d21c9ef72d583ddfdf1a1769436980b7449a8cb",
-    "plugins/surfcore/scripts/test-voice-progress-instance.mjs": "e9f0116d1a35a6eab7e307d789c0146c49d9e6d6665622ff3efe6517dac0681a",
+    "plugins/surfcore/scripts/test-voice-progress-instance.mjs": "fe9362a3fb1bdbf41db6d1d4f563569b59435c07c8497c2989f52313e0acc858",
     "plugins/surfcore/scripts/ui-inspect.mjs": "ac3724832de8f87e9313cc942c6db7bd2c7d699e046b3f8aac2d695e46fd50b4",
     "plugins/surfcore/scripts/ui-purpose.mjs": "009472d85fe1524a073e7cae7b4731d9f79b6f840b359a42396d4320e91f6539",
     "plugins/surfcore/scripts/ui-settings-editable.mjs": "85e0a8c6fd34d6c5f65f84cc8e15b92e0dce22e2d42a8c033571580a6a7c3c5a",
