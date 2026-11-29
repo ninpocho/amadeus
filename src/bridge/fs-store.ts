@@ -59,3 +59,43 @@ export function atomicWriteText(file: string, text: string) {
 export function atomicWriteJson(file: string, value: unknown) {
   atomicWriteText(file, JSON.stringify(value, null, 2) + '\n');
 }
+
+type LoadIssue = { kind: 'read' | 'parse'; error: unknown };
+
+export function createJsonStore<T>({
+  file, defaultValue, normalize,
+}: {
+  file: string;
+  defaultValue: () => T;
+  normalize: (value: unknown) => T;
+}) {
+  let writable = true;
+
+  function degrade(kind: LoadIssue['kind'], error: unknown) {
+    writable = false;
+    return { value: defaultValue(), issue: { kind, error } };
+  }
+
+  return {
+    load(): { value: T; issue?: LoadIssue } {
+      let text;
+      try {
+        text = fs.readFileSync(file, 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { value: defaultValue() };
+        return degrade('read', error);
+      }
+      if (!text.trim()) return { value: defaultValue() };
+      try {
+        return { value: normalize(parseJson(text)) };
+      } catch (error) {
+        return degrade('parse', error);
+      }
+    },
+    save(value: T) {
+      if (!writable) return false;
+      atomicWriteJson(file, value);
+      return true;
+    },
+  };
+}

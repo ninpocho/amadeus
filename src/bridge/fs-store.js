@@ -63,3 +63,37 @@ export function atomicWriteText(file, text) {
 export function atomicWriteJson(file, value) {
     atomicWriteText(file, JSON.stringify(value, null, 2) + '\n');
 }
+export function createJsonStore({ file, defaultValue, normalize, }) {
+    let writable = true;
+    function degrade(kind, error) {
+        writable = false;
+        return { value: defaultValue(), issue: { kind, error } };
+    }
+    return {
+        load() {
+            let text;
+            try {
+                text = fs.readFileSync(file, 'utf8');
+            }
+            catch (error) {
+                if (error?.code === 'ENOENT')
+                    return { value: defaultValue() };
+                return degrade('read', error);
+            }
+            if (!text.trim())
+                return { value: defaultValue() };
+            try {
+                return { value: normalize(parseJson(text)) };
+            }
+            catch (error) {
+                return degrade('parse', error);
+            }
+        },
+        save(value) {
+            if (!writable)
+                return false;
+            atomicWriteJson(file, value);
+            return true;
+        },
+    };
+}

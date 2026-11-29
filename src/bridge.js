@@ -21,7 +21,7 @@ import { runDshEventStream } from './bridge/dsh-event-stream.js';
 import { createLearnerTurns } from './bridge/learner-turns.js';
 import { createTurnCompletion } from './bridge/turn-completion.js';
 import { createTurnTracker } from './bridge/turn-tracker.js';
-import { readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText } from './bridge/fs-store.js';
+import { readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText, createJsonStore } from './bridge/fs-store.js';
 import { NodeApiClient, unwrap, createTurnCollector, discoverDshLaunchToken } from './dsh-client.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 import { SENSITIVE_RE, SECRET_TOKEN_RE } from './sensitive.js';
@@ -1050,47 +1050,30 @@ function loadConfig() {
 }
 
 // ── 状态持久化（QQ 会话 ↔ DSH 会话映射） ─────────────────────────────────────
-let state = { sessions: {} };
-// sessions.json 读不动/读坏时必须**大声失败**，不能静默回落成空映射：
-// 那会让每个 QQ 会话都拿到一个全新的 DSH 会话（上下文全丢），而紧接着的
-// saveState() 会把这份空映射原子写回磁盘 —— 一次截断/占用/写满就变成永久丢失。
-// 与黑话库一样走「只读不写」降级：保留原文件，等人来处理。
-let stateWritable = true;
+const defaultSessionState = () => ({ sessions: {}, sessionPolicies: {} });
+const sessionStore = createJsonStore({
+  file: STATE_FILE,
+  defaultValue: defaultSessionState,
+  normalize(loaded) {
+    const state = loaded?.sessions && typeof loaded.sessions === 'object' ? loaded : defaultSessionState();
+    if (!state.sessionPolicies || typeof state.sessionPolicies !== 'object' || Array.isArray(state.sessionPolicies)) state.sessionPolicies = {};
+    delete state.groupPersonaSessions;
+    return state;
+  },
+});
+
+let state = defaultSessionState();
 function loadState() {
-  let raw;
-  try {
-    raw = fs.readFileSync(STATE_FILE, 'utf8');
-  } catch (error) {
-    state = { sessions: {}, sessionPolicies: {} };
-    if (error?.code !== 'ENOENT') {
-      stateWritable = false;
-      log(`⚠️ sessions.json 读取失败，已降级为「只读不写」（不会覆盖原文件）：${error?.message ?? error}`);
-    }
-    return;
+  const { value, issue } = sessionStore.load();
+  state = value;
+  if (issue?.kind === 'read') {
+    log(`⚠️ sessions.json 读取失败，已降级为「只读不写」（不会覆盖原文件）：${issue.error?.message ?? issue.error}`);
+  } else if (issue?.kind === 'parse') {
+    log(`⚠️ sessions.json 内容损坏，已降级为「只读不写」（不会覆盖原文件，请先备份再修复）：${issue.error?.message ?? issue.error}`);
   }
-  let loaded = null;
-  if (raw.trim() !== '') {
-    try {
-      const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
-      loaded = JSON.parse(text);
-    } catch (error) {
-      state = { sessions: {}, sessionPolicies: {} };
-      stateWritable = false;
-      log(`⚠️ sessions.json 内容损坏，已降级为「只读不写」（不会覆盖原文件，请先备份再修复）：${error?.message ?? error}`);
-      return;
-    }
-  }
-  if (loaded && loaded.sessions && typeof loaded.sessions === 'object') state = loaded;
-  else state = { sessions: {} };
-  if (!state.sessionPolicies || typeof state.sessionPolicies !== 'object' || Array.isArray(state.sessionPolicies)) state.sessionPolicies = {};
-  delete state.groupPersonaSessions;
 }
 function saveState() {
-  // 统一走原子写：固定 `.tmp` 名 + 无 mode 的手写版本会在外部进程（杀软/备份）
-  // 占住 sessions.json.tmp 时抛 EPERM，且写出的文件权限与其它 state 文件不一致。
-  if (!stateWritable) return false; // 见 loadState：读失败/损坏时绝不回写
-  atomicWriteJson(STATE_FILE, state);
-  return true;
+  return sessionStore.save(state);
 }
 
 // ── 单实例锁 ─────────────────────────────────────────────────────────────────

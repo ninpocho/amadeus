@@ -366,7 +366,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   const storeSource = fs.readFileSync(path.join(root, 'src/bridge/fs-store.js'), 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${storeSource}\nreturn {
-    readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText,
+    readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText, createJsonStore,
   }; })());`, context);
   vm.runInContext(source + '\nglobalThis.auditReady = main();', context);
   const bridge = await context.auditReady;
