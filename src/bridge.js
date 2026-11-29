@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { extractPresetPrefix, presetPromptBlockers, presetPromptWarnings, renderPresetPromptYaml } from './preset-prompt.js';
-import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport } from './role-card.js';
+import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport } from './persona/card.js';
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
 import { createDshEventHandler } from './bridge/dsh-event-handler.js';
@@ -104,9 +104,9 @@ import {
 } from './vector-memory.js';
 import {
   activeMemoryPaths, activePersonaFile, characterPaths, readCurrentCharacter,
-  readPersonaLayerText,
+  readPersonaScene,
 } from './character-persona.js';
-import { createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName } from './bridge/persona-prompt.js';
+import { createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName } from './persona/prompt.js';
 import { isHardDirectWakeReason, hasStrictDirectUnread } from './wake-policy.js';
 import { DEFAULT_GROUP_POLICY, normalizeGroupPolicy, groupTier } from './group-policy.js';
 import { buildContextSnapshot, DEFAULT_SNAPSHOT_CAPS } from './context-snapshot.js';
@@ -5229,7 +5229,7 @@ async function main() {
           }
           const isGroup = conversationChannel(key) === 'group';
           const roleState = readRoleState();
-          const roleLine = roleState.role ? `【当前角色】${roleState.role}（完整角色卡请调用 qq_get_prompt 查看）\n\n` : '';
+          const roleLine = roleState.role ? `【当前角色】${roleState.role}（人格提示可调用 qq_get_prompt 查看）\n\n` : '';
           // 二代必须带会话令牌，否则 AI 调用任何 MCP 状态/发送工具都会被拒。
           let tokenLine = '';
           if (isGroup) {
@@ -5593,12 +5593,10 @@ async function main() {
               const profile = groupProfile(key, getSocialV2State(key));
               return { key, kind: 'group', name: profile.name || '', memberCount: Number(profile.memberCount) || 0 };
             })(),
-            role: (() => {
-              const personaMode = url.searchParams.get('mode') === 'full'
-                ? 'full'
-                : personaPrompt.defaultMode();
-              return { name: roleState.role ?? null, mode: personaMode, hint: conversationChannel(key) === 'group' ? currentRoleHintV2(key, personaMode) : currentRoleHint(key, personaMode) };
-            })(),
+            role: {
+              name: roleState.role ?? null,
+              hint: conversationChannel(key) === 'group' ? currentRoleHintV2(key) : currentRoleHint(key),
+            },
             memoryCard: memoryMode() === 'vector' ? '' : memoryCardPromptBlock(key),
             memoryMode: memoryMode(),
             memoryHint: memoryMode() === 'vector'
@@ -10273,7 +10271,7 @@ async function main() {
 
   function purposeContextBlocks(key = '') {
     const roleState = readRoleState();
-    const roleLine = roleState.role ? `【当前角色】${roleState.role}（完整角色卡请调用 qq_get_prompt 查看）` : '';
+    const roleLine = roleState.role ? `【当前角色】${roleState.role}（人格提示可调用 qq_get_prompt 查看）` : '';
     const identityLine = selfIdentityTextV2();
     const adminText = adminPromptLine(true);
     const personaText = personaPrompt.forPurpose();
@@ -10985,7 +10983,7 @@ async function main() {
       } catch {}
     }
     if (opts.ownerMessage) {
-      const hint = currentRoleHint(key, undefined, { skipMemory: state.freshOwner === key });
+      const hint = currentRoleHint(key, { skipMemory: state.freshOwner === key });
       if (hint) promptText = hint + '\n\n' + promptText;
     }
     let content = [{ type: 'text', text: withSlangContext(promptText) }];
@@ -11258,8 +11256,7 @@ async function main() {
   }
 
   const personaPrompt = createPersonaPrompt({
-    rolesDir: ROLES_DIR, roleStateFile: ROLE_STATE_FILE, readRoleState, activePersonaFile, readPersonaLayerText,
-    readInjectionMode: () => readJsonSafe(path.join(SURFCORE_DIR, 'config.json'), {})?.persona?.mode,
+    rolesDir: ROLES_DIR, roleStateFile: ROLE_STATE_FILE, readRoleState, activePersonaFile, readScene: readPersonaScene,
     getIdentity() {
       // 人格身份只使用主人称呼，QQ 号随发言者或管理员规则按通道组装。
       let owner = '主人';
@@ -11269,17 +11266,16 @@ async function main() {
     getMaxChars: () => roleInjectMaxChars,
   });
 
-  function currentRoleHint(key = '', personaMode, { skipMemory = false } = {}) {
-    const card = personaPrompt.render('v1', key, personaMode);
+  function currentRoleHint(key = '', { skipMemory = false } = {}) {
+    const card = personaPrompt.render('v1', key);
     const admin = adminPromptLine(false);
     const memory = skipMemory ? '' : memoryCardPromptBlock(key);
     return [card, admin, memory, voiceStatusLine()].filter(Boolean).join('\n\n');
   }
 
-  function currentRoleHintV2(key = '', personaMode) {
-    const card = personaPrompt.render('v2', key, personaMode);
-    const hint = [card, adminPromptLine(false), memoryCardPromptBlock(key), voiceStatusLine()].filter(Boolean).join('\n\n');
-    return formatGroupPersonaHint(hint);
+  function currentRoleHintV2(key = '') {
+    const card = formatGroupPersonaHint(personaPrompt.render('v2', key));
+    return [card, adminPromptLine(false), memoryCardPromptBlock(key), voiceStatusLine()].filter(Boolean).join('\n\n');
   }
 
   // 检测二代发送内容里“中文之间用空格”的不自然写法，用于给 AI 返回软提醒。
@@ -12083,10 +12079,10 @@ async function main() {
     }
     if (!card) {
       // 没有卡（角色名为空 / 文件读不到）时保持旧行为，至少给个指针。
-      return roleState.role ? `【当前角色】${roleState.role}（完整角色卡请调用 qq_get_prompt 查看）\n\n` : '';
+      return roleState.role ? `【当前角色】${roleState.role}（人格提示可调用 qq_get_prompt 查看）\n\n` : '';
     }
     const name = roleState.role || '（未命名角色）';
-    return `【当前角色】${name}\n${card}\n（完整角色卡 / 场景语气 / 推荐值 / 可用工具：可调用 qq_get_prompt 查看）\n\n`;
+    return `【当前角色】${name}\n${card}\n（人格提示、推荐值和可用工具可调用 qq_get_prompt 查看）\n\n`;
   }
 
   function buildWakePromptV2(key, reason, vectorBlock = '') {

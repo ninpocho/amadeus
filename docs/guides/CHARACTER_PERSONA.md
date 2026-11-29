@@ -13,10 +13,7 @@
 ├── index.json                   # 角色列表
 └── <id>/
     ├── character.json           # 清单（名字、personaMeta、创建/更新时间）
-    ├── persona.md               # 人格卡核心
-    ├── persona.full.md          # 可选：整卡注入版
-    ├── persona.tone.md          # 可选：语气层
-    ├── persona.daily.md         # 可选：日常层
+    ├── persona.md               # 人格主卡
     ├── persona.scenes/          # 可选：分场景补充
     │   ├── qq-group.md
     │   └── qq-private.md
@@ -35,9 +32,9 @@
         └── manual-*/            # 手动（保留最近 20 份）
 ```
 
-场景只有两种：`qq-group`（QQ 群聊）、`qq-private`（QQ 私聊）。人格卡分层是**可选**的：没有分层文件时只用 `persona.md`。
+在角色页编辑一份 `persona.md`，写入身份、性格、长期关系和通用语气。`qq-group` 和 `qq-private` 是可选的场景补充，各自随对应会话的主卡一起使用。
 
-QQ 桥接在投递主人私聊和构造群聊唤醒时，按会话场景取用人格卡。`qq_get_prompt` 共用人格组装逻辑，并支持请求整卡。桥接按模式筛选小节，再应用 `role.maxInjectChars` 的字符预算。未启用角色包时，桥接会按 `state/current-role.json` 选择 `roles/` 里的旧版人格文件。
+QQ 桥接在投递主人私聊和构造群聊唤醒时，加入身份底座、主卡和对应场景。`qq_get_prompt` 共用人格组装逻辑。桥接按仿真模式筛选小节，再应用 `role.maxInjectChars` 的字符预算。未启用角色包时，桥接按 `state/current-role.json` 选择 `roles/` 里的人格文件。
 
 **为什么不把全部内容塞进一个字面意义的单文件**：全量记忆默认上限 10GB，且是 append-only JSONL；
 单 JSON 每次保存都要整份重写，迟早写坏。需要单文件时请用目录包导出（以后加 zip 导出）。
@@ -72,7 +69,7 @@ QQ 桥接在投递主人私聊和构造群聊唤醒时，按会话场景取用�
 
 | 数据 | 隔离 | 说明 |
 | --- | --- | --- |
-| 人格卡（含分层/场景） | ✅ 按角色 | `persona.md` / `persona.*.md` / `persona.scenes/` |
+| 人格主卡与场景补充 | ✅ 按角色 | `persona.md` / `persona.scenes/` |
 | 衰减/全量记忆 | ✅ 按角色 | `memory/`；QQ 注入块由当前角色生成 |
 | QQ 记忆 inbox | ✅ 按角色 | 桥接启动时解析当前角色路径 |
 | 平台运行状态 | ✅ 按角色 | `state/`；快照与迁移会带上 |
@@ -89,9 +86,9 @@ QQ 桥接在投递主人私聊和构造群聊唤醒时，按会话场景取用�
 - **自动存档**：启动 10 秒后 + 每 6 小时检查一次；每天最多一份 `auto-YYYY-MM-DD`。
 - **12 个自动槽**：`before-switch` + 180 / 90 / 60 / 30 / 15 / 10 / 7 / 5 / 3 / 2 / 1 天。
   每次自动检查时，按快照时间就近保留这 11 个年龄档 + 切换前槽；多余自动档删除。
-- **快照内容**：清单 `character.json`、人格卡（含分层/场景）、衰减记忆卡与注入块、`state/` 运行状态；
+- **快照内容**包括 `character.json`、人格主卡与场景、衰减记忆卡与注入块，以及 `state/` 运行状态。
   全量记忆 JSONL 用**硬链接**（同一卷），不复制 10GB。
-- **回档**：先给当前状态拍 `pre-restore-*`，再覆盖 `persona.md` / 分层 / 场景、衰减卡与注入块、`state/`；
+- **回档**会先给当前状态拍 `pre-restore-*`，再恢复人格主卡与场景、衰减卡与注入块以及 `state/`。
   全量记忆 JSONL **不截断**（append-only，回档不删后来真正发生过的记忆），连 stats 都不回退。
   回档后 `epoch +1`；桥接在跑时会被重启（读回档后的角色/记忆）。
 

@@ -1,16 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { GEN1_ROLE_LINE_RE, selectRoleText } from '../role-card.js';
-import { buildPersonaIdentity, personaNameFromCard } from '../persona-identity.js';
-import { composePersonaLayers, personaSceneFromKey } from '../persona-layers.js';
+import { GEN1_ROLE_LINE_RE, selectRoleText } from './card.js';
+import { buildPersonaIdentity, personaNameFromCard } from './identity.js';
+import { composePersonaPrompt, personaSceneFromKey } from './composition.js';
 
 export function sanitizeRoleName(name) {
   return String(name ?? '').replace(/[^\w\u4e00-\u9fff-]/g, '');
 }
 
 export function createPersonaPrompt({
-  rolesDir, roleStateFile, readRoleState, activePersonaFile, readPersonaLayerText,
-  readInjectionMode, getIdentity, getMaxChars,
+  rolesDir, roleStateFile, readRoleState, activePersonaFile, readScene, getIdentity, getMaxChars,
 }) {
   let roleHintCache = { key: '', raw: '' };
   // 原始人格卡（按 mtime 缓存，不截断）。
@@ -48,42 +47,17 @@ export function createPersonaPrompt({
     }
   }
 
-  function defaultMode() {
-    return readInjectionMode() === 'split' ? 'tone' : 'full';
-  }
-
-  function render(mode, key, personaMode = defaultMode()) {
-    const split = personaMode === 'tone';
-    const core = split ? roleRawContent() : (readPersonaLayerText('full') || roleRawContent());
+  function render(mode, key) {
+    const core = roleRawContent();
     const sceneId = personaSceneFromKey(key);
-    const scene = split && sceneId ? readPersonaLayerText('scene', sceneId) : '';
-    const daily = split ? readPersonaLayerText('daily') : '';
-    const tone = split ? readPersonaLayerText('tone') : '';
+    const scene = sceneId ? readScene(sceneId) : '';
     const { owner, fallbackName } = getIdentity();
-    const name = personaNameFromCard(roleRawContent(), fallbackName);
+    const name = personaNameFromCard(core, fallbackName);
     const identity = buildPersonaIdentity({ name, owner });
-    return composePersonaLayers({
-      core, scene, daily, tone, identity, personaMode, mode, maxChars: getMaxChars(), sceneId,
-    }).text;
+    return composePersonaPrompt({ core, scene, identity, mode, maxChars: getMaxChars(), sceneId });
   }
 
-  function forPurpose() {
-    let core = '';
-    const file = activePersonaFile();
-    if (file) {
-      try { core = fs.readFileSync(file, 'utf8').trim(); } catch {}
-    }
-    // 目的机制沿用主卡和语气层，适配旧文件布局。
-    if (!core) {
-      try { core = String(roleRawContent() ?? '').trim(); } catch {}
-    }
-    const coreText = selectRoleText(core, 'v2');
-    const toneText = selectRoleText(readPersonaLayerText('tone'), 'v2');
-    // 目的/主动搭话也要带语气层；tone 与 core 相同则只留一份。
-    return [...new Set([coreText, toneText].filter(Boolean))].join('\n\n');
-  }
-
-  return { defaultMode, render, forPurpose };
+  return { render, forPurpose: () => selectRoleText(roleRawContent(), 'v2') };
 }
 
 export function isCjkLikeChar(ch) {
@@ -136,7 +110,7 @@ export function formatGroupPersonaHint(raw) {
       kept.push(line.replace(/（空格代表前后分两条消息回答）/, '（示例中已用逗号表示停顿；想分多条请用数组）'));
       continue;
     }
-    if (inExampleSection && /^##\s/.test(line)) {
+    if (inExampleSection && /^(?:##\s|【场景人格)/.test(line)) {
       inExampleSection = false;
     }
     if (inExampleSection) {

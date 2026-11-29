@@ -3003,7 +3003,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       ["主动搭话 / 目的机制", "频率和每日上限直接决定钱包；不需要就关", "目的页"],
       ["黑话学习", "后台会定期跑模型；关掉或拉长冷却更省", "QQ 页 · 黑话学习"],
       ["表情包注入条数", "每轮都随提示词发一遍", "QQ 页 · 表情包"],
-      ["人格卡拆分注入", "整卡完整但费 token；拆分省 token，但人格可能不完整", "角色页 · 人格注入方式"],
     ];
 
     const SAVE_TOKEN_PRESETS = {
@@ -3015,7 +3014,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["socialV2.sticker.promptMaxStickers", 4],
         ["socialV2.proactive.enabled", false],
         ["socialV2.cost.peakOffload", true],
-        ["persona.mode", "split"],
       ],
       均衡: [
         ["socialV2.context.wakeMaxChars", 6000],
@@ -3025,7 +3023,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["socialV2.sticker.promptMaxStickers", 8],
         ["socialV2.proactive.enabled", true],
         ["socialV2.cost.peakOffload", true],
-        ["persona.mode", "split"],
       ],
       活跃: [
         ["socialV2.context.wakeMaxChars", 8000],
@@ -3035,7 +3032,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         ["socialV2.sticker.promptMaxStickers", 12],
         ["socialV2.proactive.enabled", true],
         ["socialV2.cost.peakOffload", false],
-        ["persona.mode", "full"],
       ],
     };
 
@@ -3047,7 +3043,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       { path: "socialV2.sticker.promptMaxStickers", label: "表情包注入条数", type: "number", min: 0, max: 30, step: 1, unit: "条", hint: "每轮随提示词带几条；0 = 不带", where: "QQ 页 · 表情包" },
       { path: "socialV2.proactive.enabled", label: "主动搭话", type: "bool", hint: "她主动找话题的次数；关掉最省", where: "目的页" },
       { path: "socialV2.cost.peakOffload", label: "峰时顺延", type: "bool", hint: "价格 ×2 的时段不跑后台任务", where: "QQ 页 · 回合形态与成本" },
-      { path: "persona.mode", label: "人格注入方式", type: "select", options: [["full", "整卡（完整，费 token）"], ["split", "拆分（省 token，可能不完整）"]], hint: "拆分用核心/语气/场景/日常；整卡用整份人格卡", where: "角色页 · 人格注入方式" },
     ];
 
     /** 省钱清单弹窗：额度页最上方；三档预设先把目标值填进可编辑表，再统一写入。 */
@@ -3374,224 +3369,67 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
     // ── 人格编辑器 ─────────────────────────────────────────────────────────
     function PersonaEditor({ busy, setBusy, toast, unified, setUnified }) {
       const [data, setData] = useState(null);
-      const [draft, setDraft] = useState({ full: "", core: "", tone: "", daily: "", scenes: {} });
-      const [tab, setTab] = useState("full");
-      const [split, setSplit] = useState(null);
-      const [scene, setScene] = useState("qq-group");
+      const [draft, setDraft] = useState({});
       const [err, setErr] = useState("");
-      const sceneLabels = data?.sceneLabels ?? { "qq-group": "QQ 群聊", "qq-private": "QQ 私聊" };
-      const layerPath = (key) => key === "scene"
-        ? data?.layers?.scenes?.[scene]?.path
-        : data?.layers?.[key]?.path;
       const load = useCallback(async () => {
         try {
           const r = await api("/persona");
-          const layers = r.layers ?? {};
           setData(r);
-          setDraft({
-            full: layers.full?.text ?? r.text ?? "",
-            core: layers.core?.text ?? r.text ?? "",
-            tone: layers.tone?.text ?? "",
-            daily: layers.daily?.text ?? "",
-            scenes: layers.scenes ?? {},
-          });
-          setSplit(null);
+          setDraft({ core: r.text, ...Object.fromEntries(Object.entries(r.scenes ?? {}).map(([id, value]) => [id, value.text])) });
           setErr("");
-        } catch (e) { setErr(e.message); }
+        } catch (error) { setErr(error.message); }
       }, []);
       useEffect(() => { load(); }, [load]);
-      const sceneText = draft.scenes?.[scene]?.text ?? "";
-      const setLayer = (key, value) => setDraft((prev) => key === "scene"
-        ? { ...prev, scenes: { ...prev.scenes, [scene]: { ...(prev.scenes?.[scene] ?? {}), text: value } } }
-        : { ...prev, [key]: value });
-      const saveAll = async () => {
+      const save = async (key) => {
         setBusy("persona-save");
         setErr("");
-        const failures = [];
-        // 只写「有内容」或「原本有内容、被用户清空」的层：
-        // 以前 tone 永远为空也会发，服务端又没 tone 分支 → 被写进 persona.md，
-        // 点一次「保存全部」就把人格核心覆盖掉（2026-10-31 用户反馈）。
-        const origTone = data?.layers?.tone?.text ?? "";
-        const origDaily = data?.layers?.daily?.text ?? "";
-        const origScene = data?.layers?.scenes?.[scene]?.text ?? "";
-        const jobs = [["core", "core", draft.core]];
-        if (String(draft.tone || "").trim() || String(origTone).trim()) jobs.push(["tone", "tone", draft.tone]);
-        if (String(draft.daily || "").trim() || String(origDaily).trim()) jobs.push(["daily", "daily", draft.daily]);
-        if (String(sceneText || "").trim() || String(origScene).trim()) jobs.push(["scene", "scene", sceneText]);
-        for (const [layer, label, text] of jobs) {
-          try {
-            await api("/persona", { method: "POST", body: { layer, scene: layer === "scene" ? scene : "", text } });
-          } catch (e) {
-            failures.push(`${label}：${e.message}${e.hint ? "（" + e.hint + "）" : ""}`);
-          }
-        }
         try {
-          if (failures.length) toast("✗ 保存失败：" + failures.join("；"));
-          else toast("✓ 四层已保存");
-          await load();
-        } finally { setBusy(""); }
-      };
-      const saveFull = async () => {
-        if (String(draft.full || "").trim().length < 50) {
-          toast("✗ 整卡至少写 50 字；内容太少会被拒绝保存");
-          return;
-        }
-        setBusy("persona-save-full");
-        setErr("");
-        try {
-          await api("/persona", { method: "POST", body: { layer: "full", text: draft.full } });
-          toast("✓ 整卡已保存；它只在「整卡注入」通道里生效");
-          await load();
-        } catch (e) {
-          const message = `✗ 整卡保存失败：${e.message}${e.hint ? `（${e.hint}）` : ""}`;
-          setErr(message);
-          toast(message);
-        } finally { setBusy(""); }
-      };
-      const mode = unified?.persona?.mode === "split" ? "split" : "full";
-      const setMode = (next) => setUnified(["persona", "mode"], next);
-      const classify = async () => {
-        setBusy("persona-classify");
-        setErr("");
-        const source = [
-          draft.core,
-          draft.tone,
-          draft.daily,
-          ...Object.values(draft.scenes ?? {}).map((scene) => scene?.text),
-        ].map((part) => String(part ?? "").trim()).filter(Boolean).join("\n\n");
-        if (!source) {
-          const message = "✗ 先写一点人格内容（核心/语气/日常/场景）再拆分";
-          setErr(message);
-          toast(message);
-          setBusy("");
-          return;
-        }
-        try {
-          const r = await api("/persona/classify", { method: "POST", body: { text: source } });
-          setSplit(r.drafts ?? null);
-          toast("✓ 已生成拆分草稿；还没有保存，请检查后再应用");
-        } catch (e) {
-          const message = "✗ " + e.message + (e.hint ? "；" + e.hint : "");
-          setErr(message);
-          toast(message);
-        } finally { setBusy(""); }
-      };
-      const applySplit = () => {
-        if (!split) return;
-        setDraft((prev) => {
-          const nextScenes = { ...(prev.scenes ?? {}) };
-          for (const [k, v] of Object.entries(split.scenes ?? {})) {
-            if (!String(v || "").trim()) continue;
-            nextScenes[k] = { ...(nextScenes[k] ?? {}), text: String(v) };
-          }
-          return {
-            core: split.core || prev.core,
-            tone: split.tone || prev.tone,
-            daily: split.daily || prev.daily,
-            scenes: nextScenes,
-          };
-        });
-        setSplit(null);
-        toast("✓ 草稿已填入编辑区；还没有保存，点「保存全部」");
+          const body = key === "core" ? { layer: "core", text: draft[key] } : { layer: "scene", scene: key, text: draft[key] };
+          await api("/persona", { method: "POST", body });
+          setData((prev) => key === "core"
+            ? { ...prev, text: draft[key] }
+            : { ...prev, scenes: { ...prev.scenes, [key]: { ...prev.scenes[key], text: draft[key] } } });
+          toast("✓ 已保存");
+        } catch (error) { setErr(error.message); }
+        finally { setBusy(""); }
       };
       const restore = async (name) => {
         setBusy("persona-restore");
-        try { await api("/persona", { method: "POST", body: { action: "restore", name } }); toast("✓ 已从备份恢复"); await load(); }
-        catch (e) { toast("✗ " + e.message + (e.hint ? "；" + e.hint : "")); } finally { setBusy(""); }
+        try {
+          const restored = await api("/persona", { method: "POST", body: { action: "restore", name } });
+          const key = restored.target === data.path ? "core" : Object.keys(data.scenes ?? {}).find((id) => data.scenes[id].path === restored.target);
+          if (key) {
+            setDraft((prev) => ({ ...prev, [key]: restored.text }));
+            setData((prev) => key === "core" ? { ...prev, text: restored.text }
+              : { ...prev, scenes: { ...prev.scenes, [key]: { ...prev.scenes[key], text: restored.text } } });
+          }
+          toast("✓ 已从备份恢复");
+        } catch (error) { setErr(error.message); }
+        finally { setBusy(""); }
       };
-      const box = (key, label, hint) => h("div", { className: "qbw-card", style: { marginBottom: "8px" } },
-        h("div", { className: "qbw-label" }, label, h("span", { className: "qbw-hint", style: { marginLeft: "8px" } }, ` · ${layerPath(key) || "未创建"} · ${(key === "scene" ? sceneText : draft[key] || "").length} 字`)),
-        h("div", { className: "qbw-hint", style: { marginBottom: "4px" } }, hint),
+      const box = (key, label, value, hint) => h("div", { key, className: "qbw-card", style: { marginBottom: "8px" } },
+        h("div", { className: "qbw-label" }, label),
+        h("div", { className: "qbw-hint" }, hint),
         h("textarea", {
-          className: "qbw-textarea card",
-          value: key === "scene" ? sceneText : (draft[key] ?? ""),
-          onChange: (e) => setLayer(key, e.target.value),
-          spellCheck: false,
-          placeholder: hint,
-        }));
-      const renderFullTab = () => h("div", null,
-        h("div", { className: "qbw-card", style: { marginTop: "8px" } },
-          h("div", { className: "qbw-label" }, "整个人格卡（整卡注入）"),
-          h("div", { className: "qbw-hint" }, "这份内容只在「整卡注入」通道生效；它和拆分核心是两份独立内容，互不同步。"),
-          h("textarea", {
-            className: "qbw-textarea card",
-            style: { minHeight: "420px" },
-            value: draft.full ?? "",
-            onChange: (e) => setLayer("full", e.target.value),
-            spellCheck: false,
-            placeholder: "写完整人格卡：身份、价值观、说话方式、场景差异都可以放在这里。",
-          })),
-        h("div", { className: "qbw-actions" },
-          h(Btn, { onClick: saveFull, disabled: !!busy }, busy === "persona-save-full" ? "保存中…" : "保存整卡"),
-          h(Btn, { kind: "qbw-btn2", onClick: load, disabled: !!busy }, "重新读取"),
-          h("span", { className: "qbw-hint" }, String((draft.full || "").length) + " 字")));
-
-      const renderSplitTab = () => h("div", null,
-        h("div", { className: "qbw-hint" }, "拆分模式：核心 + 语气 + 日常 + 场景，按平台只注入需要的层；省 token，但人格可能不如整卡完整。"),
-        h("div", { className: "qbw-hint", style: { margin: "6px 0" } },
-          "写法：", h("b", null, "核心"), " 写“我是谁/价值观/底线”；", h("b", null, "语气"), " 只写口癖、句子长短、称呼、标点；", h("b", null, "日常"), " 写近期心情/习惯；", h("b", null, "场景"), " 写平台差异。"),
-        h("div", { className: "qbw-actions", style: { marginBottom: "6px" } },
-          h(Btn, { onClick: saveAll, disabled: !!busy }, busy === "persona-save" ? "保存中…" : "保存全部"),
-          h(Btn, { kind: "qbw-btn2", onClick: classify, disabled: !!busy }, busy === "persona-classify" ? "拆分中…" : "智能拆分当前人格"),
-          h(Btn, { kind: "qbw-btn2", onClick: load, disabled: !!busy }, "重新读取"),
-          h("span", { className: "qbw-hint" }, "拆分不会写盘；先检查草稿。")),
-        box("core", "人格核心", "身份、价值观、底线。不是每次群聊都加载；但身份底座会单独带。"),
-        box("tone", "人格语气", "口癖、句子长短、称呼、标点、语气词。拆分模式日常群聊默认只加载语气层。"),
-        box("daily", "人格日常", "近期状态、习惯、心情。保存时自动写入「你是谁、主人是谁」；拆分也会多留一份在日层层。"),
-        h("div", { className: "qbw-group", style: { marginTop: "6px" } }, "场景人格", h("small", null, "平台差异；没有就留空")),
-        h("div", { className: "qbw-actions", style: { marginTop: "2px", paddingTop: "2px" } },
-          ...Object.entries(sceneLabels).map(([id, label]) => h(Btn, {
-            key: id, kind: scene === id ? undefined : "qbw-btn3", onClick: () => setScene(id), disabled: !!busy,
-          }, label))),
-        h("div", { className: "qbw-warnbox", style: { margin: "6px 0" } },
-          "场景说明包含 QQ 群聊、QQ 私聊等场景。不同场景之间不保证隐私完全隔离，请谨慎填写；出了事不负责。"),
-        box("scene", "场景补充：" + (sceneLabels[scene] || scene), "只写这个场景的差异；不知道就留空，不会清空别的层。"),
-        split ? h("div", { className: "qbw-card", style: { marginTop: "8px", borderColor: "var(--qbw-warn)" } },
-          h("h4", null, "拆分草稿（尚未保存）"),
-          h("div", { className: "qbw-hint" }, "空白的建议表示“模型没有建议”，会保留你原来的内容；不会清空。"),
-          ["core", "tone", "daily"].map((key) => h("div", { key, style: { marginTop: "6px" } },
-            h("div", { className: "qbw-label" }, key === "core" ? "核心" : key === "tone" ? "语气" : "日常"),
-            h("div", { className: "qbw-hint" }, "当前 " + String((draft[key] || "").length) + " 字 → 建议 " + String((split[key] || "").length) + " 字"),
-            h("pre", { className: "qbw-code", style: { whiteSpace: "pre-wrap", maxHeight: "180px", overflow: "auto" } }, split[key] || "（未建议，保留原文）"))),
-          Object.entries(split.scenes ?? {}).filter(([, v]) => String(v || "").trim()).map(([k, v]) => h("div", { key: k, style: { marginTop: "6px" } },
-            h("div", { className: "qbw-label" }, "场景：" + (sceneLabels[k] || k)),
-            h("pre", { className: "qbw-code", style: { whiteSpace: "pre-wrap", maxHeight: "120px", overflow: "auto" } }, v))),
-          h("div", { className: "qbw-actions", style: { marginTop: "8px" } },
-            h(Btn, { onClick: applySplit, disabled: !!busy }, "应用到编辑区（不保存）"),
-            h(Btn, { kind: "qbw-btn2", onClick: () => setSplit(null), disabled: !!busy }, "丢弃草稿"))) : null);
-
+          className: "qbw-textarea card", value: draft[key] ?? "", "aria-label": label, spellCheck: false,
+          onChange: (event) => setDraft((prev) => ({ ...prev, [key]: event.target.value })),
+        }),
+        h(Btn, { onClick: () => save(key), disabled: !!busy || draft[key] === value }, "保存" + label));
       return h("div", null,
-        h("div", { className: "qbw-infobox", style: { borderColor: "var(--qbw-warn)", background: "color-mix(in srgb, var(--qbw-warn) 10%, transparent)" } },
-          h("div", { style: { fontWeight: 700, marginBottom: "4px" } }, "人格卡：整卡 / 拆分，两个通道"),
-          "整卡 = 完整注入，费 token；拆分 = 分层注入，省 token 但可能不完整。两个 Tab 各自保存，互不覆盖；注入用哪一份由下面的「注入方式」决定。",
-          h("div", { className: "qbw-hint", style: { marginTop: "4px" } },
-            h("b", null, "身份底座自动带："), "无论哪种通道，系统都会先带一行「你是谁、主人是谁」；身份不需要只写在核心里。")),
-        h("div", { className: "qbw-card", style: { margin: "8px 0" } },
-          h("div", { className: "qbw-label" }, "人格注入方式"),
-          h("div", { className: "qbw-actions", style: { marginTop: "4px" } },
-            h(Btn, { kind: mode === "full" ? undefined : "qbw-btn2", onClick: () => setMode("full"), disabled: !!busy }, "整卡注入"),
-            h(Btn, { kind: mode === "split" ? undefined : "qbw-btn2", onClick: () => setMode("split"), disabled: !!busy }, "拆分注入")),
-          h("div", { className: "qbw-hint", style: { marginTop: "4px" } },
-            mode === "full"
-              ? "当前：整卡注入（完整、费 token）。选完记得点页面底部「保存并生效」。"
-              : "当前：拆分注入（省 token，可能不完整）。选完记得点页面底部「保存并生效」。")),
-        h("div", { className: "qbw-tabs", style: { marginTop: "8px" } },
-          h("button", { className: "qbw-tab" + (tab === "full" ? " on" : ""), onClick: () => setTab("full") }, "整个人格卡注入"),
-          h("button", { className: "qbw-tab" + (tab === "split" ? " on" : ""), onClick: () => setTab("split") }, "拆分人格卡（省 token）")),
-        tab === "full" ? renderFullTab() : renderSplitTab(),
-        err ? h("div", { className: "qbw-err", style: { margin: "6px 0" } }, err) : null,
-        data?.path ? h(Row, {
-          label: "旧人格卡文件（仅兼容）",
-          hint: "角色系统启用时以角色包内的 persona.md 为准；这一栏只给没有角色的旧布局用。",
+        err ? h("div", { className: "qbw-err", role: "alert" }, err) : null,
+        data ? box("core", "人格主卡", data.text, "写身份、性格、长期关系和常用语气。") : null,
+        ...Object.entries(data?.scenes ?? {}).map(([id, value]) =>
+          box(id, (data.sceneLabels?.[id] ?? id) + "补充", value.text, "只在这个会话场景加入，可留空。")),
+        h(Btn, { kind: "qbw-btn2", onClick: load, disabled: !!busy }, "重新读取"),
+        data?.path && !Object.keys(data.scenes ?? {}).length ? h(Row, {
+          label: "人格卡文件", hint: "未加载角色包时使用此路径。",
         }, h("input", {
-          className: "qbw-input wide",
-          value: unified?.persona?.file ?? "",
-          onChange: (e) => setUnified(["persona", "file"], e.target.value),
-          placeholder: "roles/你的角色.md",
+          className: "qbw-input wide", value: unified?.persona?.file ?? "",
+          onChange: (event) => setUnified(["persona", "file"], event.target.value), placeholder: "roles/你的角色.md",
         })) : null,
         data?.backups?.length ? h(Section, { title: "人格卡历史备份", note: `${data.backups.length} 份` },
           data.backups.slice(0, 8).map((b) => h("div", { key: b.name, className: "qbw-item" },
-            h("div", null, h("div", { className: "qbw-label" }, b.name), h("div", { className: "qbw-hint" }, `${fmtBytes(b.bytes)} · ${fmtTime(new Date(b.mtime).toISOString())}`)),
+            h("div", null, h("div", { className: "qbw-label" }, b.name), h("div", { className: "qbw-hint" }, fmtBytes(b.bytes))),
             h(Btn, { kind: "qbw-btn2", onClick: () => restore(b.name), disabled: !!busy }, "恢复")))) : null);
     }
 
@@ -5809,7 +5647,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
             current ? h(Btn, { kind: "qbw-btn2", onClick: () => goTab?.("memory") }, "管理记忆卡") : null,
             h(Btn, { onClick: () => setShowCreate((v) => !v) }, showCreate ? "收起新建" : "新建角色"))),
         err ? h("div", { className: "qbw-err" }, err) : null,
-        h(PersonaEditor, { busy, setBusy, toast, unified, setUnified }),
+        h(PersonaEditor, { key: current?.epoch ?? "unselected", busy, setBusy, toast, unified, setUnified }),
         showCreate ? h("div", { className: "qbw-card", style: { marginTop: "10px" } },
           h("h4", null, "新建角色"),
           h("div", { className: "qbw-hint" }, "可以只填名字（空人格卡/空记忆卡），也可以把你自己预设的人格卡、记忆卡 JSON 一起导入。"),

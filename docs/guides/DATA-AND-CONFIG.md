@@ -185,7 +185,7 @@
 | --- | --- | --- |
 | `version` / `qqbotRoot` | `1` / 自动探测 | 仓库根（插件可能以 link: 安装，不能假设层级） |
 | `bridge` | `autoStart`、`startupNotify`、`consoleBase`、`startScript` | 桥接进程管理；`autoStart` 已迁移为 `platforms.start.qq` |
-| `persona` | `file`、`compactChars`（2200）、`mode`（full/split） | 人格卡路径、注入预算与注入方式 |
+| `persona.file` | 空 | 未加载角色包时，设置页使用的人格文件路径 |
 | `admin` | `qq`、`displayName`、`gentle` | 管理员身份（QQ 号 + 显示名 + 温柔模式） |
 | `memory.mode` | `narrative` / `vector` | 读哪一套记忆：叙事记忆（衰减卡+全量卡）还是向量记忆 |
 | `memory.privacy` | `blockPrivateMessages`、`blockSecrets`、`blockPii`、`blockContact`、`dropUnsafeLines`、`audit`、`maxAuditEntries` | 隐私闸门（默认全开） |

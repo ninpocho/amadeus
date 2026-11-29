@@ -3,7 +3,7 @@
 > 2026-10-23 用户实测后提出。文件名保持不变（避免链接断裂），内容只讲一件事：
 > **她在 QQ 里怎么认出「这是我自己」、怎么判断「这条内容是从哪来的」**。
 > 相关代码：`src/self-identity.js`（自我卡与来源规则的唯一实现）、`src/bridge.js`（每轮唤醒注入）、
-> `src/forward.js`（合并转发返回的来源字段）、`src/persona-identity.js`（人格身份底座）。
+> `src/forward.js`（合并转发返回的来源字段）、`src/persona/identity.js`（人格身份底座）。
 
 ---
 
@@ -112,8 +112,8 @@ QQ 号、账号对应关系，也不要写进给别人看的内容；主人用�
 | `src/bridge.js` | `selfIdentityTextV2()`（每次唤醒的【你的身份】）、`saveQqSelfIdentity()`（登录时写 `state/self-identity.json`）、`buildWakePromptV2()`（身份 + 来源规则 + 人格卡） |
 | `src/forward.js` | `formatForwardResponse()` 返回 `platform` / `source` / `notice` |
 | `src/mcp-snowluma-safe.js` | `qq_get_forward_msg` 工具描述写明「这是 QQ 聊天记录，不是其他平台的内容」 |
-| `src/persona-identity.js` | `buildPersonaIdentity()`：人格身份底座（我是谁、主人是谁），群聊/私聊共用 |
-| `src/persona-layers.js` | 人格卡分层与场景选择（`qq-group` / `qq-private`） |
+| `src/persona/identity.js` | `buildPersonaIdentity()`：人格身份底座（我是谁、主人是谁），群聊/私聊共用 |
+| `src/persona/composition.js` | 人格主卡与场景补充的组装（`qq-group` / `qq-private`） |
 | `state/self-identity.json` | 桥接落的 QQ 侧自我身份副本（`{nickname,userId,updatedAt}`，不含任何聊天内容） |
 
 ---

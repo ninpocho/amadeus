@@ -295,7 +295,6 @@ plugins/surfcore/
     store.js       两份配置 + 备份 + 脱敏
     characters.js  角色包 / 人格卡 / 存档与回档
     persona.js     当前人设卡解析（角色优先，其次 persona.file）
-    persona-classify.js 人设卡分层拆分（核心 / 语气 / 日常 / 场景）
     memory-card.js 记忆卡维护器（唯一写卡者：摄取/遗忘/压缩/告警/渲染）
     vector-memory.js 向量记忆维护器（独立存储 + 召回）
     voice-health.js 语音配置体检

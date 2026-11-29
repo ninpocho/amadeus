@@ -75,7 +75,7 @@ const tests = [
   'test-backup-prune.mjs',
   // 媒体兜底：p.qpic/gxh 候选、失败标签兜底、非多模态文字路径。
   'test-media-fallback.mjs',
-  // 人格层读取：tone 必须读 persona.tone.md，不能回落核心。
+  // 人格场景文件按会话读取。
   'test-persona-layer-read.mjs',
   // QQ @：@我 + @别人不能一票否决；self_id 缺失回退 selfUserId。
   'test-qq-at.mjs',
@@ -249,8 +249,6 @@ const tests = [
   'test-action-planner.mjs',
   // SnowLuma 未启动时不能弹断线告警。
   'test-snowluma-startup-warning.mjs',
-  // 人格语气/智能拆分：只出草稿，用户编辑保存。
-  'test-persona-classify.mjs',
   // A+B 账单：角色/会话 Markdown + 自动写入服务。
   'test-billing-report.mjs',
   'test-billing-service.mjs',
