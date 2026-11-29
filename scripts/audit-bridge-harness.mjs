@@ -362,6 +362,12 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   // should see the same prototypes as real bridge messages, just as in Node.
   const modelViewSource = fs.readFileSync(path.join(root, 'src/qq-model-view.js'), 'utf8').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${modelViewSource}\nreturn { compactModelMessage, compactModelData, serializeModelData }; })());`, context);
+  // Use the fixture filesystem for atomic writes so rename failures reach the real I/O code.
+  const storeSource = fs.readFileSync(path.join(root, 'src/bridge/fs-store.js'), 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+  vm.runInContext(`Object.assign(globalThis, (() => { ${storeSource}\nreturn {
+    readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText,
+  }; })());`, context);
   vm.runInContext(source + '\nglobalThis.auditReady = main();', context);
   const bridge = await context.auditReady;
   // 夹具默认模拟“SnowLuma 已连接”；通道断开用例会显式 setSnowlumaHealth({connected:false})。
