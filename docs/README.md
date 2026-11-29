@@ -14,7 +14,7 @@ SurfCore 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，�
 | 读懂一条消息怎么收发 | [架构与消息流](guides/ARCHITECTURE.md) |
 | 查群聊压缩、主人私聊重置 | [QQ 会话生命周期](guides/SESSION-LIFECYCLE.md) |
 | 核对私聊 / 群聊 / 本机工具权限 | [能力边界](guides/BOUNDARIES.md) · [安全基线](guides/SECURITY_BASELINE.md) · [权限清单](guides/PERMISSIONS.md) · [SECURITY.md](../SECURITY.md) |
-| 角色、记忆、语音、目的机制 | [角色人格](guides/CHARACTER_PERSONA.md) · [记忆卡](guides/MEMORY_CARD.md) · [向量记忆](guides/VECTOR_MEMORY.md) · [Embedding 包](guides/EMBEDDING_PACKS.md) · [语音子系统](guides/SUBSYSTEM-VOICE.md) · [目的机制](guides/PURPOSE_OUTREACH.md) · [对话收尾](guides/CONVERSATION_CLOSURE.md) · [自我身份](guides/CROSS_PLATFORM_IDENTITY.md) |
+| 角色、记忆、语音、目的机制 | [角色人格](guides/CHARACTER_PERSONA.md) · [记忆卡](guides/MEMORY_CARD.md) · [向量记忆](guides/VECTOR_MEMORY.md) · [Embedding 包](guides/EMBEDDING_PACKS.md) · [语音子系统](guides/SUBSYSTEM-VOICE.md) · [目的机制](guides/PURPOSE_OUTREACH.md) · [对话收尾](guides/CONVERSATION_CLOSURE.md) · [QQ 会话身份与内容来源需求规格](guides/CROSS_PLATFORM_IDENTITY.md) |
 | 控制台、账单、Token | [控制台离线测试](guides/CONSOLE-UI-TESTING.md) · [Token 看板](guides/TOKEN_USAGE_CONSOLE.md) · [账单文件](guides/BILLING.md) |
 | 维护代码 | [数据与配置](guides/DATA-AND-CONFIG.md) · [工具面与 preset](guides/AGENT-TOOLS-AND-PRESETS.md) · [版本管理](guides/VERSIONS.md) · [报错规范](guides/ERROR-REPORTING.md) · [已知坑](PITFALLS.md) · [目录地图](FOLDER_MAP.md) |
 | 查最近的修复记录 | [案例目录](cases/README.md) · [控制台白名单保存](cases/2026-11-29-console-allowlist.md) · [人格主卡与场景](cases/2026-11-29-persona-core-scenes.md) |
