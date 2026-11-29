@@ -305,7 +305,7 @@ export function apply(ctx) {
       const next = normalizeAdmin(current);
       const prev = normalizeAdmin(qqState.config?.admin);
       if (JSON.stringify(prev) === JSON.stringify(next)) return;
-      const planned = projectAdminSave({ current: next, qq: qqState.config });
+      const planned = projectAdminSave({ current: next, qq: {} });
       if (!planned.qq) return;
       saveQqConfig(planned.qq);
       pluginLog('管理员称呼已补齐到 QQ config.json（桥接重启后生效）');
@@ -639,13 +639,14 @@ export function apply(ctx) {
   // ── 配置读写 ────────────────────────────────────────────────────────────
   async function handleConfig(req, res) {
     if (req.method === 'GET') {
+      const stamps = {
+        qq: fileStamp(QQ_CONFIG),
+        unified: fileStamp(path.join(STATE_DIR, 'config.json')),
+      };
       json(res, 200, {
         ok: true, ...readAll(), paths: pathSummary(), backups: listBackups(20),
         // 保存时回传这些戳：服务端据此判断"加载之后配置有没有被别处改过"
-        stamps: {
-          qq: fileStamp(QQ_CONFIG),
-          unified: fileStamp(path.join(STATE_DIR, 'config.json')),
-        },
+        stamps,
       });
       return;
     }
@@ -702,7 +703,14 @@ export function apply(ctx) {
         body.qq.allow = allow;
         for (const w of warnings) result.warnings.push(`白名单：${w.message}`);
       }
-      const saved = saveQqConfig(body.qq);
+      let saved;
+      try {
+        saved = saveQqConfig(body.qq, { baseStamp: baseStamp?.qq });
+      } catch (error) {
+        if (error?.code !== 'CONFIG_STALE' && error?.code !== 'CONFIG_BUSY') throw error;
+        json(res, 409, { ok: false, code: error.code, error: error.message });
+        return;
+      }
       result.saved.qq = true;
       result.qq = saved.config;
       result.qqBackup = saved.backup;

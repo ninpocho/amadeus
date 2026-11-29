@@ -69,8 +69,17 @@ export class TokenRedactor {
         return this.#redactKnownTokens(String(text ?? '')).replace(this.#secretPattern, '***');
     }
 }
-export function createCappedLogger(file, maxLines) {
+export function createCappedLogger(file, maxLines, warn = (message) => console.warn(message)) {
     let lines = -1;
+    let retryRotationAt = 0;
+    let reportWriteAt = 0;
+    function report(operation, error) {
+        const code = error?.code ?? 'UNKNOWN';
+        try {
+            warn(`[bridge] ${operation} ${path.basename(file)} failed (${code})`);
+        }
+        catch { }
+    }
     return function append(text) {
         try {
             fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -84,17 +93,23 @@ export function createCappedLogger(file, maxLines) {
             }
             fs.appendFileSync(file, text, 'utf8');
             lines += 1;
-            if (lines > maxLines) {
+            if (lines > maxLines && Date.now() >= retryRotationAt) {
                 try {
                     fs.renameSync(file, `${file}.1`);
+                    lines = 0;
                 }
-                catch {
-                    fs.writeFileSync(file, '', 'utf8');
+                catch (error) {
+                    retryRotationAt = Date.now() + 60_000;
+                    report('rotate', error);
                 }
-                lines = 0;
             }
         }
-        catch { }
+        catch (error) {
+            if (Date.now() >= reportWriteAt) {
+                reportWriteAt = Date.now() + 60_000;
+                report('append', error);
+            }
+        }
     };
 }
 export function localClock(atMs = Date.now()) {

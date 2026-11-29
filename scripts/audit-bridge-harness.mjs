@@ -19,6 +19,7 @@ import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { createTurnTracker } from '../src/bridge/turn-tracker.js';
 import { createBridgeLogger, createCappedLogger, TokenRedactor } from '../src/bridge/logger.js';
 import { createProcessLock } from '../src/bridge/process-lock.js';
+import * as configModule from '../src/bridge/config.js';
 import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
 import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
@@ -274,7 +275,10 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     createBridgeLogger, createCappedLogger, TokenRedactor,
     fs, os, path, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
-    createProcessLock: options => createProcessLock({ ...options, probePort: () => ({ status: 'free' }) }),
+    ...configModule,
+    loadConfig: (file, options) => configModule.loadConfig(file, { ...options, discoverLaunchToken: () => '' }),
+    createProcessLock,
+    consolePortInUse: () => ({ status: 'free' }),
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
     // 之前只给 pid/platform/kill/exit，导致 `process.env.FFMPEG_PATH` 直接抛 TypeError。
     // DSH_HOME 指向临时目录：记忆卡的 inbox / 注入块只能写在 fixture 里，绝不能碰真实用户数据。
@@ -283,7 +287,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     clearTimeout, setInterval: () => ({ unref() {} }), clearInterval: () => {},
     NodeApiClient: class { constructor() { return api; } },
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
-    discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
+    unwrap, createTurnCollector,
     // DSH 端口兜底：isLoopbackBaseUrl 是真身（纯函数），两条探测是桩——
     // 测试不该在宿主机上真跑 netstat / 真去连 3080。
     isLoopbackBaseUrl,
@@ -368,7 +372,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   const storeSource = fs.readFileSync(path.join(root, 'src/bridge/fs-store.js'), 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${storeSource}\nreturn {
-    readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText, createJsonStore,
+    readJsonSafe, readConfigObject, atomicWriteJson, atomicWriteText, createJsonStore, updateConfig,
   }; })());`, context);
   vm.runInContext(source + '\nglobalThis.auditReady = main();', context);
   const bridge = await context.auditReady;

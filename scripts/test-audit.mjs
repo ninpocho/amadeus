@@ -239,6 +239,7 @@ const tests = [
   // 会话映射：重复 sessionId 必须全部重建，防止上下文串成一条。
   'test-session-map.mjs',
   'test-bridge-fs-store.mjs',
+  'test-bridge-config.mjs',
   'test-bridge-logger.mjs',
   'test-bridge-process-lock.mjs',
   'test-console-listener.mjs',

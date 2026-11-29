@@ -74,26 +74,22 @@ Write-Output "== stop QQ bridge =="
 $port = Get-ConsolePort
 Write-Output ("  console port (config.json): {0}" -f $port)
 
-$bridgeStopped = $false
 $bridgePid = Get-ListenerPid $port
+if (-not $bridgePid -and (Test-Path -LiteralPath $LockPath)) {
+    $lockPid = 0
+    $lockText = (Get-Content -LiteralPath $LockPath -Raw -ErrorAction SilentlyContinue)
+    if ([int]::TryParse($lockText, [ref]$lockPid) -and $lockPid -gt 0 -and (Test-IsBridge $lockPid)) {
+        $bridgePid = $lockPid
+    }
+}
 if ($bridgePid) {
     if (Test-IsBridge $bridgePid) {
-        $bridgeStopped = [bool](Stop-WithParent $bridgePid 'bridge')
+        if (-not (Stop-WithParent $bridgePid 'bridge')) { exit 1 }
     } else {
         Write-Output ("  [!] port {0} is held by a non-bridge process (pid={1}); refusing to kill it." -f $port, $bridgePid)
     }
 } else {
-    Write-Output ("  bridge: nothing listening on {0}" -f $port)
-    $bridgeStopped = $true   # not running still counts as stopped, so a stale lock can be cleaned
-}
-
-if ($bridgeStopped) {
-    if (Test-Path -LiteralPath $LockPath) {
-        Remove-Item -LiteralPath $LockPath -Force -ErrorAction SilentlyContinue
-        Write-Output '  cleared stale bridge.lock'
-    }
-} else {
-    Write-Output '  bridge not confirmed stopped: keeping bridge.lock (avoid double instance).'
+    Write-Output ("  bridge: no process found for port {0} or its lock" -f $port)
 }
 
 if ($All) {

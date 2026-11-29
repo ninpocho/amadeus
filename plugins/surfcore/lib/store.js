@@ -19,6 +19,8 @@ import { DEFAULT_QQ_FISH_GUARD, normalizeQqFishGuard } from '../../../src/fish-g
 import { adminFromSources, normalizeAdmin } from '../../../src/admin-identity.js';
 import { DEFAULT_MEMORY_CARD_CONFIG, normalizeMemoryCardConfig } from '../../../src/memory-card.js?rev=20261128-memory3';
 import { DEFAULT_VECTOR_MEMORY_CONFIG, normalizeVectorMemoryConfig } from '../../../src/vector-memory.js';
+import { updateConfig } from '../../../src/bridge/fs-store.js';
+import { fileStamp, isStale } from '../../../src/config-stamps.js';
 
 export const MASK = '********';
 
@@ -414,13 +416,21 @@ export function readAll() {
   };
 }
 
-export function saveQqConfig(incoming) {
-  const current = readQqConfig().config;
-  const restored = restoreMaskedSecrets(incoming, current);
-  const next = normalizeQqConfig(deepMerge(current, restored));
-  const backup = backupFile(QQ_CONFIG, 'qq-config');
-  writeJsonAtomic(QQ_CONFIG, next);
-  return { config: redactForUi(next), backup };
+export function saveQqConfig(incoming, { baseStamp } = {}) {
+  return updateConfig(QQ_CONFIG, (file) => {
+    if (isStale(baseStamp, fileStamp(QQ_CONFIG))) {
+      throw Object.assign(new Error('QQ 配置已被别处修改，请重新读取后再保存'), { code: 'CONFIG_STALE' });
+    }
+    const current = deepMerge(exampleDefaults(), file);
+    const restored = restoreMaskedSecrets(incoming, current);
+    const next = normalizeQqConfig(deepMerge(current, restored));
+    const backup = backupFile(QQ_CONFIG, 'qq-config');
+    for (const key of Object.keys(file)) {
+      if (!Object.hasOwn(next, key)) delete file[key];
+    }
+    Object.assign(file, next);
+    return { config: redactForUi(next), backup };
+  }, { create: true });
 }
 
 export function saveUnified(incoming) {

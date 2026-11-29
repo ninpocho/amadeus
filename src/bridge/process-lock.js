@@ -45,7 +45,7 @@ function removeClaim(claim) {
             throw error;
     }
 }
-export function createProcessLock({ file, port, probePort = consolePortInUse, checkPid = (pid) => process.kill(pid, 0), }) {
+export function createProcessLock({ file, checkPid = (pid) => process.kill(pid, 0), }) {
     let owned = false;
     const recoveryFile = `${file}.recovering`;
     const claimPrefix = `${path.basename(recoveryFile)}.`;
@@ -59,41 +59,38 @@ export function createProcessLock({ file, port, probePort = consolePortInUse, ch
             return error?.code === 'ESRCH';
         }
     }
-    function tryCreate(target) {
+    function withOwnerFile(use) {
+        const claim = fs.mkdtempSync(path.join(lockDir, `${claimPrefix}${process.pid}-`));
+        const ownerFile = path.join(claim, 'pid');
         try {
-            fs.writeFileSync(target, String(process.pid), { flag: 'wx', mode: 0o600 });
-            return true;
+            fs.writeFileSync(ownerFile, String(process.pid), { flag: 'wx', mode: 0o600 });
+            return use(claim, ownerFile);
         }
-        catch (error) {
-            if (error?.code === 'EEXIST')
-                return false;
-            throw error;
+        finally {
+            removeClaim(claim);
         }
-    }
-    function createOwnedLock() {
-        owned = tryCreate(file);
-        return owned;
     }
     function acquire() {
         if (owned)
             return { ok: true };
         try {
             fs.mkdirSync(lockDir, { recursive: true });
-            if (createOwnedLock())
-                return { ok: true };
             const pid = readLockPid(file);
             if (pid === null) {
-                return createOwnedLock() ? { ok: true } : { ok: false, kind: 'occupied' };
+                withOwnerFile((_claim, ownerFile) => { owned = publishLock(ownerFile, file); });
+                return owned ? { ok: true } : { ok: false, kind: 'occupied' };
             }
-            // Exclusive creation can expose an empty file briefly while the PID is written.
+            // Legacy lock files may be empty or malformed and have no verifiable owner.
             if (pid === undefined)
                 return { ok: false, kind: 'occupied' };
             if (pidIsDead(pid))
                 return recover(pid);
             // A live or inaccessible PID can be the bridge before it starts listening.
-            return { ok: false, kind: 'occupied', pid, portProbe: probePort(port) };
+            return { ok: false, kind: 'occupied', pid };
         }
         catch (error) {
+            if (owned)
+                release();
             return { ok: false, kind: 'io', error };
         }
     }
@@ -155,17 +152,9 @@ export function createProcessLock({ file, port, probePort = consolePortInUse, ch
     }
     function recover(pid) {
         for (let attempt = 0; attempt < 5; attempt += 1) {
-            const claim = fs.mkdtempSync(path.join(lockDir, `${claimPrefix}${process.pid}-`));
-            const ownerFile = path.join(claim, 'pid');
-            try {
-                fs.writeFileSync(ownerFile, String(process.pid), { mode: 0o600 });
-                const result = withRecoveryClaim(pid, claim, ownerFile);
-                if (result)
-                    return result;
-            }
-            finally {
-                removeClaim(claim);
-            }
+            const result = withOwnerFile((claim, ownerFile) => withRecoveryClaim(pid, claim, ownerFile));
+            if (result)
+                return result;
             // Competing recoverers withdraw their claims before retrying at staggered intervals.
             if (attempt < 4)
                 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
@@ -180,7 +169,10 @@ export function createProcessLock({ file, port, probePort = consolePortInUse, ch
                 fs.unlinkSync(file);
             owned = false;
         }
-        catch { }
+        catch (error) {
+            if (error?.code === 'ENOENT')
+                owned = false;
+        }
     }
     return { acquire, release };
 }

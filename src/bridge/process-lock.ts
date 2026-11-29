@@ -32,7 +32,7 @@ export function consolePortInUse(port: number, readSockets = readWindowsSockets)
 type RecoveryBlock = { file: string; pid?: number };
 type LockResult =
   | { ok: true; recovered?: true }
-  | { ok: false; kind: 'occupied'; pid?: number; portProbe?: PortProbe; recovery?: RecoveryBlock }
+  | { ok: false; kind: 'occupied'; pid?: number; recovery?: RecoveryBlock }
   | { ok: false; kind: 'io'; error: unknown };
 
 function readLockPid(file: string): number | null | undefined {
@@ -55,11 +55,9 @@ function removeClaim(claim: string) {
 }
 
 export function createProcessLock({
-  file, port, probePort = consolePortInUse, checkPid = (pid: number) => process.kill(pid, 0),
+  file, checkPid = (pid: number) => process.kill(pid, 0),
 }: {
   file: string;
-  port: number;
-  probePort?: (port: number) => PortProbe;
   checkPid?: (pid: number) => void;
 }) {
   let owned = false;
@@ -76,36 +74,33 @@ export function createProcessLock({
     }
   }
 
-  function tryCreate(target: string) {
+  function withOwnerFile<T>(use: (claim: string, ownerFile: string) => T): T {
+    const claim = fs.mkdtempSync(path.join(lockDir, `${claimPrefix}${process.pid}-`));
+    const ownerFile = path.join(claim, 'pid');
     try {
-      fs.writeFileSync(target, String(process.pid), { flag: 'wx', mode: 0o600 });
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') return false;
-      throw error;
+      fs.writeFileSync(ownerFile, String(process.pid), { flag: 'wx', mode: 0o600 });
+      return use(claim, ownerFile);
+    } finally {
+      removeClaim(claim);
     }
-  }
-
-  function createOwnedLock(): boolean {
-    owned = tryCreate(file);
-    return owned;
   }
 
   function acquire(): LockResult {
     if (owned) return { ok: true };
     try {
       fs.mkdirSync(lockDir, { recursive: true });
-      if (createOwnedLock()) return { ok: true };
       const pid = readLockPid(file);
       if (pid === null) {
-        return createOwnedLock() ? { ok: true } : { ok: false, kind: 'occupied' };
+        withOwnerFile((_claim, ownerFile) => { owned = publishLock(ownerFile, file); });
+        return owned ? { ok: true } : { ok: false, kind: 'occupied' };
       }
-      // Exclusive creation can expose an empty file briefly while the PID is written.
+      // Legacy lock files may be empty or malformed and have no verifiable owner.
       if (pid === undefined) return { ok: false, kind: 'occupied' };
       if (pidIsDead(pid)) return recover(pid);
       // A live or inaccessible PID can be the bridge before it starts listening.
-      return { ok: false, kind: 'occupied', pid, portProbe: probePort(port) };
+      return { ok: false, kind: 'occupied', pid };
     } catch (error) {
+      if (owned) release();
       return { ok: false, kind: 'io', error };
     }
   }
@@ -160,15 +155,8 @@ export function createProcessLock({
 
   function recover(pid: number): LockResult {
     for (let attempt = 0; attempt < 5; attempt += 1) {
-      const claim = fs.mkdtempSync(path.join(lockDir, `${claimPrefix}${process.pid}-`));
-      const ownerFile = path.join(claim, 'pid');
-      try {
-        fs.writeFileSync(ownerFile, String(process.pid), { mode: 0o600 });
-        const result = withRecoveryClaim(pid, claim, ownerFile);
-        if (result) return result;
-      } finally {
-        removeClaim(claim);
-      }
+      const result = withOwnerFile((claim, ownerFile) => withRecoveryClaim(pid, claim, ownerFile));
+      if (result) return result;
       // Competing recoverers withdraw their claims before retrying at staggered intervals.
       if (attempt < 4) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 20);
     }
@@ -180,7 +168,9 @@ export function createProcessLock({
     try {
       if (Number(fs.readFileSync(file, 'utf8').trim()) === process.pid) fs.unlinkSync(file);
       owned = false;
-    } catch {}
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') owned = false;
+    }
   }
 
   return { acquire, release };

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { mock } from 'node:test';
 import { createBridgeLogger, createCappedLogger, localClock, TokenRedactor } from '../src/bridge/logger.js';
 import { SENSITIVE_RE, SECRET_TOKEN_RE } from '../src/sensitive.js';
 
@@ -18,6 +19,22 @@ try {
   for (const line of ['third', 'fourth', 'fifth', 'sixth']) append(line + '\n');
   assert.equal(fs.readFileSync(cappedFile + '.1', 'utf8'), 'fourth\nfifth\nsixth\n');
   assert.equal(fs.existsSync(cappedFile), false);
+  const reports = [];
+  const appendWithReport = createCappedLogger(cappedFile, 1, message => reports.push(message));
+  const rename = mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('fixture locked destination'), { code: 'EPERM' });
+  });
+  try {
+    appendWithReport('first\n');
+    appendWithReport('second\n');
+    appendWithReport('third\n');
+    assert.equal(fs.readFileSync(cappedFile, 'utf8'), 'first\nsecond\nthird\n');
+    assert.equal(rename.mock.callCount(), 1);
+    assert.equal(reports.length, 1);
+    assert.match(reports[0], /rotate capped\.log failed \(EPERM\)/);
+  } finally {
+    rename.mock.restore();
+  }
   assert.equal(localClock(new Date(2026, 10, 29, 7, 8, 9).getTime()), '07:08:09');
 
   const redactor = new TokenRedactor(SENSITIVE_RE, SECRET_TOKEN_RE);
