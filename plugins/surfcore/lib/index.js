@@ -27,6 +27,9 @@ import {
 } from './paths.js';
 import { resolvePersonaFile } from './persona.js';
 import { PERSONA_SCENE_LABELS } from '../../../src/persona/composition.js';
+import { createGroupPersonaSection } from '../../../src/persona/dsh-section.js';
+import { GROUP_PERSONA_HEALTH_PATH } from '../../../src/persona/group-session.js';
+import { readQqSelfIdentity } from '../../../src/self-identity.js';
 import { discoverSnowLumaConnection } from '../../../src/snowluma-conn.js';
 import { unwrapSchemaValue } from '../../../src/schema-values.js';
 import { findSnowLumaInstall as findSnowLumaInstallIn, normalizeSnowLumaInstall, snowLumaMissingReport } from './snowluma-install.js';
@@ -37,7 +40,7 @@ import {
   deleteCharacter, manualSnapshot, migrateIfNeeded, restoreCharacterSnapshot, switchToCharacter,
   updateCharacterFromPayload,
 } from './characters.js';
-import { activeMemoryPaths, activePersonaScenes, readCurrentCharacter, touchCharacter } from '../../../src/character-persona.js';
+import { activeMemoryPaths, activePersonaFile, activePersonaScenes, readCurrentCharacter, readPersonaScene, touchCharacter } from '../../../src/character-persona.js';
 import {
   backupFile, listBackups, pathSummary,
   readAll, readJson, readQqConfig, readUnified,
@@ -60,7 +63,7 @@ import { createGateEventStore } from '../../../src/gate-events.js';
 import { normalizeAllowlist } from '../../../src/allowlist.js';
 import { createUpdatesService, resumePendingApply } from './updates.js';
 import {
-  adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
+  adminFromQqConfig, adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
 } from '../../../src/admin-identity.js';
 import {
   applyMemoryCardAction, compactMemoryCardNow, fullMemoryCardSnapshot, memoryCardIdle, memoryCardSnapshot,
@@ -531,6 +534,24 @@ export function apply(ctx) {
   };
 
   const disposers = [];
+  const groupPersona = createGroupPersonaSection({
+    root: QQBOT_ROOT,
+    stateDir: QQ_STATE_DIR(),
+    activePersonaFile,
+    readScene: readPersonaScene,
+    getOwnerName: config => adminFromQqConfig(config).displayName,
+    getNickname: () => readQqSelfIdentity(QQ_STATE_DIR()).nickname,
+    log: pluginLog,
+  });
+  ctx.inject?.(['systemPrompt'], (scope) => {
+    try {
+      const dispose = groupPersona.register(scope.systemPrompt);
+      if (dispose) scope.effect(() => dispose);
+    } catch {
+      pluginLog('[persona] DSH system prompt section 注册失败，群聊人格暂不可用');
+    }
+  });
+
   function route(kind, pathname, handler) {
     disposers.push(ctx.webServer.register({
       kind,
@@ -3149,8 +3170,9 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
     await record.handler(req, res, { url, extensionId: id });
   });
 
-  route('exact', '/dsh-surfcore/health', async (req, res) => {
-    json(res, 200, { ok: true, name, version: VERSION, privacyPolicyVersion: PRIVACY_POLICY_VERSION });
+  route('exact', GROUP_PERSONA_HEALTH_PATH, async (req, res) => {
+    const sessionId = new URL(req.url, 'http://127.0.0.1').searchParams.get('groupPersonaSession');
+    json(res, 200, { ok: true, name, version: VERSION, privacyPolicyVersion: PRIVACY_POLICY_VERSION, ...groupPersona.health(sessionId) });
   });
 
   // 启动后异步做的事（不阻塞插件激活）

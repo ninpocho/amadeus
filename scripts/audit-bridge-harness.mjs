@@ -43,7 +43,8 @@ import * as adminIdentity from '../src/admin-identity.js';
 import * as questionAnswers from '../src/question-answers.js';
 import * as ownerAudit from '../src/owner-audit.js';
 import * as roleCard from '../src/persona/card.js';
-import { createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName } from '../src/persona/prompt.js';
+import { applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName } from '../src/persona/prompt.js';
+import { groupAllowed, groupPresetName, probeGroupPersona, record as personaRecord } from '../src/persona/group-session.js';
 import * as wakePolicy from '../src/wake-policy.js';
 import * as groupPolicy from '../src/group-policy.js';
 import * as actionPlanner from '../src/action-planner.js';
@@ -285,7 +286,8 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
-    createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName,
+    applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName,
+    groupAllowed, groupPresetName, probeGroupPersona, personaRecord,
     ...dshHealth,
     synthesizeToFile,
     ...tokenBudget,

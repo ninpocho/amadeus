@@ -14,6 +14,18 @@ type PersonaPromptDependencies = {
   getMaxChars: () => number;
 };
 
+export const ROLE_INJECT_MAX_CHARS_DEFAULT = 6000;
+
+export function applyRoleInjectLimit(value: unknown) {
+  const limit = Number(value);
+  if (!Number.isFinite(limit)) return ROLE_INJECT_MAX_CHARS_DEFAULT;
+  return Math.min(20000, Math.max(1000, Math.round(limit)));
+}
+
+export function personaIdentityInputs(owner: string, nickname: string) {
+  return { owner: owner.trim() || '主人', fallbackName: nickname.trim() || '这个角色' };
+}
+
 export function sanitizeRoleName(name: unknown) {
   return String(name ?? '').replace(/[^\w\u4e00-\u9fff-]/g, '');
 }
@@ -67,7 +79,11 @@ export function createPersonaPrompt({
     return composePersonaPrompt({ core, scene, identity, mode, maxChars: getMaxChars(), sceneId });
   }
 
-  return { render, forPurpose: () => selectRoleText(roleRawContent(), 'v2') };
+  return {
+    render,
+    renderGroup: (key: string) => formatGroupPersonaHint(render('v2', key)),
+    forPurpose: () => selectRoleText(roleRawContent(), 'v2'),
+  };
 }
 
 export function isCjkLikeChar(ch: string | undefined) {

@@ -1,7 +1,9 @@
 // 人格分层组合及 QQ 群聊唤醒、主人私聊和工具视图的离线回归。
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
+import { createGroupPersonaSection } from '../src/persona/dsh-section.js';
 
 // 验证实际投递和工具响应。测试只使用临时目录及夹具 DSH。
 const group = 'group:456';
@@ -32,6 +34,7 @@ try {
 }
 
 let activeCard;
+let rejectPersonaWrite = false;
 const layered = await bridgeHarness({
   files: {
     'fixtures/persona.md': '# 角色包\n角色包核心\n\n## 回复示例\n好呀 行吧',
@@ -41,6 +44,16 @@ const layered = await bridgeHarness({
   globals: {
     activePersonaFile: () => activeCard,
     readPersonaScene: scene => `场景 ${scene}`,
+    fs: {
+      ...fs,
+      renameSync(source, target) {
+        if (rejectPersonaWrite && target.endsWith('sessions.json')
+          && JSON.parse(fs.readFileSync(source, 'utf8')).groupPersonaSessions?.[group]) {
+          throw Object.assign(new Error('fixture write failure'), { code: 'EIO' });
+        }
+        fs.renameSync(source, target);
+      },
+    },
   },
 });
 activeCard = path.join(layered.temp, 'fixtures', 'persona.md');
@@ -72,9 +85,80 @@ try {
   assert.match(role.hint, /好呀，行吧/);
   assert.match(role.hint, /场景 qq-group/);
   assert.doesNotMatch(role.hint, /旧人格正文|场景 qq-private/);
+
+  const stateDir = path.join(layered.temp, 'state');
+  const createSection = () => createGroupPersonaSection({
+    root: layered.temp, stateDir,
+    activePersonaFile: () => activeCard,
+    readScene: scene => `场景 ${scene}`,
+    getOwnerName: () => '',
+    getNickname: () => '',
+    log() {},
+  });
+  let provider = createSection();
+  let section;
+  const systemPrompt = { section(value) { section = value; return () => {}; } };
+  let dispose = provider.register(systemPrompt);
+  const assembly = { agent: { session: { id: 'fixture-1', header: { agentPreset: 'qq-chat-v2' } } } };
+  assert.equal(section.text(assembly), '');
+  let hostAvailable = true;
+  layered.api.doFetch = async (url) => {
+    assert.equal(url.pathname, '/dsh-surfcore/health');
+    assert.equal(url.searchParams.get('groupPersonaSession'), 'fixture-1');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'sessions.json'), 'utf8')).sessions[group], 'fixture-1');
+    return hostAvailable
+      ? Response.json(provider.health('fixture-1'))
+      : new Response(null, { status: 503 });
+  };
+  const wakeGroup = () => layered.deliverPrompt(group, '', { wakeReason: 'bootstrap', vectorBlock: '' });
+  rejectPersonaWrite = true;
+  await wakeGroup();
+  assert.match(layered.calls.prompts[0].content[0].text, /角色包核心/);
+  assert.equal(section.text(assembly), '', '状态写入失败时由唤醒携带人格');
+
+  rejectPersonaWrite = false;
+  await wakeGroup();
+  assert.doesNotMatch(layered.calls.prompts[1].content[0].text, /角色包核心/);
+  assert.match(layered.calls.prompts[1].content[0].text, /【来源判断】/);
+  const systemPersona = section.text(assembly);
+  assert.equal(systemPersona.match(/角色包核心/g)?.length, 1);
+  assert.match(systemPersona, /好呀，行吧/);
+  assert.match((await readPrompt()).hint, /角色包核心/);
+  assert.equal(section.text({ agent: { id: 'non-qq' } }), '');
+  assert.equal(section.text({ agent: { session: { ...assembly.agent.session, header: { agentPreset: 'standard' } } } }), '');
+
+  dispose();
+  assert.deepEqual(provider.health('fixture-1'), {});
+  provider = createSection();
+  dispose = provider.register(systemPrompt);
+  assert.equal(section.text(assembly), systemPersona, '宿主重建 provider 后读取同一会话的人格');
+  hostAvailable = false;
+  const queued = await wakeGroup();
+  assert.equal(queued.queued, true);
+  assert.equal(layered.calls.prompts.length, 2, '已切换的会话在宿主不可用时保留唤醒');
+  hostAvailable = true;
+  await layered.flushQueue();
+  assert.equal(layered.calls.prompts.length, 3);
+  assert.doesNotMatch(layered.calls.prompts[2].content[0].text, /角色包核心/);
+
+  const stateFile = path.join(stateDir, 'sessions.json');
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  fs.writeFileSync(stateFile, JSON.stringify({ ...state, sessions: { ...state.sessions, [ownerKey]: 'fixture-1' } }));
+  assert.equal(section.text(assembly), '', '重复映射不注入');
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+
+  const configFile = path.join(layered.temp, 'config.json');
+  const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  fs.writeFileSync(configFile, JSON.stringify({ ...config, deny: { groups: [456] } }));
+  assert.equal(section.text(assembly), '', '旧会话映射残留时仍检查群准入');
+  fs.writeFileSync(configFile, JSON.stringify(config));
+  layered.retireSession(group);
+  assert.equal(section.text(assembly), '');
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).groupPersonaSessions[group], undefined);
+  dispose();
 } finally {
   await new Promise(resolve => server.close(resolve));
   await layered.close();
 }
 
-console.log('✅ 唤醒、私聊投递和工具视图人格注入通过');
+console.log('✅ 唤醒、私聊投递、工具视图与 DSH section 人格注入通过');

@@ -106,7 +106,8 @@ import {
   activeMemoryPaths, activePersonaFile, characterPaths, readCurrentCharacter,
   readPersonaScene,
 } from './character-persona.js';
-import { createPersonaPrompt, formatGroupPersonaHint, isCjkLikeChar, sanitizeRoleName } from './persona/prompt.js';
+import { applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName } from './persona/prompt.js';
+import { groupAllowed, groupPresetName, probeGroupPersona, record as personaRecord } from './persona/group-session.js';
 import { isHardDirectWakeReason, hasStrictDirectUnread } from './wake-policy.js';
 import { DEFAULT_GROUP_POLICY, normalizeGroupPolicy, groupTier } from './group-policy.js';
 import { buildContextSnapshot, DEFAULT_SNAPSHOT_CAPS } from './context-snapshot.js';
@@ -366,13 +367,7 @@ const ROLE_CONTENT_MAX_BYTES = 64 * 1024;
 // 注入上限：**按模式筛完小节之后**再截断，避免另一模式的专属内容白白占掉预算。
 // 默认 6000（沿用历史值，是每条约 4~6k token 的成本护栏），可用 config.json 的
 // role.maxInjectChars 调整（1000~20000）；启动时由 applyRoleInjectLimit() 写入。
-const ROLE_INJECT_MAX_CHARS_DEFAULT = 6000;
 let roleInjectMaxChars = ROLE_INJECT_MAX_CHARS_DEFAULT;
-function applyRoleInjectLimit(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return ROLE_INJECT_MAX_CHARS_DEFAULT;
-  return Math.min(20000, Math.max(1000, Math.round(n)));
-}
 const ROLE_RESERVED_NAMES = new Set(['README']);
 // Windows 保留设备名：roles/CON.md 这类路径会被系统当成设备而不是文件，
 // 写入会失败甚至挂起，因此在人格名层面直接拒绝。
@@ -1227,8 +1222,9 @@ function loadState() {
 function saveState() {
   // 统一走原子写：固定 `.tmp` 名 + 无 mode 的手写版本会在外部进程（杀软/备份）
   // 占住 sessions.json.tmp 时抛 EPERM，且写出的文件权限与其它 state 文件不一致。
-  if (!stateWritable) return; // 见 loadState：读失败/损坏时绝不回写，避免把丢失变成永久
+  if (!stateWritable) return false; // 见 loadState：读失败/损坏时绝不回写
   atomicWriteJson(STATE_FILE, state);
+  return true;
 }
 
 // ── 单实例锁 ─────────────────────────────────────────────────────────────────
@@ -1441,6 +1437,7 @@ function allowed(kind, id, cfg) {
   // OneBot 事件里的 id 可能是数字也可能是字符串（int64 序列化差异），统一转字符串比较。
   // 配置字段兼容单数（group/private）与复数（groups/privates）两种写法。
   const s = String(id);
+  if (kind === 'group') return groupAllowed(s, cfg);
   const denyList = cfg.deny[kind] ?? cfg.deny[kind + 's'] ?? [];
   if (denyList.map(String).includes(s)) return false;
   const allowList = cfg.allow[kind] ?? cfg.allow[kind + 's'] ?? [];
@@ -2853,6 +2850,7 @@ async function main() {
     for (const key of sessionAudit.removed) {
       delete state.sessions[key];
       delete state.sessionPolicies[key];
+      if (personaRecord(state.groupPersonaSessions)) delete state.groupPersonaSessions[key];
     }
     saveState();
     const message = `检测到 ${sessionAudit.duplicates.length} 个 sessionId 被多个 QQ 会话共用，已删除 ${sessionAudit.removed.length} 条映射；这些会话下一条消息会重建独立会话。`;
@@ -3144,7 +3142,7 @@ async function main() {
     }
     // 机器模式：换成"文本自动转发"的预设，模型不再持有发送工具。
     if (mode === 'group' && engineMode() === 'machine') {
-      const lite = resolvePresetName(cfg.socialV2?.engine?.machinePreset || 'qq-chat', { strict: true });
+      const lite = resolvePresetName(groupPresetName(cfg), { strict: true });
       if (!lite) {
         throw new Error(`机器模式需要 preset "qq-chat"，但它不在 DSH 可用清单中（${dshPresetIds.join(', ') || '未知'}）：请先运行 node scripts/setup-dsh.mjs 并重启 DSH`);
       }
@@ -3152,7 +3150,7 @@ async function main() {
     }
     // 二代仿真模式优先使用 socialV2.agentPreset；未配置时回退到默认聊天预设。
     // 主人私聊以外的通道 一律 strict：宁可建不出会话，也不给群聊套上带本地工具的默认 preset。
-    const wanted = mode === 'group' ? (cfg.socialV2?.agentPreset || cfg.agentPreset) : cfg.agentPreset;
+    const wanted = mode === 'group' ? groupPresetName(cfg) : cfg.agentPreset;
     return resolvePresetName(wanted, { strict: true }) || undefined;
   }
 
@@ -3235,9 +3233,12 @@ async function main() {
       st.bootstrapSent = false;
       st.modelSeenSeqs = new Set();
     }
-    saveState();
-    saveSocialV2State();
-    if (stopRemote) stopRetiredSessionWork(sessionId, key);
+    try {
+      saveState();
+      saveSocialV2State();
+    } finally {
+      if (stopRemote) stopRetiredSessionWork(sessionId, key);
+    }
     log(`${reason}，停用旧映射 ${key} -> ${sessionId}`);
   }
 
@@ -10869,6 +10870,28 @@ async function main() {
     log(`[早安] 已排定（${modeLabel}）：每天 ${hhmm} → ${conf.uin}（下次 ${new Date(plan.fireAt).toLocaleString()}）`);
   }
 
+  async function groupPersonaDelivery(key, sessionId) {
+    const enabled = personaRecord(state.groupPersonaSessions)?.[key] === sessionId;
+    const ready = isLoopbackBaseUrl(cfg.dsh.baseUrl) && await probeGroupPersona(
+      cfg.dsh.baseUrl, sessionId, key, (url, init) => api.doFetch(url, init),
+    );
+    if (!isCurrentSession(key, sessionId)) return 'retired';
+    if (!ready) return enabled ? 'retry' : 'inline';
+    if (ready.enabled && enabled) return 'system';
+    if (!stateWritable) return ready.enabled ? 'retry' : 'inline';
+
+    const previous = state.groupPersonaSessions;
+    state.groupPersonaSessions = { ...personaRecord(previous), [key]: sessionId };
+    try {
+      if (saveState()) return 'system';
+    } catch (error) {
+      log(`[persona] 保存群聊人格投递方式失败：${error?.code ?? 'write-failed'}，本次随唤醒投递`);
+    }
+    if (previous === undefined) delete state.groupPersonaSessions;
+    else state.groupPersonaSessions = previous;
+    return ready.enabled ? 'retry' : 'inline';
+  }
+
   // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueue 串行队列）。
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (!isSessionAllowed(key)) throw new Error(`当前模式不允许会话 ${key}`);
@@ -10925,7 +10948,16 @@ async function main() {
         ? opts.vectorBlock
         : await vectorRecallBlockForWake(key).catch(() => '');
       if (wakeBlocked()) return skipWake();
-      promptText = buildWakePromptV2(key, opts.wakeReason, vectorBlock);
+      const personaDelivery = await groupPersonaDelivery(key, sessionId);
+      if (personaDelivery === 'retired' || wakeBlocked()) return skipWake();
+      if (personaDelivery === 'retry') {
+        const error = Object.assign(new Error('DSH 暂时无法确认群聊人格，已保留唤醒待重试'), { code: 'persona.section-unavailable' });
+        if (opts.fromRetryQueue) throw error;
+        log(`[persona] ${error.message} (${key})`);
+        enqueueForRetry(key, promptText, opts);
+        return { ok: true, queued: true };
+      }
+      promptText = buildWakePromptV2(key, opts.wakeReason, vectorBlock, personaDelivery === 'system');
       wakeSnapshot = buildWakeSnapshotV2(key);
       if (wakeSnapshot) {
         promptText += `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_context_snapshot(afterSeq=readThroughSeq, include=["unread"]) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 的 throughSeq；新到消息留待处理。`;
@@ -11259,9 +11291,7 @@ async function main() {
     rolesDir: ROLES_DIR, roleStateFile: ROLE_STATE_FILE, readRoleState, activePersonaFile, readScene: readPersonaScene,
     getIdentity() {
       // 人格身份只使用主人称呼，QQ 号随发言者或管理员规则按通道组装。
-      let owner = '主人';
-      try { owner = String(adminIdentity()?.displayName || '主人').trim() || '主人'; } catch {}
-      return { owner, fallbackName: selfDisplayName || '这个角色' };
+      return personaIdentityInputs(adminIdentity().displayName, selfDisplayName);
     },
     getMaxChars: () => roleInjectMaxChars,
   });
@@ -11274,7 +11304,7 @@ async function main() {
   }
 
   function currentRoleHintV2(key = '') {
-    const card = formatGroupPersonaHint(personaPrompt.render('v2', key));
+    const card = personaPrompt.renderGroup(key);
     return [card, adminPromptLine(false), memoryCardPromptBlock(key), voiceStatusLine()].filter(Boolean).join('\n\n');
   }
 
@@ -12073,7 +12103,7 @@ async function main() {
     const roleState = readRoleState();
     let card = '';
     try {
-      card = personaPrompt.render('v2', key);
+      card = personaPrompt.renderGroup(key);
     } catch (error) {
       log(`唤醒人格卡组装失败（降级为指针）：${error?.message ?? error}`);
     }
@@ -12085,9 +12115,8 @@ async function main() {
     return `【当前角色】${name}\n${card}\n（人格提示、推荐值和可用工具可调用 qq_get_prompt 查看）\n\n`;
   }
 
-  function buildWakePromptV2(key, reason, vectorBlock = '') {
-    const roleState = readRoleState();
-    const roleLine = personaWakeBlockV2(key);
+  function buildWakePromptV2(key, reason, vectorBlock = '', personaInSystem = false) {
+    const roleLine = personaInSystem ? '' : personaWakeBlockV2(key);
     const identityLine = selfIdentityTextV2();
     // 每次唤醒都交代「什么内容属于哪个平台」（见 docs/PITFALLS.md）。
     const provenanceLine = buildProvenanceBlock();

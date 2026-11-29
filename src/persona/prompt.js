@@ -3,6 +3,16 @@ import path from 'node:path';
 import { GEN1_ROLE_LINE_RE, selectRoleText } from './card.js';
 import { buildPersonaIdentity, personaNameFromCard } from './identity.js';
 import { composePersonaPrompt, personaSceneFromKey } from './composition.js';
+export const ROLE_INJECT_MAX_CHARS_DEFAULT = 6000;
+export function applyRoleInjectLimit(value) {
+    const limit = Number(value);
+    if (!Number.isFinite(limit))
+        return ROLE_INJECT_MAX_CHARS_DEFAULT;
+    return Math.min(20000, Math.max(1000, Math.round(limit)));
+}
+export function personaIdentityInputs(owner, nickname) {
+    return { owner: owner.trim() || '主人', fallbackName: nickname.trim() || '这个角色' };
+}
 export function sanitizeRoleName(name) {
     return String(name ?? '').replace(/[^\w\u4e00-\u9fff-]/g, '');
 }
@@ -58,7 +68,11 @@ export function createPersonaPrompt({ rolesDir, roleStateFile, readRoleState, ac
         const identity = buildPersonaIdentity({ name, owner });
         return composePersonaPrompt({ core, scene, identity, mode, maxChars: getMaxChars(), sceneId });
     }
-    return { render, forPurpose: () => selectRoleText(roleRawContent(), 'v2') };
+    return {
+        render,
+        renderGroup: (key) => formatGroupPersonaHint(render('v2', key)),
+        forPurpose: () => selectRoleText(roleRawContent(), 'v2'),
+    };
 }
 export function isCjkLikeChar(ch) {
     if (!ch)

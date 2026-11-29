@@ -24,7 +24,7 @@ SurfCore 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，�
 | 角色、记忆、语音、目的机制 | [角色人格](work/CHARACTER_PERSONA.md) · [记忆卡](work/MEMORY_CARD.md) · [向量记忆](work/VECTOR_MEMORY.md) · [Embedding 包](work/EMBEDDING_PACKS.md) · [语音子系统](work/SUBSYSTEM-VOICE.md) · [目的机制](work/PURPOSE_OUTREACH.md) · [对话收尾](work/CONVERSATION_CLOSURE.md) · [QQ 会话身份与内容来源需求规格](work/CROSS_PLATFORM_IDENTITY.md) |
 | 控制台、账单、Token | [控制台离线测试](manuals/CONSOLE-UI-TESTING.md) · [Token 看板](architecture/TOKEN_USAGE_CONSOLE.md) · [账单文件](architecture/BILLING.md) |
 | 维护代码 | [数据与配置](architecture/DATA-AND-CONFIG.md) · [工具面与 preset](work/AGENT-TOOLS-AND-PRESETS.md) · [版本管理](manuals/VERSIONS.md) · [隐私检查](manuals/PRIVACY.md) · [报错规范](standards/ERROR-REPORTING.md) · [已知坑](PITFALLS.md) · [目录地图](FOLDER_MAP.md) |
-| 查最近的修复记录 | [案例目录](cases/README.md) · [控制台白名单保存](cases/2026-11-29-console-allowlist.md) · [人格主卡与场景](cases/2026-11-29-persona-core-scenes.md) |
+| 查最近的修复记录 | [案例目录](cases/README.md) · [控制台白名单保存](cases/2026-11-29-console-allowlist.md) · [人格主卡与场景](cases/2026-11-29-persona-core-scenes.md) · [群聊人格接入 DSH](cases/2026-11-29-group-persona-system-prompt.md) |
 
 ## 写文档的规矩
 
