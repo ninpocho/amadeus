@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "version": "0.8.9",
   "source": "git:HEAD",
-  "generatedAt": "2026-11-29T12:07:39.584Z",
+  "generatedAt": "2026-11-29T12:32:24.825Z",
   "files": {
     ".github/workflows/ci.yml": "aef235fabcbf347f299df6487f208c64dd35643e1561a37163a6ffc1e16cb1e9",
     ".gitignore": "7999eeae654e6f1e9fd6565ea48496ffd32b2f5fbf657ac8e03f5c659e8584cd",
@@ -275,7 +275,7 @@
     "scripts/test-media-fallback.mjs": "e3cb2b06c70b03a019d58a8aa899d8bdee792f0986f14876485ade0be56e26a1",
     "scripts/test-media-search.mjs": "2a4147903a6f67a867408870bb1569b4bce83d976910ae0e92f7c469a7376f4e",
     "scripts/test-memory-card-act.mjs": "88cd4582954e405758f29dd423f0ab5e35381ff329dd7af4bf22c5983331f3be",
-    "scripts/test-memory-card-wiring.mjs": "161092635baedc1b6a8b12a9024a10fadaf774dad90cc3a33be1a05e8f93c119",
+    "scripts/test-memory-card-wiring.mjs": "80679bc20cb32bcd69fba1d65ccf08bd18d25395ecee7324dc7261d753ea2795",
     "scripts/test-memory-card.mjs": "d0d2d35789844e1520469783faa803dbfb7166df744c55377c71201699397273",
     "scripts/test-memory-sharing.mjs": "ca244268acb1435b1b0d872a74d8f7174bea2068d6e823cee7ea6418ae54fe2b",
     "scripts/test-model-options.mjs": "5e048243af5e7ea699ec833f763f36e59596a186f992c40cb9a1fad2057dc1c0",

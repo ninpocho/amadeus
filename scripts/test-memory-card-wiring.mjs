@@ -1,5 +1,4 @@
-// 记忆卡「接线」静态回归：核心模块单测通过，不代表桥接/调度器/控制台真的用上了它。
-// 这里只读源码断言关键接线，不启动服务、不写真实数据。
+// 记忆卡接线回归：检查桥接收发后的落盘结果，以及提示词、插件和控制台的接线。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,10 +15,7 @@ const store = read('plugins/surfcore/lib/store.js');
 const memoryCore = read('src/memory-card.js');
 const memoryPlugin = read('plugins/surfcore/lib/memory-card.js');
 
-// 1) 桥接：消息进来写 inbox；QQ 提示词两条路径都注入记忆卡；有容量告警私聊端点。
-assert.match(bridge, /appendMemoryInboxEvent\(MEMORY_CARD_PATHS/, '桥接没有把消息写入记忆卡 inbox');
-assert.match(bridge, /recordMemoryInboxEvent\(\{ key, kind, event, plainContent, textContent, isOwner, quoteTargetIsSelf \}\)/, '桥接没有在 handleIncoming 里记录记忆');
-assert.match(bridge, /isSelf: true/, '桥接 inbox 自发言没有 isSelf 标记');
+// 1) 桥接提示词注入和容量告警端点。
 assert.match(bridge, /const memoryCardText = memoryCardPromptBlock\(/, 'v2 唤醒提示没有注入记忆卡');
 assert.match(bridge, /\/api\/memory-card\/notify/, '桥接缺少记忆卡容量告警端点');
 assert.match(bridge, /memoryCard: memoryMode\(\) === 'vector' \? '' : memoryCardPromptBlock\(key\)/, 'qq_get_prompt 没有按模式返回记忆卡');
@@ -75,38 +71,56 @@ assert.match(client, /初次相遇：/, '控制台没有显示当前初次相遇
 assert.match(index, /set-first-meet/, '插件动作白名单没有 set-first-meet');
 assert.match(client, /最初/, '控制台没有「最初」说明/标记');
 
-// 6) 真实 bridge.js（VM fixture）：注入块能读、主人消息能进 inbox、不会写真实 ~/.dsh。
+// 6) 桥接夹具：通过收发入口检查临时 inbox 和提示词。
 const { bridgeHarness } = await import('./audit-bridge-harness.mjs');
-const harness = await bridgeHarness({ config: { ownerQQ: 123, allow: { private: ['123'], groups: ['456'] } } });
+const harness = await bridgeHarness({
+  config: { ownerQQ: 123, allow: { private: ['123'], groups: ['456'] }, deny: { users: ['777'] } },
+});
 try {
   const memoryDir = path.join(harness.temp, 'dsh', 'surfcore', 'memory');
+  const inboxFile = path.join(memoryDir, 'memory-inbox.jsonl');
+  const readInbox = () => fs.readFileSync(inboxFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   fs.mkdirSync(memoryDir, { recursive: true });
   fs.writeFileSync(path.join(memoryDir, 'memory-card-prompt-qq.md'), '【测试记忆卡】主人第一次对角色说话，要永远记得。');
   assert.match(harness.memoryCardPromptBlock(), /测试记忆卡/, '桥接没有读到记忆卡注入块');
-  assert.match(harness.personaToolHint('private:123'), /测试记忆卡/, '主人私聊工具提示没有拼上记忆卡');
-  harness.recordMemoryInboxEvent({
-    key: 'private:123',
-    kind: 'private',
-    event: { user_id: '123', sender: { nickname: '主人' }, self_id: '999' },
-    plainContent: '今天想你了',
-    textContent: '今天想你了',
-    isOwner: true,
-    quoteTargetIsSelf: false,
+  const key = 'private:123';
+  assert.match(harness.personaToolHint(key), /测试记忆卡/, '主人私聊工具提示没有拼上记忆卡');
+
+  const textEvent = (userId, messageId, text) => ({
+    user_id: userId,
+    self_id: '999',
+    message_id: messageId,
+    sender: { nickname: '测试发送者' },
+    message: [{ type: 'text', data: { text } }],
   });
+  await harness.handleIncoming('private', '123', textEvent('123', 1, '今天想你了'), harness.cfg);
+  const incoming = readInbox();
+  assert.equal(incoming.length, 1, '主人私聊应写入一条记录');
+  assert.partialDeepStrictEqual(incoming[0], {
+    platform: 'qq', kind: 'private', conversationKey: key, senderId: '123',
+    isOwner: true, isSelf: false, private: true, text: '今天想你了',
+  });
+
+  await harness.handleIncoming('private', '888', textEvent('888', 2, '这是一条未授权的私聊消息'), harness.cfg);
+  assert.deepEqual(readInbox(), incoming, '未授权私聊不得写入记忆');
+  await harness.handleIncoming('group', '456', {
+    ...textEvent('777', 3, '主人，今天有一件值得记下的事'), group_id: '456',
+  }, harness.cfg);
+  assert.deepEqual(readInbox(), incoming, '被拉黑的群成员不得写入记忆');
+
   const reply = '测试她的回复 api_key=fixture-long-private-key';
-  const sent = await harness.sendToQQ('private:123', reply, { remember: true });
+  const sent = await harness.sendToQQ(key, reply, { remember: true });
   assert.equal(sent.ok, true);
   assert.equal(harness.calls.sent.at(-1).text, reply);
-  const recent = harness.getSocialV2State('private:123').recentMessages.at(-1);
-  assert.ok(!recent.text.includes('fixture-long-private-key'));
-  const inboxLines = fs.readFileSync(path.join(memoryDir, 'memory-inbox.jsonl'), 'utf8').trim().split('\n');
-  assert.equal(inboxLines.length, 2, '主人消息 + 她自己的发言没有都写进 fixture inbox');
-  assert.match(inboxLines[0], /今天想你了/);
-  assert.match(inboxLines[1], /测试她的回复/);
-  assert.ok(!inboxLines[1].includes('fixture-long-private-key'));
-  assert.match(inboxLines[1], /"isSelf":true/);
-  assert.equal(inboxLines[0].includes('sk-'), false);
-  const key = 'private:123';
+  const recent = harness.getSocialV2State(key).recentMessages.at(-1);
+  assert.doesNotMatch(recent.text, /fixture-long-private-key/);
+  const inbox = readInbox();
+  assert.equal(inbox.length, 2, '回复应追加一条记录');
+  assert.deepEqual(inbox[0], incoming[0]);
+  assert.partialDeepStrictEqual(inbox[1], { platform: 'qq', kind: 'private', conversationKey: key, isSelf: true });
+  assert.match(inbox[1].text, /测试她的回复/);
+  assert.doesNotMatch(inbox[1].text, /fixture-long-private-key/);
+
   await harness.resetOwnerSession(key);
   const text = () => harness.calls.prompts.at(-1).content[0].text;
   const submit = harness.api.sessions.prompt;
