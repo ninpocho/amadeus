@@ -19,6 +19,7 @@ import { createLearnerTurns } from '../src/bridge/learner-turns.js';
 import { createTurnCompletion } from '../src/bridge/turn-completion.js';
 import { createTurnTracker } from '../src/bridge/turn-tracker.js';
 import { createBridgeLogger, createCappedLogger, TokenRedactor } from '../src/bridge/logger.js';
+import { createProcessLock } from '../src/bridge/process-lock.js';
 import { createWakeScheduler, isTimerWakeReason } from '../src/bridge/wake-scheduler.js';
 import * as inbound from '../src/bridge/inbound-message.js';
 import * as forward from '../src/forward.js';
@@ -272,9 +273,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     createBridgeLogger, createCappedLogger, TokenRedactor,
     fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
-    // 锁文件探测用（bridge.js 顶层的 consolePortInUse）；
-    // 固定桩掉：测试不应该真去 netstat 宿主机。
-    execFileSync: () => '',
+    createProcessLock: options => createProcessLock({ ...options, probePort: () => false }),
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
     // 之前只给 pid/platform/kill/exit，导致 `process.env.FFMPEG_PATH` 直接抛 TypeError。
     // DSH_HOME 指向临时目录：记忆卡的 inbox / 注入块只能写在 fixture 里，绝不能碰真实用户数据。

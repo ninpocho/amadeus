@@ -240,6 +240,7 @@ const tests = [
   'test-session-map.mjs',
   'test-bridge-fs-store.mjs',
   'test-bridge-logger.mjs',
+  'test-bridge-process-lock.mjs',
   // 记忆卡手动操作：toast 不能阻断 reload，不能引用 item。
   'test-memory-card-act.mjs',
   // 限制失败：结构化错误 + 概览 L1 报告 + 本限制提醒。
