@@ -73,29 +73,54 @@ async function waitExit(pid, timeoutMs = 60 * 60_000) {
   return false;
 }
 
-function copyZip(staging, target) {
-  // robocopy 比 cpSync 可靠：能处理大量文件、失败会返回码。
-  // 2026-10-29：从 /MIR 改成 /E —— **只覆盖、不删除**。
-  // /MIR 会删掉"源里没有"的文件，连用户自建文件一起删；现在宁可留旧文件也不误删。
-  const exDirs = ['state', 'backups', 'node_modules', '.git', 'logs', 'staging', 'characters', 'voice-packs', 'tmp-update*'];
-  const exFiles = ['config.json', 'updates-pending.json'];
-  const argv = [
-    staging, target,
-    // ZIP entries can match the installed size and timestamp despite different contents.
-    '/E', '/IS',
-    '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:2', '/W:1',
-    '/XD', ...exDirs,
-    '/XF', ...exFiles,
-  ];
+async function copyZip(staging, target) {
+  const excludedDirs = new Set(['state', 'backups', 'node_modules', '.git', 'logs', 'staging', 'characters', 'voice-packs']);
+  const excludedFiles = new Set(['config.json', 'updates-pending.json']);
+  let scratchDir;
+  let scratchFile;
   try {
-    execFileSync('robocopy', argv, { windowsHide: true, stdio: 'pipe', timeout: 10 * 60_000 });
+    fs.mkdirSync(target, { recursive: true });
+    scratchDir = fs.mkdtempSync(path.join(target, '.surfcore-copy-'));
+    scratchFile = path.join(scratchDir, 'file');
+
+    async function copyDirectory(source, destination) {
+      const entries = fs.readdirSync(source, { withFileTypes: true });
+      fs.mkdirSync(destination, { recursive: true });
+      for (const entry of entries) {
+        const name = entry.name.toLowerCase();
+        const from = path.join(source, entry.name);
+        const to = path.join(destination, entry.name);
+        if (entry.isDirectory()) {
+          if (excludedDirs.has(name) || name.startsWith('tmp-update')) continue;
+          await copyDirectory(from, to);
+        } else if (entry.isFile() && !excludedFiles.has(name)) {
+          // Copy bytes even when Windows reports matching file metadata. Replace
+          // the installed file only after the staged copy is complete.
+          fs.copyFileSync(from, scratchFile);
+          for (let attempt = 0; ; attempt++) {
+            try {
+              fs.renameSync(scratchFile, to);
+              break;
+            } catch (error) {
+              if (attempt >= 2 || !['EACCES', 'EBUSY', 'EPERM'].includes(error.code)) throw error;
+              await sleep(1000);
+            }
+          }
+        }
+      }
+    }
+
+    await copyDirectory(staging, target);
     return { ok: true };
   } catch (error) {
-    // robocopy: 0/1 成功，>=8 失败
-    const code = Number(error?.status ?? -1);
-    if (code >= 0 && code < 8) return { ok: true, code };
-    const detail = `${error?.stdout || ''}${error?.stderr || ''}`.trim().slice(-500);
-    return { ok: false, error: `robocopy 失败（exit ${code}）：${detail}` };
+    return { ok: false, error: `复制更新文件失败：${error.message}` };
+  } finally {
+    if (scratchFile) {
+      try { fs.rmSync(scratchFile, { force: true }); } catch {}
+    }
+    if (scratchDir) {
+      try { fs.rmdirSync(scratchDir); } catch {}
+    }
   }
 }
 
@@ -143,7 +168,7 @@ try {
 
   const result = jobKind === 'git'
     ? gitPull(pending.target, pending.branch)
-    : copyZip(pending.staging, pending.target);
+    : await copyZip(pending.staging, pending.target);
 
   if (!result.ok) {
     log(`[apply-update] 失败：${result.error}`);
