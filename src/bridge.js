@@ -1026,9 +1026,15 @@ function acquireLock(port) {
   }
   if (result.kind === 'occupied') {
     const pid = result.pid ? `PID ${result.pid}，` : '';
-    const portStatus = { occupied: '控制台端口已占用。', free: '控制台端口空闲。', unknown: '无法确认控制台端口状态。' };
-    const recovery = result.recoveryFile ? `锁正在接管（${result.recoveryFile}）。` : '';
-    console.error(`[bridge] 无法取得单实例锁（${pid}锁文件 ${LOCK_FILE}）。${portStatus[result.portStatus] ?? ''}${recovery}请确认桥接已退出后再检查残留锁文件。`);
+    const portStatus = {
+      occupied: '控制台端口已占用。',
+      free: '控制台端口空闲。',
+      unknown: `控制台端口探测失败（${result.portProbe?.code}）。`,
+    };
+    const recovery = result.recovery
+      ? `接管锁暂不可用（${result.recovery.pid ? `PID ${result.recovery.pid}，` : ''}${result.recovery.file}）。`
+      : '';
+    console.error(`[bridge] 无法取得单实例锁（${pid}锁文件 ${LOCK_FILE}）。${portStatus[result.portProbe?.status] ?? ''}${recovery}请确认桥接已退出后再检查残留锁文件。`);
     process.exit(2);
   }
   console.error(`[bridge] 无法取得锁文件 ${LOCK_FILE}：${result.error?.message ?? result.error}`);

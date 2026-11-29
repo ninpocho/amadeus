@@ -275,7 +275,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     createBridgeLogger, createCappedLogger, TokenRedactor,
     fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
-    createProcessLock: options => createProcessLock({ ...options, probePort: () => 'free' }),
+    createProcessLock: options => createProcessLock({ ...options, probePort: () => ({ status: 'free' }) }),
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
     // 之前只给 pid/platform/kill/exit，导致 `process.env.FFMPEG_PATH` 直接抛 TypeError。
     // DSH_HOME 指向临时目录：记忆卡的 inbox / 注入块只能写在 fixture 里，绝不能碰真实用户数据。

@@ -8,11 +8,19 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { consolePortInUse, createProcessLock } from '../src/bridge/process-lock.js';
 
-if (process.argv[2] === '--child') {
-  const lock = createProcessLock({ file: process.argv[3], port: Number(process.argv[4]) });
+if (process.argv[2] === '--child' || process.argv[2] === '--abandon-recovery') {
+  const file = process.argv[3];
+  if (process.argv[2] === '--abandon-recovery') {
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = target => {
+      if (target === file) process.exit(97);
+      return unlink(target);
+    };
+  }
+  const lock = createProcessLock({ file, port: Number(process.argv[4]) });
   const result = lock.acquire();
   process.on('disconnect', () => lock.release());
-  process.send({ ok: result.ok, kind: result.kind, recovered: result.recovered, portStatus: result.portStatus });
+  process.send(result);
 } else {
   await testProcessLock();
 }
@@ -21,7 +29,8 @@ async function testProcessLock() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-process-lock-'));
   const file = path.join(dir, 'bridge.lock');
   const port = 43100;
-  const dead = () => { throw Object.assign(new Error('fixture missing PID'), { code: 'ESRCH' }); };
+  const stalePid = process.pid === 0x7fffffff ? process.pid - 1 : 0x7fffffff;
+  const withCode = code => Object.assign(new Error(`Fixture ${code}`), { code });
   const children = [];
 
   function startChild(port) {
@@ -45,9 +54,9 @@ async function testProcessLock() {
     assert.equal(fs.readFileSync(file, 'utf8'), String(process.pid));
     const contender = createProcessLock({
       file, port, checkPid: pid => assert.equal(pid, process.pid),
-      probePort: number => { assert.equal(number, port); return 'occupied'; },
+      probePort: number => { assert.equal(number, port); return { status: 'occupied' }; },
     });
-    assert.deepEqual(contender.acquire(), { ok: false, kind: 'occupied', pid: process.pid, portStatus: 'occupied' });
+    assert.deepEqual(contender.acquire(), { ok: false, kind: 'occupied', pid: process.pid, portProbe: { status: 'occupied' } });
     contender.release();
     assert.equal(fs.readFileSync(file, 'utf8'), String(process.pid));
     lock.release();
@@ -56,20 +65,31 @@ async function testProcessLock() {
     fs.writeFileSync(file, '');
     assert.deepEqual(createProcessLock({ file, port }).acquire(), { ok: false, kind: 'occupied' });
     assert.equal(fs.readFileSync(file, 'utf8'), '');
-    fs.writeFileSync(file, '1');
+    fs.writeFileSync(file, String(stalePid));
+    const probePort = port => consolePortInUse(port, () => { throw withCode('EPERM'); });
     const inaccessible = createProcessLock({
-      file, port, probePort: () => 'unknown',
-      checkPid() { throw Object.assign(new Error('fixture inaccessible PID'), { code: 'EPERM' }); },
+      file, port, probePort,
+      checkPid() { throw withCode('EPERM'); },
     });
-    assert.deepEqual(inaccessible.acquire(), { ok: false, kind: 'occupied', pid: 1, portStatus: 'unknown' });
+    assert.deepEqual(inaccessible.acquire(), {
+      ok: false, kind: 'occupied', pid: stalePid, portProbe: { status: 'unknown', code: 'EPERM' },
+    });
+    assert.deepEqual(consolePortInUse(port, () => `  TCP    127.0.0.1:${port}    0.0.0.0:0    LISTENING    42`), { status: 'occupied' });
+    assert.deepEqual(consolePortInUse(port, () => ''), { status: 'free' });
+    assert.deepEqual(consolePortInUse(-1), { status: 'unknown', code: 'ERR_INVALID_PORT' });
 
-    fs.writeFileSync(file, '1');
-    const recovery = createProcessLock({ file, port, checkPid: dead });
+    const recovery = createProcessLock({
+      file, port,
+      checkPid(pid) { if (pid === stalePid) throw withCode('ESRCH'); },
+    });
     const recoveryFile = file + '.recovering';
     fs.writeFileSync(recoveryFile, String(process.pid));
-    assert.deepEqual(recovery.acquire(), { ok: false, kind: 'occupied', recoveryFile });
-    assert.equal(fs.readFileSync(file, 'utf8'), '1');
-    fs.unlinkSync(recoveryFile);
+    assert.deepEqual(recovery.acquire(), { ok: false, kind: 'occupied', recovery: { file: recoveryFile, pid: process.pid } });
+    assert.equal(fs.readFileSync(file, 'utf8'), String(stalePid));
+    assert.equal(fs.readFileSync(recoveryFile, 'utf8'), String(process.pid));
+    fs.writeFileSync(recoveryFile, '');
+    assert.deepEqual(recovery.acquire(), { ok: false, kind: 'occupied', recovery: { file: recoveryFile, pid: undefined } });
+    fs.writeFileSync(recoveryFile, String(stalePid));
     assert.deepEqual(recovery.acquire(), { ok: true, recovered: true });
     recovery.release();
 
@@ -82,7 +102,6 @@ async function testProcessLock() {
     await once(listener, 'listening');
     const realPort = listener.address().port;
     try {
-      if (process.platform === 'win32') assert.equal(consolePortInUse(realPort), 'occupied');
       const { bridgeHarness } = await import('./audit-bridge-harness.mjs');
       const bridgeExit = Promise.withResolvers();
       const bridge = await bridgeHarness({ config: { consolePort: realPort }, onExit: bridgeExit.resolve });
@@ -98,24 +117,31 @@ async function testProcessLock() {
       await new Promise((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
     }
 
-    if (process.platform === 'win32') assert.equal(consolePortInUse(realPort), 'free');
-    assert.equal(consolePortInUse(-1), 'unknown');
     const holder = startChild(realPort);
     assert.equal((await holder.result).ok, true);
     const contenderBeforeListen = startChild(realPort);
-    assert.deepEqual(await contenderBeforeListen.result, {
-      ok: false, kind: 'occupied', portStatus: process.platform === 'win32' ? 'free' : 'unknown',
-    });
+    const blocked = await contenderBeforeListen.result;
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.kind, 'occupied');
+    assert.equal(blocked.pid, holder.child.pid);
     assert.equal(fs.readFileSync(file, 'utf8'), String(holder.child.pid));
     holder.child.kill();
     await holder.exited;
+
+    const abandoned = fork(fileURLToPath(import.meta.url), ['--abandon-recovery', file, String(realPort)], { windowsHide: true });
+    const abandonedExit = once(abandoned, 'exit');
+    children.push({ child: abandoned, exited: abandonedExit });
+    assert.equal((await abandonedExit)[0], 97);
+    assert.equal(fs.readFileSync(file, 'utf8'), String(holder.child.pid));
+    assert.equal(fs.readFileSync(recoveryFile, 'utf8'), String(abandoned.pid));
 
     const contenders = [startChild(realPort), startChild(realPort)];
     const results = await Promise.all(contenders.map(({ result }) => result));
     assert.equal(results.filter(result => result.ok).length, 1);
     const winner = results.findIndex(result => result.ok);
-    assert.equal(results[winner].recovered, true);
     assert.equal(fs.readFileSync(file, 'utf8'), String(contenders[winner].child.pid));
+    assert.equal(fs.existsSync(recoveryFile), false);
+    assert.deepEqual(fs.readdirSync(dir), ['bridge.lock']);
     contenders[winner].child.disconnect();
     await contenders[winner].exited;
     assert.equal(fs.existsSync(file), false);
