@@ -1,4 +1,4 @@
-// 人格分层组合及 QQ 群聊唤醒、主人私聊和工具视图的离线回归。
+// DSH QQ system prompt section、桥接投递和工具视图的离线回归。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,7 +6,8 @@ import { bridgeHarness } from './audit-bridge-harness.mjs';
 import { createQqPersonaSection } from '../src/persona/dsh-section.js';
 import { QQ_PERSONA_KEY_HEADER, QQ_PERSONA_SECTION } from '../src/persona/qq-session.js';
 
-// 验证实际投递和工具响应。测试只使用临时目录及夹具 DSH。
+// 旧角色卡继续支持工具查询，群聊唤醒和主人来信的 user prompt 不重复携带卡片正文。
+// 测试只使用临时目录及夹具 DSH。
 const group = 'group:456';
 const ownerKey = 'private:123';
 const legacy = await bridgeHarness({ files: {

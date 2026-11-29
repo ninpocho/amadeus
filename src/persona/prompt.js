@@ -114,7 +114,7 @@ function convertExampleSpacesToComma(line) {
     return out;
 }
 export function formatGroupPersonaHint(raw) {
-    // qq_get_prompt 沿用未加模式标记的旧卡片兼容。
+    // 群聊 system prompt 和工具视图共用旧卡片的兼容规则。
     if (!raw)
         return '';
     const lines = raw.split('\n');

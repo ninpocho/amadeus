@@ -267,7 +267,7 @@ function listRoles() {
 }
 
 // ── 人格文件读写 ────────────────────────────────────────────────────────────
-// 人格提示词 = roles/<名称>.md，由桥接在每条消息前注入（热生效，无需重启 DSH）。
+// 人格卡由 DSH 的 QQ system prompt section 读取。桥接提供角色管理和工具查询。
 const ROLES_DIR = path.join(ROOT, 'roles');
 const ROLE_NAME_MAX = 40;
 const ROLE_CONTENT_MAX_BYTES = 64 * 1024;
@@ -378,9 +378,9 @@ function writeRoleContent(name, content) {
 // ── 二代仿真预设提示词（「仿真」层）────────────────────────────────────────
 // 与「人格」层的边界：
 //   仿真提示词 = 预设内置，规定 AI 怎么调工具、怎么参与群聊（行为与协议）
-//   人格提示词 = roles/<名称>.md，规定 AI 是谁、什么性格（人设与语气）
+//   人格提示词 = 当前角色主卡和会话场景，规定 AI 是谁、什么性格（人设与语气）
 // 仿真层改完需要重启 DSH 才生效（preset 由 DSH 在会话创建时装配）；
-// 人格层由桥接每条消息注入，保存即生效。
+// 人格层由 DSH 在组装 system prompt 时读取当前角色。
 // 两代仿真各自有独立的预设提示词：一代 qq-chat（空格分条 / [SILENT]），
 // 二代 qq-chat-v2（一切皆工具）。控制台可分别查看与修改。
 const PRESET_NAMES = { v1: 'qq-chat', v2: 'qq-chat-v2' };

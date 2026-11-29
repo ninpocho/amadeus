@@ -254,7 +254,7 @@ const tests = [
   // A+B 账单：角色/会话 Markdown + 自动写入服务。
   'test-billing-report.mjs',
   'test-billing-service.mjs',
-  // 唤醒人格卡注入：二代唤醒必须带人格卡正文，且与 qq_get_prompt 同源（2026-11-01 A1）。
+  // QQ 人格由 DSH system prompt section 组装，桥接投递不重复携带卡片正文。
   'test-persona-wake-injection.mjs',
 ];
 let failed = 0;
