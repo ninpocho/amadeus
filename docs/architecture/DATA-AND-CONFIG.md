@@ -3,7 +3,7 @@
 > 这份文档回答：**配置写在哪、每个键管什么、改了什么时候生效**；**运行时数据存在哪、谁写谁读、能不能删**。
 >
 > 一句话记住：**两份配置、两个状态根、一个角色包**。
-> **最后核对**：2026-10-26（全仓库逐行梳理）。配套阅读：总纲 [ARCHITECTURE.md](ARCHITECTURE.md) · 边界 [BOUNDARIES.md](BOUNDARIES.md) · 索引 [../README.md](../README.md)。
+> **最后核对**：2026-10-26（全仓库逐行梳理）。配套阅读：总纲 [ARCHITECTURE.md](ARCHITECTURE.md) · 边界 [BOUNDARIES.md](../standards/BOUNDARIES.md) · 索引 [../README.md](../README.md)。
 
 ---
 
@@ -196,7 +196,7 @@
 | `ui` | `activeTab`、`showAdvanced` | 界面偏好 |
 | `updates` | `enabled`、`checkOnStart`、`startDelayMs`（20s）、`intervalMs`（6h）、`components[]`、`voice.localVersionUrl`、`voice.cloudVersionUrl` | **组件更新**（2026-10-26）：一个面板同时查 SurfCore 本体 / 两个语音包 / 自定义组件。两条通道：**git**（`fetch` 只读 + `merge --ff-only`，本地有改动或未推送提交被拒）与 **release**（比 `version.json` 里的版本号，下 zip → sha256 校验 → 交给组件自己的安装器）。`components[]` 每项 `{id,name,dir,kind,branch,versionUrl}` 可把别的仓库纳入检查。状态落 `updates.json`（`dismissed[id]=remote commit 或版本号`，"不再提示本次"只对这一版生效） |
 
-记忆卡子键（`memoryCard.*`，完整语义见 [MEMORY_CARD.md](MEMORY_CARD.md)）：
+记忆卡子键（`memoryCard.*`，完整语义见 [MEMORY_CARD.md](../work/MEMORY_CARD.md)）：
 `enabled`、`maxChars`、`warnChars`（60000）、`injectMaxChars.qq`（2200）、`recentDays`（7）、
 `fuzzyAfterDays`（7）、`forgetAfterDays`（60）、`dailyHour`（4）、`minOwnerImportance`（65）、
 `compactTo`、`maxRecords`（600）、`fullMaxBytes`、`fullMaxRecords` 等。

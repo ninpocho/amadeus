@@ -3,7 +3,7 @@
 > 这份文档回答：**agent 的手从哪来**（三个 MCP server + 42 个 `qq_*` 工具）、**哪些手被绑住**
 > （五层闸门 + fail-closed 守卫）、**她戴哪张面具**（`qq-chat` / `qq-chat-v2` 两代 preset）、
 > **这些是怎么装进 DSH 的**。
-> **最后核对**：2026-10-26（全仓库逐行梳理）。配套阅读：总纲 [ARCHITECTURE.md](ARCHITECTURE.md) · 边界 [BOUNDARIES.md](BOUNDARIES.md) · 索引 [../README.md](../README.md)。
+> **最后核对**：2026-10-26（全仓库逐行梳理）。配套阅读：总纲 [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) · 边界 [BOUNDARIES.md](../standards/BOUNDARIES.md) · 索引 [../README.md](../README.md)。
 
 ---
 
@@ -227,6 +227,6 @@ plugins/surfcore/presets/<preset>.patch.yml                    ← 生成物（�
 - `mcp-host-server.js` / `mcp-web-search-safe.js` 的传输细节与错误透传没有逐行展开。
 - preset 的人格正文（`persona.prefix`，数千字）没有全文抄进本文档——它是产品内容，直接看源文件。
 
-> 相关文档：[ARCHITECTURE.md](ARCHITECTURE.md)（工具面在整体里的位置）、
-> [BOUNDARIES.md](BOUNDARIES.md)（失败模式总表）、[DSH_SETUP.md](DSH_SETUP.md)（安装细节）、
+> 相关文档：[ARCHITECTURE.md](../architecture/ARCHITECTURE.md)（工具面在整体里的位置）、
+> [BOUNDARIES.md](../standards/BOUNDARIES.md)（失败模式总表）、[DSH_SETUP.md](../manuals/DSH_SETUP.md)（安装细节）、
 > [../PITFALLS.md](../PITFALLS.md)（preset 生成物漂移、守卫名单对账）。

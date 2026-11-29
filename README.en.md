@@ -4,8 +4,8 @@ SurfCore connects QQ to DeepSeek Harness (DSH) on Windows. SnowLuma handles QQ t
 
 ## Getting started
 
-Install Node.js 22.13 or later, DSH and SnowLuma. Sign in to QQ through SnowLuma. Clone `https://github.com/phlzy/Amadeus.git`, open the repository root and follow the [installation guide](docs/guides/INSTALL.md). Owner DMs can invoke local tools. Group conversations use the QQ agent preset. See the [access boundaries](docs/guides/BOUNDARIES.md) before configuring either channel.
+Install Node.js 22.13 or later, DSH and SnowLuma. Sign in to QQ through SnowLuma. Clone `https://github.com/phlzy/Amadeus.git`, open the repository root and follow the [installation guide](docs/manuals/INSTALL.md). Owner DMs can invoke local tools. Group conversations use the QQ agent preset. See the [access boundaries](docs/standards/BOUNDARIES.md) before configuring either channel.
 
 ## Development
 
-The bridge entry point is [src/bridge.js](src/bridge.js). Run `npm run test:audit` for the offline audit and `npm run test:regressions` for bridge changes. See the [architecture guide](docs/guides/ARCHITECTURE.md), [documentation index](docs/README.md) and [security policy](SECURITY.md).
+The bridge entry point is [src/bridge.js](src/bridge.js). Run `npm run test:audit` for the offline audit and `npm run test:regressions` for bridge changes. See the [architecture guide](docs/architecture/ARCHITECTURE.md), [documentation index](docs/README.md) and [security policy](SECURITY.md).

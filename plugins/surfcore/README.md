@@ -179,7 +179,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 - `GET/POST /dsh-surfcore/api/memory-card`（`maintain` / `compact` / `pin` / `forget` / `ack` / `add` / `restore` / `set-first-meet` / `clear-first-meet`）；
 - `GET /dsh-surfcore/api/memory-card/full?q=&limit=`（全量卡状态 / 全文预览 / 关键词召回，只读）。
 
-完整规则、评分表、配置项与验证步骤见 [`docs/guides/MEMORY_CARD.md`](../../docs/guides/MEMORY_CARD.md)。
+完整规则、评分表、配置项与验证步骤见 [`docs/work/MEMORY_CARD.md`](../../docs/work/MEMORY_CARD.md)。
 
 ## QQ 早安问候
 

@@ -8,7 +8,7 @@
 > - 用 `<仓库根>` / `<工作区>` / `<语音工程>` / `<DSH 用户目录>` 代替具体绝对路径；不写 QQ 号、群号、令牌、云厂商密钥。
 > - 仓库外源码统一简写为 `voxd/…`：指 `<语音工程>/packages/voice-local/voxd/…`（两个包共用同一份 voxd 代码）。
 > - 「语音条」= OneBot `record` 段；「语音库」= `socialV2.voice.dir` 指向的本地目录；「路由」= `socialV2.voice.tts.route`（`local` / `cloud`）。
-> **最后核对**：2026-10-26（全仓库逐行梳理）。配套阅读：总纲 [ARCHITECTURE.md](ARCHITECTURE.md) · 边界 [BOUNDARIES.md](BOUNDARIES.md) · 索引 [../README.md](../README.md)。
+> **最后核对**：2026-10-26（全仓库逐行梳理）。配套阅读：总纲 [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) · 边界 [BOUNDARIES.md](../standards/BOUNDARIES.md) · 索引 [../README.md](../README.md)。
 
 ---
 
@@ -628,7 +628,7 @@ voice.enabled 检查（仅这里，底层不查）          src/bridge.js:2323
 1. 工具返回值有 `verified` 字段，只有 `get_msg` 真读到 `record` 段才是 `true`（`src/bridge.js:6742-6743`、`:2286-2315`）。
 2. 工具描述明确写「只有 `verified=true` 才能对用户说你发了语音」「返回 502 说明服务没起来，改回打字，不要重试也不要假装发了」（`src/mcp-snowluma-safe.js:1195`）。
 3. 预设提示词把这条写成硬规则（`dsh/agent-presets/qq-chat-v2/agent.cordis.yml:41`）。
-4. 架构文档也把它列为失败模式：「合成失败 → 502 → 模型改回打字（不会伪造"我发了语音"）」（`docs/guides/ARCHITECTURE.md:59`）。
+4. 架构文档也把它列为失败模式：「合成失败 → 502 → 模型改回打字（不会伪造"我发了语音"）」（`docs/architecture/ARCHITECTURE.md:59`）。
 
 ---
 
