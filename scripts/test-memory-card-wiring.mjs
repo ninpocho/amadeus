@@ -83,7 +83,7 @@ try {
   fs.mkdirSync(memoryDir, { recursive: true });
   fs.writeFileSync(path.join(memoryDir, 'memory-card-prompt-qq.md'), '【测试记忆卡】主人第一次对角色说话，要永远记得。');
   assert.match(harness.memoryCardPromptBlock(), /测试记忆卡/, '桥接没有读到记忆卡注入块');
-  assert.match(harness.currentRoleHint(), /测试记忆卡/, 'v1/chat 角色提示没有拼上记忆卡');
+  assert.match(harness.personaToolHint('private:123'), /测试记忆卡/, '主人私聊工具提示没有拼上记忆卡');
   harness.recordMemoryInboxEvent({
     key: 'private:123',
     kind: 'private',

@@ -27,8 +27,8 @@ import {
 } from './paths.js';
 import { resolvePersonaFile } from './persona.js';
 import { PERSONA_SCENE_LABELS } from '../../../src/persona/composition.js';
-import { createGroupPersonaSection } from '../../../src/persona/dsh-section.js';
-import { GROUP_PERSONA_HEALTH_PATH } from '../../../src/persona/group-session.js';
+import { createQqPersonaSection } from '../../../src/persona/dsh-section.js';
+import { QQ_PERSONA_HEALTH_PATH, QQ_PERSONA_KEY_HEADER } from '../../../src/persona/qq-session.js';
 import { readQqSelfIdentity } from '../../../src/self-identity.js';
 import { discoverSnowLumaConnection } from '../../../src/snowluma-conn.js';
 import { unwrapSchemaValue } from '../../../src/schema-values.js';
@@ -534,7 +534,7 @@ export function apply(ctx) {
   };
 
   const disposers = [];
-  const groupPersona = createGroupPersonaSection({
+  const qqPersona = createQqPersonaSection({
     root: QQBOT_ROOT,
     stateDir: QQ_STATE_DIR(),
     activePersonaFile,
@@ -545,10 +545,10 @@ export function apply(ctx) {
   });
   ctx.inject?.(['systemPrompt'], (scope) => {
     try {
-      const dispose = groupPersona.register(scope.systemPrompt);
+      const dispose = qqPersona.register(scope.systemPrompt);
       if (dispose) scope.effect(() => dispose);
     } catch {
-      pluginLog('[persona] DSH system prompt section 注册失败，群聊人格暂不可用');
+      pluginLog('[persona] DSH system prompt section 注册失败，QQ 人格暂不可用');
     }
   });
 
@@ -3170,9 +3170,10 @@ if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ${writeOut('$
     await record.handler(req, res, { url, extensionId: id });
   });
 
-  route('exact', GROUP_PERSONA_HEALTH_PATH, async (req, res) => {
-    const sessionId = new URL(req.url, 'http://127.0.0.1').searchParams.get('groupPersonaSession');
-    json(res, 200, { ok: true, name, version: VERSION, privacyPolicyVersion: PRIVACY_POLICY_VERSION, ...groupPersona.health(sessionId) });
+  route('exact', QQ_PERSONA_HEALTH_PATH, async (req, res) => {
+    const sessionId = new URL(req.url, 'http://127.0.0.1').searchParams.get('personaSession') ?? '';
+    const key = String(req.headers?.[QQ_PERSONA_KEY_HEADER] ?? '');
+    json(res, 200, { ok: true, name, version: VERSION, privacyPolicyVersion: PRIVACY_POLICY_VERSION, ...qqPersona.health(sessionId, key) });
   });
 
   // 启动后异步做的事（不阻塞插件激活）

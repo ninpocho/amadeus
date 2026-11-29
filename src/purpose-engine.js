@@ -838,7 +838,7 @@ export function needAffinity(text) {
 
 /**
  * 人格卡 → 动机先验。只做「这个人更可能在乎什么」的偏置，不替代素材/目标。
- * 返回 { bias, traits, text, hasText }；换人格卡后 deriveDrives / 目标生成会跟着变。
+ * 返回 { bias, traits, hasText }，供 deriveDrives 和目标生成使用。
  */
 export function analyzePersona(text) {
   const raw = String(text ?? '');
@@ -856,7 +856,6 @@ export function analyzePersona(text) {
   return {
     bias,
     traits,
-    text: clip(raw.replace(/\s+/g, ' ').trim(), 300),
     hasText: Boolean(raw.trim()),
   };
 }
@@ -1493,7 +1492,6 @@ function personaGoalSpec(need, persona, { now = Date.now(), lastMasterAt = 0, ho
     owner: 'self', domain: need,
     object: { type: 'persona', name: NEED_LABELS[need] || need },
     intent: spec.intent, action: spec.action,
-    evidence: [{ id: 'persona', text: clip(persona?.text ?? '', 120), source: 'persona', at: now }],
     confidence: 0.3 + Math.min(0.15, bias * 0.8),
     value: 0.42 + Math.min(0.2, bias),
     urgency: 0.22 + Math.min(0.1, bias * 0.3),
@@ -1554,7 +1552,6 @@ export function formGoalHypotheses({
       owner: 'self', domain: 'share', object: { type: 'persona', name: '我自己' },
       intent: '想跟主人聊聊我最近在想什么',
       action: 'share',
-      evidence: [{ id: 'persona', text: clip(persona.text, 120), source: 'persona', at: now }],
       confidence: 0.3, value: 0.42, urgency: 0.22, risk: 0.05, emotion: 'content',
       now, ttlDays: 30, source: 'persona',
     });
@@ -1583,7 +1580,7 @@ export function goalToCandidate(goal) {
     source: 'goal',
     sourceId: goal.id,
     at: goal.lastSeenAt,
-    evidence: goal.evidence?.[0]?.text || '',
+    evidence: goal.evidence?.find(entry => entry.source !== 'persona')?.text || '',
     nextStep: goal.nextStep,
     weight: 1,
     fromPending: false,

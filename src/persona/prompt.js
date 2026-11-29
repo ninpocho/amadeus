@@ -69,8 +69,11 @@ export function createPersonaPrompt({ rolesDir, roleStateFile, readRoleState, ac
         return composePersonaPrompt({ core, scene, identity, mode, maxChars: getMaxChars(), sceneId });
     }
     return {
-        render,
-        renderGroup: (key) => formatGroupPersonaHint(render('v2', key)),
+        renderForConversation(key) {
+            return personaSceneFromKey(key) === 'qq-group'
+                ? formatGroupPersonaHint(render('v2', key))
+                : render('v1', key);
+        },
         forPurpose: () => selectRoleText(roleRawContent(), 'v2'),
     };
 }

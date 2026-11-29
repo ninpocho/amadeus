@@ -80,8 +80,11 @@ export function createPersonaPrompt({
   }
 
   return {
-    render,
-    renderGroup: (key: string) => formatGroupPersonaHint(render('v2', key)),
+    renderForConversation(key: string) {
+      return personaSceneFromKey(key) === 'qq-group'
+        ? formatGroupPersonaHint(render('v2', key))
+        : render('v1', key);
+    },
     forPurpose: () => selectRoleText(roleRawContent(), 'v2'),
   };
 }

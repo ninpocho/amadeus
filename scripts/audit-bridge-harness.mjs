@@ -44,7 +44,7 @@ import * as questionAnswers from '../src/question-answers.js';
 import * as ownerAudit from '../src/owner-audit.js';
 import * as roleCard from '../src/persona/card.js';
 import { applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName } from '../src/persona/prompt.js';
-import { groupAllowed, groupPresetName, probeGroupPersona, record as personaRecord } from '../src/persona/group-session.js';
+import { groupAllowed, groupPresetName, probeQqPersona, qqPersonaBinding, QQ_PERSONA_KEY_HEADER, QQ_PERSONA_SECTION } from '../src/persona/qq-session.js';
 import * as wakePolicy from '../src/wake-policy.js';
 import * as groupPolicy from '../src/group-policy.js';
 import * as actionPlanner from '../src/action-planner.js';
@@ -166,6 +166,17 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   };
   const success = (value) => ({ result: { ok: true, value } });
   const api = {
+    async doFetch(url, init) {
+      if (url.pathname !== '/dsh-surfcore/health') throw new Error('Unexpected DSH request');
+      const statePath = path.join(temp, 'state/sessions.json');
+      const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : {};
+      const conf = JSON.parse(fs.readFileSync(path.join(temp, 'config.json'), 'utf8'));
+      const binding = qqPersonaBinding(state, conf, url.searchParams.get('personaSession'));
+      return Response.json({
+        personaSection: QQ_PERSONA_SECTION,
+        personaReady: binding?.key === new Headers(init.headers).get(QQ_PERSONA_KEY_HEADER),
+      });
+    },
     events: { follow: (id) => calls.follows.push(id) },
     // settings.describe 的默认桩：没有 agent-presets 命名空间 ⇒ 用代码里的默认 preset。
     // 测试可覆盖它来验证「DSH 设置里的空 ownerQQ 不得覆盖 config.json」等契约。
@@ -225,7 +236,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
     buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
-    currentRoleHint, currentRoleHintV2, adminPromptLine, ownerMessageTag,
+    personaToolHint, adminPromptLine, ownerMessageTag,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
     modeAllowed, handleDshEnvelope, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
     // 人的黑名单（deny.users）：入站按发送者拦截，见 test-blacklist.mjs
@@ -287,7 +298,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...allowlist,
     ...callname,
     applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName,
-    groupAllowed, groupPresetName, probeGroupPersona, personaRecord,
+    groupAllowed, groupPresetName, probeQqPersona,
     ...dshHealth,
     synthesizeToFile,
     ...tokenBudget,

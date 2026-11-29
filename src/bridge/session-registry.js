@@ -16,8 +16,6 @@ export function createSessionRegistry(state) {
             creating.clear();
         },
         bind(key, id, policy) {
-            if (state.groupPersonaSessions && state.sessions[key] !== id)
-                delete state.groupPersonaSessions[key];
             state.sessions[key] = id;
             state.sessionPolicies[key] = policy;
             reverse.set(id, key);
@@ -26,8 +24,6 @@ export function createSessionRegistry(state) {
             const id = state.sessions[key];
             delete state.sessions[key];
             delete state.sessionPolicies[key];
-            if (state.groupPersonaSessions)
-                delete state.groupPersonaSessions[key];
             if (id)
                 reverse.delete(id);
             return id;
