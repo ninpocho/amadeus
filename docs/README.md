@@ -29,5 +29,5 @@ Amadeus 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，�
 ## 写文档的规矩
 
 1. 行为变了就更新对应文档；只写当前代码怎么做，不写“以前怎么做过”。
-2. 修 bug / 加功能写一份 `docs/cases/YYYY-MM-DD-<slug>.md`（模板见 [`cases/_TEMPLATE.md`](cases/_TEMPLATE.md)），并在 [`cases/README.md`](cases/README.md) 登记。
+2. 复现条件、修复原因和验证结果可随 PR 或提交记录。以后仍需查阅的操作步骤和行为约定写进对应的手册或架构文档。
 3. 发现文档过时就**直接改或删**；不要保留“历史档案”章节。
