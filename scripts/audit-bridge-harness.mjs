@@ -3,7 +3,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
@@ -71,7 +70,7 @@ import * as qqAt from '../src/qq-at.js';
 import * as modelOptions from '../src/model-options.js';
 import { sendOneBotOnce, textSegments } from '../src/bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from '../src/bridge/qq-send.js';
-import { openHttpRequest, SECURITY_HEADERS } from '../src/bridge/http.js';
+import { openHttpRequest, SECURITY_HEADERS, startConsoleListener } from '../src/bridge/http.js';
 import { createTextRoutes } from '../src/bridge/text-routes.js';
 import { createStatusRoutes } from '../src/bridge/status-routes.js';
 import { createMessageRoutes } from '../src/bridge/message-routes.js';
@@ -273,7 +272,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   const timers = new Set();
   const context = vm.createContext({
     createBridgeLogger, createCappedLogger, TokenRedactor,
-    fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
+    fs, os, path, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
     createProcessLock: options => createProcessLock({ ...options, probePort: () => ({ status: 'free' }) }),
     // process 桩要带 env：voice-core / bridge 会读 process.env.FFMPEG_PATH、FFPROBE_PATH 等。
@@ -296,7 +295,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...modelOptions,
     ...dshModelFollow,
     ...commandSpam,
-    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createAllowlistRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS,
+    sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createAllowlistRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS, startConsoleListener,
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,

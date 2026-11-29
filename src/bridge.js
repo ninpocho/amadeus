@@ -7,7 +7,6 @@
 // 用法：node src/bridge.js （先编辑 ../config.json）
 import fs from 'node:fs';
 import os from 'node:os';
-import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import yaml from 'js-yaml';
@@ -65,7 +64,7 @@ import { resolvePriceTable, isPeakAt } from './model-prices.js';
 import { catalogChoices, findCatalogModel, pickCatalogFallback } from './model-options.js';
 import { sendOneBotOnce, textSegments } from './bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from './bridge/qq-send.js';
-import { openHttpRequest, SECURITY_HEADERS } from './bridge/http.js';
+import { openHttpRequest, SECURITY_HEADERS, startConsoleListener } from './bridge/http.js';
 import { createTextRoutes } from './bridge/text-routes.js';
 import { createStatusRoutes } from './bridge/status-routes.js';
 import { createMessageRoutes } from './bridge/message-routes.js';
@@ -3509,7 +3508,18 @@ async function main() {
       ...createSessionRoutes({ listSessions, listPending, resetOwnerSession }),
     ]);
     const allowlistRoutes = createAllowlistRoutes(readAllowlist, updateAllowlist);
-    const server = http.createServer(async (req, res) => {
+    const server = startConsoleListener({
+      port,
+      log,
+      reportError: message => console.error(message),
+      exit: code => process.exit(code),
+      onListening() {
+        // The launcher waits for the port, so let it become reachable before running icacls.
+        Promise.resolve().then(() => {
+          try { hardenStateDirAcl(); } catch (error) { log(`state/ 权限收紧异常：${error?.message ?? error}`); }
+        });
+      },
+    }, async (req, res) => {
       const request = openHttpRequest(req, res, server.address()?.port ?? port, {
         consoleTokenMatches: supplied => tokenEq(supplied, consoleToken), isLiveAgentToken
       }, routes);
@@ -6835,23 +6845,6 @@ async function main() {
         const status = Number(error?.statusCode) || 500;
         sendJson({ ok: false, error: error?.message ?? String(error) }, status);
       }
-    });
-    server.listen(port, '127.0.0.1', () => {
-      log(`本地控制台已启动：http://127.0.0.1:${port}`);
-      // ACL 收紧要跑 icacls，可能被系统策略拖到几十秒；必须等控制台端口先监听，
-      // 否则 startBridge 的「等端口」会在硬化完成前超时，用户看到假失败。
-      Promise.resolve().then(() => {
-        try { hardenStateDirAcl(); } catch (error) { log(`state/ 权限收紧异常：${error?.message ?? error}`); }
-      });
-    });
-    // 端口被占用说明已有实例在跑：以 exit 2 退出，守护脚本会识别为"已有实例"而不是无限重启
-    server.on('error', (error) => {
-      log(`控制台服务错误: ${error?.message ?? error}`);
-      if (error?.code === 'EADDRINUSE') {
-        console.error(`[bridge] 控制台端口 ${port} 已被占用（可能已有实例在运行），退出。`);
-        return process.exit(2);
-      }
-      process.exit(1);
     });
     return server;
   }

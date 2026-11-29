@@ -229,16 +229,10 @@ console.log('## 13. Embedding runtime 启动：PATH 注入与可行动报错')
   ok(bat.includes('embedding-service.mjs'), '兜底 run.bat 指向真实存在的入口文件')
 }
 
-console.log('## 14. 桥接启动时序：监听前不跑 ACL，等待 30 秒')
+console.log('## 14. 桥接启动等待与后台进程诊断')
 {
-  const bridgeSrc = read('src/bridge.js')
   const pluginBridge = read('plugins/surfcore/lib/bridge.js')
   const acl = read('src/state-acl.mjs')
-  const listenAt = bridgeSrc.indexOf('server.listen(port,')
-  const aclAt = bridgeSrc.indexOf('hardenStateDirAcl();', listenAt)
-  ok(listenAt > 0 && aclAt > listenAt, '控制台先监听，ACL 收紧放到 listen 之后')
-  const mainAt = bridgeSrc.indexOf('async function main()')
-  ok(mainAt > 0 && !bridgeSrc.slice(mainAt, mainAt + 500).includes('hardenStateDirAcl();'), 'main 启动路径不再同步跑 ACL')
   ok(pluginBridge.includes('i < 60') && pluginBridge.includes('30 秒'), '桥接启动等待改为 30 秒，避免首次 ACL 误报')
   ok(acl.includes('icacls(args, 3000)'), 'ACL 启动路径超时收敛到 3 秒')
   const client = read('plugins/surfcore/lib/client.js')

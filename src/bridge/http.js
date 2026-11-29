@@ -1,3 +1,23 @@
+import { createServer } from 'node:http';
+/** Bind the local console and report socket errors through the bridge's exit policy. */
+export function startConsoleListener({ port, log, reportError, onListening, exit }, handleRequest) {
+    const server = createServer(handleRequest);
+    server.on('error', (error) => {
+        log(`控制台服务错误: ${error.message}`);
+        // The supervisor treats exit 2 as an existing instance and stops retrying.
+        if (error.code === 'EADDRINUSE') {
+            reportError(`[bridge] 控制台端口 ${port} 已被占用（可能已有实例在运行），退出。`);
+            exit(2);
+            return;
+        }
+        exit(1);
+    });
+    server.listen(port, '127.0.0.1', () => {
+        log(`本地控制台已启动：http://127.0.0.1:${port}`);
+        onListening();
+    });
+    return server;
+}
 export const SECURITY_HEADERS = {
     'X-Frame-Options': 'DENY',
     'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",

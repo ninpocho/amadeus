@@ -1,3 +1,36 @@
+import { createServer, type RequestListener, type Server } from 'node:http';
+
+type ConsoleListenerOptions = {
+  port: number;
+  log(message: string): void;
+  reportError(message: string): void;
+  onListening(): void;
+  exit(code: 1 | 2): void;
+};
+
+/** Bind the local console and report socket errors through the bridge's exit policy. */
+export function startConsoleListener(
+  { port, log, reportError, onListening, exit }: ConsoleListenerOptions,
+  handleRequest: RequestListener,
+): Server {
+  const server = createServer(handleRequest);
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    log(`控制台服务错误: ${error.message}`);
+    // The supervisor treats exit 2 as an existing instance and stops retrying.
+    if (error.code === 'EADDRINUSE') {
+      reportError(`[bridge] 控制台端口 ${port} 已被占用（可能已有实例在运行），退出。`);
+      exit(2);
+      return;
+    }
+    exit(1);
+  });
+  server.listen(port, '127.0.0.1', () => {
+    log(`本地控制台已启动：http://127.0.0.1:${port}`);
+    onListening();
+  });
+  return server;
+}
+
 // Structural subset of node:http used by the bridge.
 type Request = {
   method?: string; url?: string; headers: Record<string, string | undefined>;

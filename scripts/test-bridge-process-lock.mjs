@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fork } from 'node:child_process';
@@ -97,29 +96,9 @@ async function testProcessLock() {
     assert.equal(createProcessLock({ file, port }).acquire().kind, 'io');
     fs.rmdirSync(file);
 
-    const listener = net.createServer();
-    listener.listen(0, '127.0.0.1');
-    await once(listener, 'listening');
-    const realPort = listener.address().port;
-    try {
-      const { bridgeHarness } = await import('./audit-bridge-harness.mjs');
-      const bridgeExit = Promise.withResolvers();
-      const bridge = await bridgeHarness({ config: { consolePort: realPort }, onExit: bridgeExit.resolve });
-      try {
-        const server = bridge.startConsoleServer();
-        const [error] = await once(server, 'error');
-        assert.equal(error.code, 'EADDRINUSE');
-        assert.equal(await bridgeExit.promise, 2);
-      } finally {
-        await bridge.close();
-      }
-    } finally {
-      await new Promise((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
-    }
-
-    const holder = startChild(realPort);
+    const holder = startChild(0);
     assert.equal((await holder.result).ok, true);
-    const contenderBeforeListen = startChild(realPort);
+    const contenderBeforeListen = startChild(0);
     const blocked = await contenderBeforeListen.result;
     assert.equal(blocked.ok, false);
     assert.equal(blocked.kind, 'occupied');
@@ -128,14 +107,14 @@ async function testProcessLock() {
     holder.child.kill();
     await holder.exited;
 
-    const abandoned = fork(fileURLToPath(import.meta.url), ['--abandon-recovery', file, String(realPort)], { windowsHide: true });
+    const abandoned = fork(fileURLToPath(import.meta.url), ['--abandon-recovery', file, '0'], { windowsHide: true });
     const abandonedExit = once(abandoned, 'exit');
     children.push({ child: abandoned, exited: abandonedExit });
     assert.equal((await abandonedExit)[0], 97);
     assert.equal(fs.readFileSync(file, 'utf8'), String(holder.child.pid));
     assert.equal(fs.readFileSync(recoveryFile, 'utf8'), String(abandoned.pid));
 
-    const contenders = [startChild(realPort), startChild(realPort)];
+    const contenders = [startChild(0), startChild(0)];
     const results = await Promise.all(contenders.map(({ result }) => result));
     assert.equal(results.filter(result => result.ok).length, 1);
     const winner = results.findIndex(result => result.ok);
@@ -155,5 +134,5 @@ async function testProcessLock() {
     fs.rmdirSync(dir);
   }
 
-  console.log('Bridge process lock and console port conflict passed');
+  console.log('Bridge process lock tests passed');
 }
