@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "version": "0.8.9",
   "source": "git:HEAD",
-  "generatedAt": "2026-11-29T07:16:16.409Z",
+  "generatedAt": "2026-11-29T07:29:05.117Z",
   "files": {
     ".github/workflows/ci.yml": "aef235fabcbf347f299df6487f208c64dd35643e1561a37163a6ffc1e16cb1e9",
     ".gitignore": "7999eeae654e6f1e9fd6565ea48496ffd32b2f5fbf657ac8e03f5c659e8584cd",
@@ -315,7 +315,7 @@
     "scripts/test-token-economy.mjs": "5ff1cf3058963db9aba04abc84cc63c1c5139d5c10ece012abc9ee19f6b25fb3",
     "scripts/test-token-guard.mjs": "5f7756cc330523984c83514966ab2811e4dd100afaea154486359e7921807bbd",
     "scripts/test-token-usage.mjs": "1cd78f519018f4a191ace34f3c709c4ab5222a15c0e9b6b72d7477e1a83425d2",
-    "scripts/test-update-apply-result.mjs": "2c3eb310a582bcc1710efe3280ddefd1530aa250f08cc8b8666f1db9e8e5d3d5",
+    "scripts/test-update-apply-result.mjs": "15b84fd3954a8a35ef95c5a78d1fa0cf2229acaeb321cd1540e68d12013d13ee",
     "scripts/test-update-version-fallback.mjs": "393c257b84ceb0ffdf3025855f9a58ce58536728da198b0acdcab6f691ca43c7",
     "scripts/test-v2-initial-prompt.mjs": "45afd0ac7213b4c5fe4789412ec3ae43c93c2b742d8b5de891ded9c0b59cbb24",
     "scripts/test-v2-wait-batch.mjs": "43e973609a4774450b59b8d3333d026e939ca2b5a041cdd0cef5c164d6e314a0",

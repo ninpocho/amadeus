@@ -463,7 +463,7 @@ try {
     ok(now === '0.6.22', '回滚：版本已恢复', now);
   }
 
-  // 5.5) 更新助手跑完后校验：版本不符 → .failed(verify.version-mismatch)；一致 → 记录 verified
+  // 5.5) 更新助手的复制、版本校验及插件读取实际结果
   {
     const helper = path.resolve('scripts/apply-update.mjs');
     const runHelper = (name, stagedVersion, toVersion, opts = {}) => {
@@ -484,6 +484,19 @@ try {
       fs.writeFileSync(path.join(target, 'local-notes.txt'), 'user file');
       fs.mkdirSync(path.join(staging, 'state'));
       fs.writeFileSync(path.join(staging, 'state', 'example.json'), '{}');
+      let copiedFile;
+      let conflictName;
+      if (opts.copyConflict) {
+        for (const name of ['copy-a', 'copy-b']) {
+          fs.mkdirSync(path.join(staging, name));
+          fs.writeFileSync(path.join(staging, name, 'example.txt'), 'staged content');
+        }
+        // Use the filesystem's traversal order to place a conflict after a successful copy.
+        const [firstName, secondName] = fs.readdirSync(staging).filter((name) => name.startsWith('copy-'));
+        copiedFile = path.join(target, firstName, 'example.txt');
+        conflictName = secondName;
+        fs.writeFileSync(path.join(target, conflictName), 'existing file');
+      }
       const pendingFile = path.join(stateDir, 'updates-pending.json');
       fs.writeFileSync(pendingFile, JSON.stringify({
         kind: 'zip', component: 'surfcore', target, staging, to: toVersion,
@@ -493,8 +506,11 @@ try {
       if (opts.staleFailed) fs.writeFileSync(`${pendingFile}.failed`, JSON.stringify({ component: 'surfcore', error: '旧失败', code: 'apply.failed', at: '2020-01-01T00:00:00.000Z' }));
       const result = spawnSync(process.execPath, [helper, '--pending', pendingFile], { encoding: 'utf8' });
       if (result.error) throw result.error;
-      return { target, stateDir, pendingFile, code: result.status, output: (result.stdout + result.stderr).trim() };
+      return { target, staging, stateDir, pendingFile, copiedFile, conflictName, code: result.status, output: (result.stdout + result.stderr).trim() };
     };
+    const readLastApply = (stateDir) => createUpdatesService({
+      stateDir, components: () => [], pluginLog: () => {},
+    }).status().lastApply;
 
     const bad = runHelper('verify-mismatch', '9.9.8', '9.9.9');
     ok(bad.code !== 0, '助手：版本不符时非 0 退出', String(bad.code));
@@ -516,6 +532,27 @@ try {
     assert.equal(fs.readFileSync(path.join(okRun.target, 'config.json'), 'utf8'), 'user config');
     assert.equal(fs.readFileSync(path.join(okRun.target, 'local-notes.txt'), 'utf8'), 'user file');
     assert.equal(fs.existsSync(path.join(okRun.target, 'state')), false);
+    const successStatus = readLastApply(okRun.stateDir);
+    assert.equal(successStatus?.status, 'success');
+    assert.equal(successStatus.code, 'apply.verified');
+    assert.equal(successStatus.version, '9.9.9');
+    console.log('✅ 插件读取到助手写出的已验证版本');
+
+    const partial = runHelper('copy-conflict', '9.9.9', '9.9.9', { copyConflict: true });
+    assert.equal(partial.code, 4, partial.output);
+    assert.equal(fs.readFileSync(partial.copiedFile, 'utf8'), 'staged content');
+    assert.equal(fs.readFileSync(path.join(partial.target, partial.conflictName), 'utf8'), 'existing file');
+    assert.equal(fs.existsSync(partial.staging), true, '复制失败后保留暂存目录');
+    assert.equal(fs.existsSync(partial.pendingFile), false);
+    assert.equal(fs.existsSync(path.join(partial.stateDir, 'updates-applied')), false);
+    const failure = JSON.parse(fs.readFileSync(`${partial.pendingFile}.failed`, 'utf8'));
+    assert.equal(failure.code, 'apply.failed');
+    assert.ok(failure.error.includes(partial.conflictName), failure.error);
+    const failureStatus = readLastApply(partial.stateDir);
+    assert.equal(failureStatus?.status, 'failed');
+    assert.equal(failureStatus.code, 'apply.failed');
+    assert.ok(failureStatus.reason.includes(partial.conflictName), failureStatus.reason);
+    console.log('✅ 复制中途失败保留暂存，插件读到助手写出的失败原因');
   }
 
   // 5.55) 未知 kind：结构化失败，不默认当 zip
