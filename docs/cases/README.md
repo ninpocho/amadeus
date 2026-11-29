@@ -1,6 +1,6 @@
 # 案例索引
 
-> 这里收录仍可查阅的案例。修复和功能变更可随 PR 或提交记录。仍然有效的排错步骤和行为约定可整理进对应的手册或架构文档。过时记录可直接删除。
+> 本目录停止收录新条目。缺陷和修复在 [GitHub Issues](https://github.com/phlzy/Amadeus/issues) 和 [Pull Requests](https://github.com/phlzy/Amadeus/pulls) 中追踪。整理已有条目时，把仍然有效的排错步骤和行为约定移入对应手册或架构文档。
 
 ## 当前保留的案例
 
