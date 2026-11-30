@@ -158,18 +158,27 @@ try {
   assert.equal(readJson(qqConfigFile).ownerQQ, '100001', '管理员卡片改 QQ 要落到 config.json');
   assert.equal(readJson(qqConfigFile).sendDelayMs, 321, '其它 QQ 参数不能被截断');
   const savedAdmin = readJson(unifiedFile).admin;
-  assert.equal(savedAdmin.qq, '100001');
-  assert.equal(savedAdmin.displayName, '新称呼');
   assert.deepEqual(savedAdmin, { qq: '100001', displayName: '新称呼' });
+  assert.deepEqual(edited.data.qq.admin, savedAdmin);
+  assert.deepEqual(edited.data.unified.admin, savedAdmin);
 
   // 4) 已有未知字段无效，保存结果只保留管理员身份。
-  const mild = await invoke('POST', '/config', {
+  for (const file of [qqConfigFile, unifiedFile]) {
+    const stored = readJson(file);
+    fs.writeFileSync(file, JSON.stringify({ ...stored, admin: { ...stored.admin, legacyMode: true } }));
+  }
+  const loaded = await invoke('GET', '/config');
+  assert.equal(loaded.status, 200);
+  assert.deepEqual(loaded.data.qq.admin, savedAdmin);
+  assert.deepEqual(loaded.data.unified.admin, savedAdmin);
+  assert.equal(readJson(qqConfigFile).admin.legacyMode, true);
+  const saved = await invoke('POST', '/config', {
     qq: readJson(qqConfigFile),
-    unified: { ...readJson(unifiedFile), admin: { ...readJson(unifiedFile).admin, legacyMode: false } },
+    unified: readJson(unifiedFile),
   });
-  assert.equal(mild.status, 200);
-  assert.deepEqual(readJson(unifiedFile).admin, { qq: '100001', displayName: '新称呼' });
-  assert.deepEqual(readJson(qqConfigFile).admin, { qq: '100001', displayName: '新称呼' });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(readJson(unifiedFile).admin, savedAdmin);
+  assert.deepEqual(readJson(qqConfigFile).admin, savedAdmin);
   assert.equal(readJson(qqConfigFile).ownerQQ, '100001');
 
   // 5) overview 里要有管理员摘要，供概览/诊断看。

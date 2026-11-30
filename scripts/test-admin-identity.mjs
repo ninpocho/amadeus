@@ -15,6 +15,9 @@ assert.equal(adminConfigured(normalizeAdmin({ displayName: '主人' })), true);
 
 const fromLegacy = adminFromSources({ unified: {}, qq: { ownerQQ: '10001' } });
 assert.deepEqual(fromLegacy, { qq: '10001', displayName: '' });
+assert.deepEqual(adminFromSources({ unified: { admin: { qq: '' } }, qq: { ownerQQ: '10001' } }), {
+  qq: '', displayName: '',
+});
 assert.deepEqual(adminFromQqConfig({ ownerQQ: '10001', admin: { qq: '111111', legacyMode: true } }), {
   qq: '111111', displayName: '',
 });
@@ -30,6 +33,10 @@ assert.deepEqual(cardWins.admin, { qq: '100001', displayName: '新称呼' });
 assert.equal(cardWins.conflict, true);
 const advancedOnly = resolveAdminUpdate({ current, incomingAdmin: { ...current }, incomingQqOwner: '100001' });
 assert.equal(advancedOnly.admin.qq, '100001');
+assert.equal(advancedOnly.conflict, false);
+assert.deepEqual(resolveAdminUpdate({ current, incomingAdmin: { ...current }, incomingQqOwner: current.qq }), {
+  admin: current, conflict: false,
+});
 
 assert.deepEqual(adminSummary(current), { configured: true, qq: '10001', displayName: '主人' });
 const projected = projectAdminSave({
@@ -48,5 +55,13 @@ const edited = projectAdminSave({
 });
 assert.equal(edited.qq.ownerQQ, '100001');
 assert.deepEqual(edited.qq.admin, { qq: '100001', displayName: '新称呼' });
+assert.deepEqual(edited.unified.admin, edited.qq.admin);
+
+const cleared = projectAdminSave({ current, unified: { admin: { ...current, qq: '' } } });
+assert.equal(cleared.qq.ownerQQ, null);
+assert.deepEqual(cleared.qq.admin, { qq: '', displayName: '主人' });
+const untouched = projectAdminSave({ current });
+assert.equal(untouched.qq, undefined);
+assert.equal(untouched.unified, undefined);
 
 console.log('admin identity tests OK');

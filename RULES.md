@@ -40,7 +40,7 @@
    - ✅ `mcp__web-search-safe__web_fetch` 已做 SSRF 加固：仅 http/https、禁止 localhost/私有 IP/链路本地/CGNAT/带凭据 URL、DNS 解析结果全量校验、每跳重定向重新校验、响应体限量读取。
 4. **发送强制白名单**：所有发送类工具（`qq_send_group_message` / `qq_send_private_message` / `qq_send_message` / `qq_send_burst` / `qq_reply` / `qq_send_poke` / `qq_send_voice` 等）的目标必须命中 `config.json` 的 `allow.groups` / `allow.private`，否则拒绝执行。
    - **语音额外收紧**：`qq_send_voice` 只能发**语音库**（`socialV2.voice.dir`，默认 `qq-bridge/audio/`）里的文件，不能发任意本地路径、URL 或 base64（防 prompt injection 拿本机文件当语音外发）；另有独立的时长/体积/频率上限（`socialV2.voice.*`），额度与文本发送分开计数。详见 [语音子系统](docs/work/SUBSYSTEM-VOICE.md)。
-5. **发送禁令（模型层）**：persona 明确规定只有管理员在管理端或 QQ 中明确要求时才可使用发送工具；禁止写"我已回复/消息已发送（message_id）"类汇报。
+5. **发送规则（模型层）**。二代群聊通过发送工具发言。一代预设只允许管理端的明确发送指示，以及管理员在群里明确要求的引用演示。两套预设都禁止输出「我已回复」或「消息已发送」等汇报。
 6. **回复审计（桥接层硬拦截）**：agent 回复文本若包含本机路径（`C:\`、`/home/` 等）或凭据特征（token/password/secret/api key 等）→ **整条拦截不发送**，并告知"被安全策略拦截"。
 7. **人格按会话组装**。Amadeus 插件为白名单群和主人私聊在同一个 DSH system prompt section 组装人格。角色切换由管理入口处理。[角色人格](docs/work/CHARACTER_PERSONA.md)
 8. **静默模式**：`current-role.json` 的 `mode: "silent"` 时，群友消息不再投递给 agent（仅记录日志），只有管理员消息可对话。
