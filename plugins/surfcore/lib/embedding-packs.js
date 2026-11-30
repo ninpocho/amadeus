@@ -378,10 +378,11 @@ function serviceStatus(config) {
 
 export function embeddingPacksStatus() {
   const config = currentVectorConfig();
-  const paths = resolveVectorMemoryPaths(activeMemoryPaths().dir);
+  const memory = activeMemoryPaths();
+  const paths = memory ? resolveVectorMemoryPaths(memory.dir) : null;
   const packs = listEmbeddingPacks(ROOT).map((pack) => {
     if (pack.kind !== 'model' || !pack.valid) return pack;
-    const index = readVectorIndexMeta(paths, pack.modelSpace);
+    const index = paths && readVectorIndexMeta(paths, pack.modelSpace);
     return { ...pack, indexReady: Boolean(index), indexed: index?.manifest.count ?? 0 };
   });
   const valid = packs.filter((pack) => pack.valid);
@@ -392,7 +393,7 @@ export function embeddingPacksStatus() {
   const service = serviceStatus(config);
   const cloudConfig = readCloudPackConfig();
   const cloudProviders = Object.fromEntries(Object.entries(cloudConfig.providers || {}).map(([id, profile]) => {
-    const index = readVectorIndexMeta(paths, profile.modelSpace);
+    const index = paths && readVectorIndexMeta(paths, profile.modelSpace);
     return [id, { ...profile, id, indexReady: Boolean(index), indexed: index?.manifest.count ?? 0 }];
   }));
   return {
@@ -447,7 +448,8 @@ export function selectEmbeddingPack(id) {
     : { provider: 'local', model: manifest.model, modelSpace: manifest.modelSpace, packId: safe };
   const config = updateVectorConfig(patch);
   const effective = effectiveVectorMemoryConfig(config);
-  const index = readVectorIndexMeta(resolveVectorMemoryPaths(activeMemoryPaths().dir), effective.modelSpace);
+  const memory = activeMemoryPaths();
+  const index = memory && readVectorIndexMeta(resolveVectorMemoryPaths(memory.dir), effective.modelSpace);
   return { ok: true, id: safe, config, needsIndex: !index, status: embeddingPacksStatus() };
 }
 

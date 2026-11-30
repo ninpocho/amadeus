@@ -55,17 +55,16 @@ for (const preset of ['qq-chat', 'qq-chat-v2']) {
     if (row.name !== '@deepseek-ai/dsh-persona') throw new Error(`name=${row.name}`);
   });
   check('persona.config 通过 DSH schema', () => { persona.Config(row.config); });
-  check('保留了 {{model}} 变量', () => {
-    if (!/\{\{model\}\}/.test(row.config.prefix)) throw new Error('prefix 缺少 {{model}}');
-  });
-  check('保留了 {{cwd}} 变量', () => {
-    if (!/\{\{cwd\}\}/.test(row.config.suffix ?? '')) throw new Error('suffix 缺少 {{cwd}}');
+  check('群聊预设使用静态提示词', () => {
+    if (/\{\{(?:model|cwd)\}\}/.test([row.config.prefix, row.config.suffix].join('\n'))) {
+      throw new Error('提示词仍包含模型或工作目录变量');
+    }
   });
   check('不再包含已废弃的 text 字段', () => {
     if (Object.hasOwn(row.config, 'text')) throw new Error('仍有 text 字段');
   });
-  check('persona 正文（除头句）完整保留', () => {
-    const body = row.config.prefix.split('\n').slice(1).join('\n');
+  check('persona 正文完整保留', () => {
+    const body = row.config.prefix.trim();
     if (body.length < 500) throw new Error(`正文疑似丢失，仅 ${body.length} 字符`);
   });
 }

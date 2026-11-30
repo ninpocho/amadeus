@@ -383,28 +383,25 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
     const adminOnly = { 'x-console-token': 'fixture-console-token' };
     const asAgent = { ...adminOnly, 'x-agent-token': 'fixture-agent-token' };
     const mustDeny = [
-      ['GET', '/api/roles'], ['GET', '/api/roles/content?name=x'], ['GET', '/api/roles?x=1'],
-      ['POST', '/api/roles/create'], ['POST', '/api/roles/update'],
-      ['POST', '/api/roles/rename'], ['POST', '/api/roles/delete'],
       ['GET', '/api/preset/sim-prompt'], ['POST', '/api/preset/sim-prompt'],
       ['GET', '/api/preset/sim-prompt/backups'], ['POST', '/api/preset/sim-prompt/restore'],
       ['GET', '/api/dsh/model'], ['POST', '/api/dsh/model'], ['POST', '/api/dsh/effort'],
       ['GET', '/api/whitelist'], ['POST', '/api/whitelist'], ['POST', '/api/restart'],
-      ['POST', '/api/console/token'], ['GET', '/api/role'], ['POST', '/api/role'],
+      ['POST', '/api/console/token'],
     ];
     for (const [method, path] of mustDeny) {
       const res = await call(path, method, asAgent, method === 'POST' ? {} : undefined);
       assert.equal(res.status, 403, `${method} ${path} 必须对 agent token 拒绝，实际 HTTP ${res.status}`);
     }
     // 绕过尝试：路径穿越与重复斜杠在 URL 解析后仍需被拒
-    for (const path of ['/api/roles/../roles', '/api//roles', '/api/./roles', '/api/roles/']) {
+    for (const path of ['/api/preset/../preset/sim-prompt', '/api//preset/sim-prompt', '/api/./preset/sim-prompt']) {
       const res = await call(path, 'GET', asAgent);
       assert.notEqual(res.status, 200, `${path} 不得绕过 agent token 限制（实际 HTTP ${res.status}）`);
     }
     // 允许面：AI 真正需要的只读接口不应被误伤
     const allowed = await call('/api/status', 'GET', asAgent);
     assert.equal(allowed.status, 200, '/api/status 应对 agent token 放行');
-    const fields = ['dshReady', 'role', 'roleMode', 'socialV2Paused'];
+    const fields = ['dshReady', 'roleMode', 'socialV2Paused'];
     for (const headers of [asAgent, { ...adminOnly, 'x-agent-call': '1' }]) {
       const status = await call('/api/status', 'GET', headers);
       assert.deepEqual(Object.keys(JSON.parse(status.body)).sort(), fields);

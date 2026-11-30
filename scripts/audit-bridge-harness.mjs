@@ -44,8 +44,7 @@ import * as commandSpam from '../src/command-spam.js';
 import * as adminIdentity from '../src/admin-identity.js';
 import * as questionAnswers from '../src/question-answers.js';
 import * as ownerAudit from '../src/owner-audit.js';
-import * as roleCard from '../src/persona/card.js';
-import { applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName } from '../src/persona/prompt.js';
+import { applyPersonaInjectLimit, createPersonaPrompt, isCjkLikeChar, PERSONA_INJECT_MAX_CHARS_DEFAULT } from '../src/persona/prompt.js';
 import { groupAllowed, groupPresetName, probeQqPersona, qqPersonaBinding, QQ_PERSONA_KEY_HEADER, QQ_PERSONA_SECTION } from '../src/persona/qq-session.js';
 import * as wakePolicy from '../src/wake-policy.js';
 import * as groupPolicy from '../src/group-policy.js';
@@ -240,7 +239,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
     buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
-    personaToolHint, adminPromptLine, ownerMessageTag,
+    ownerMessageLabel,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
     modeAllowed, handleDshEnvelope, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
     // 人的黑名单（deny.users）：入站按发送者拦截，见 test-blacklist.mjs
@@ -303,12 +302,12 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
-    applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName,
+    applyPersonaInjectLimit, createPersonaPrompt, isCjkLikeChar, PERSONA_INJECT_MAX_CHARS_DEFAULT,
     groupAllowed, groupPresetName, probeQqPersona,
     ...dshHealth,
     synthesizeToFile,
     ...tokenBudget,
-    ...adminIdentity, ...roleCard, ...wakePolicy, ...groupPolicy, ...actionPlanner, ...sessionMap, ...contextTelemetry, ...memoryCard, ...vectorMemory, ...characterStore, ...historyCatchup,
+    ...adminIdentity, ...wakePolicy, ...groupPolicy, ...actionPlanner, ...sessionMap, ...contextTelemetry, ...memoryCard, ...vectorMemory, ...characterStore, ...historyCatchup,
     ...questionAnswers, ...ownerAudit, ...turnGuard, ...gateEvents,
     ...purposeEngine,
     ...conversationClosure,
@@ -321,14 +320,14 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     // 外挂识图：bridge 顶部 import 了 createCaptioner/normalizeCaptionConfig，
     // harness 是「剥 import + 注入全局」的模式，漏注册就会 ReferenceError。
     ...visionCaption,
-    // 角色系统在 fixture 里等价于「没有角色」：当前角色 null，记忆卡指向 temp/dsh/surfcore/memory。
+    // 记忆路径由夹具隔离，避免使用主进程导入时绑定的 DSH_HOME。
     // 不能直接用真实 character-store 的 DSH_HOME（它在主进程 import 时已固定）。
     readCurrentCharacter: () => null,
     activePersonaFile: () => '',
     readPersonaScene: () => '',
     activePlatformStateDir: (legacyDir) => legacyDir,
     activeMemoryPaths: () => {
-      const dir = path.join(temp, 'dsh', 'surfcore', 'memory');
+      const dir = path.join(temp, 'dsh', 'surfcore', 'characters', 'fixture', 'memory');
       return {
         dir,
         json: path.join(dir, 'memory-card.json'),

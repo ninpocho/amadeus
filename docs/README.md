@@ -22,7 +22,7 @@ Amadeus 把 QQ 接入 DeepSeek Harness（DSH）：SnowLuma 收发 QQ 消息，�
 | 查群聊压缩、主人私聊重置 | [QQ 会话生命周期](architecture/SESSION-LIFECYCLE.md) |
 | 核对私聊 / 群聊 / 本机工具权限 | [能力边界](standards/BOUNDARIES.md) · [安全基线](standards/SECURITY_BASELINE.md) · [权限清单](standards/PERMISSIONS.md) · [SECURITY.md](../SECURITY.md) |
 | 角色、记忆、语音、目的机制 | [角色人格](work/CHARACTER_PERSONA.md) · [记忆卡](work/MEMORY_CARD.md) · [向量记忆](work/VECTOR_MEMORY.md) · [Embedding 包](work/EMBEDDING_PACKS.md) · [语音子系统](work/SUBSYSTEM-VOICE.md) · [目的机制](work/PURPOSE_OUTREACH.md) · [对话收尾](work/CONVERSATION_CLOSURE.md) · [QQ 会话身份与内容来源需求规格](work/CROSS_PLATFORM_IDENTITY.md) |
-| 控制台、账单、Token | [控制台离线测试](manuals/CONSOLE-UI-TESTING.md) · [Token 看板](architecture/TOKEN_USAGE_CONSOLE.md) · [账单文件](architecture/BILLING.md) |
+| 控制台、账单、Token | [Token 看板](architecture/TOKEN_USAGE_CONSOLE.md) · [账单文件](architecture/BILLING.md) |
 | 维护代码 | [数据与配置](architecture/DATA-AND-CONFIG.md) · [工具面与 preset](work/AGENT-TOOLS-AND-PRESETS.md) · [版本管理](manuals/VERSIONS.md) · [隐私检查](manuals/PRIVACY.md) · [报错规范](standards/ERROR-REPORTING.md) · [已知坑](PITFALLS.md) · [目录地图](FOLDER_MAP.md) |
 | 报告缺陷、查修复进度 | [GitHub Issues](https://github.com/phlzy/Amadeus/issues) · [Pull Requests](https://github.com/phlzy/Amadeus/pulls) |
 

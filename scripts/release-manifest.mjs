@@ -24,7 +24,7 @@ const EXCLUDE_DIRS = new Set([
   'state', 'backups', 'node_modules', '.git', 'logs', 'staging', 'characters',
   'voice-packs', 'dist', 'video', 'release', 'tmp-update',
   // 内容/个人数据目录：不进公开镜像，也不进清单（它们不是"我们的代码文件"）
-  'roles', 'assets', 'audio', 'characters', 'examples',
+  'assets', 'audio', 'characters', 'examples',
 ]);
 const EXCLUDE_FILES = new Set([
   'config.json', 'updates-pending.json',

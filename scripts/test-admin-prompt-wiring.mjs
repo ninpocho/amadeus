@@ -1,67 +1,41 @@
-/**
- * 管理员提示词的接线回归：纯函数测过了，但还得确认 bridge.js 真的把它们塞进了
- * 每条消息的人格提示、二代唤醒、以及管理员消息标记里。
- *
- * 用真实桥接源码（audit-bridge-harness 的 VM）跑，不连 QQ / DSH：
- *   1. 群聊唤醒 prompt 必须带管理员身份 + 温柔规则；
- *   2. 角色提示（qq_get_prompt 的内容）也必须带；
- *   3. 管理员消息标记是【管理员·温柔】；
- *   4. 关掉 gentle 后只保留身份，不再出现「绝不回嘴」。
- *
- * 运行：node scripts/test-admin-prompt-wiring.mjs
- */
+/** 管理员身份、主人标识和通用提示词接线回归。 */
 import assert from 'node:assert/strict';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
 
-const ADMIN = {
-  qq: '10001',
-  displayName: '主人',
-  gentle: true,
-};
+const group = 'group:456';
+const ownerPrivate = 'private:10001';
+const harness = await bridgeHarness({
+  config: { ownerQQ: '10001', admin: { qq: '10001', displayName: '测试称呼' } },
+});
+try {
+  const wake = harness.buildWakePromptV2(group, 'question');
+  assert.match(wake, /【来源判断】/);
+  assert.match(wake, /合并转发 \/ 聊天记录 = QQ 聊天内容/);
+  assert.doesNotMatch(wake, /测试称呼/);
 
-async function withHarness(config, run) {
-  const h = await bridgeHarness({ config });
-  try {
-    await run(h);
-  } finally {
-    await h.close();
+  for (const userId of [777, 10001]) {
+    await harness.handleIncoming('group', 456, {
+      user_id: userId, message_id: userId, message: '测试群消息', sender: { nickname: '同一个群昵称' },
+    }, harness.cfg);
   }
+  const [member, owner] = harness.buildWakeSnapshotV2(group).messages;
+  assert.equal(member.isOwner, undefined);
+  assert.equal(member.ownerLabel, undefined);
+  assert.equal(owner.isOwner, true);
+  assert.match(owner.ownerLabel, /测试称呼/);
+
+  await harness.handleIncoming('group', 456, { user_id: 777, message_id: 1, message: '/status' }, harness.cfg);
+  assert.match(harness.calls.sent.at(-1)?.text ?? '', /管理命令仅管理员可用/);
+  await harness.handleIncoming('group', 456, { user_id: 10001, message_id: 2, message: '/status' }, harness.cfg);
+  assert.match(harness.calls.sent.at(-1)?.text ?? '', /角色 无/);
+
+  const oldSession = await harness.ensureSession(ownerPrivate);
+  await harness.handleIncoming('private', 10001, { user_id: 10001, message_id: 3, message: '/reset' }, harness.cfg);
+  assert.match(harness.calls.sent.at(-1)?.text ?? '', /已重置私聊/);
+  assert.equal(harness.state.sessions[ownerPrivate], undefined);
+  assert.ok(harness.calls.cancelled.includes(oldSession));
+} finally {
+  await harness.close();
 }
-
-await withHarness({ ownerQQ: ADMIN.qq, admin: ADMIN }, async (h) => {
-  const key = 'group:456';
-  const wake = h.buildWakePromptV2(key, 'question');
-  assert.ok(wake.includes('【管理员·温柔模式】'), '二代唤醒必须带管理员温柔规则（否则每次醒来都看不到）');
-  assert.ok(wake.includes('绝不回嘴'), '唤醒提示必须包含「绝不回嘴」');
-  assert.ok(wake.includes(ADMIN.qq), '唤醒提示要认出管理员 QQ');
-  assert.ok(wake.includes('主人'), '唤醒提示要用管理员称呼');
-  // 2026-10-23：她把群里转发的「她在别的群的聊天记录」说成了自己在别处说过的话。
-  // 唤醒 prompt 每轮都要带【来源判断】，否则模型只按内容相似度猜来源。
-  assert.ok(wake.includes('【来源判断】'), '唤醒提示必须带来源判断块');
-  assert.ok(wake.includes('合并转发 / 聊天记录 = QQ 聊天内容'), '来源判断块要明确合并转发属于 QQ');
-
-  const roleHint = h.personaToolHint('group:456');
-  assert.ok(roleHint.includes('【管理员 · 温柔模式'), '角色提示（qq_get_prompt.hint）必须带完整管理员规则');
-  assert.ok(roleHint.includes('绝不回嘴'));
-
-  assert.equal(h.ownerMessageTag(), '【管理员·温柔】', '管理员消息标记要更醒目');
-});
-
-await withHarness({ ownerQQ: ADMIN.qq, admin: { ...ADMIN, gentle: false } }, async (h) => {
-  const wake = h.buildWakePromptV2('group:456', 'question');
-  assert.ok(!wake.includes(ADMIN.qq), '关掉温柔模式后不再注入管理员身份块');
-  assert.ok(!wake.includes('绝不回嘴'), '关掉后不得再注入语气硬规则');
-  const roleHint = h.personaToolHint('group:456');
-  assert.ok(!roleHint.includes('【管理员】'), '关掉后角色提示也不留管理员标记');
-  assert.ok(!roleHint.includes('绝不回嘴'), '关掉后角色提示也不得带语气规则');
-  assert.equal(h.ownerMessageTag(), '', '关掉后消息标记必须为空');
-});
-
-// 未配置管理员（ownerQQ 也空）：不能凭空造出规则，也不能报错。
-await withHarness({ ownerQQ: null }, async (h) => {
-  const wake = h.buildWakePromptV2('group:456', 'question');
-  assert.ok(!wake.includes('管理员·温柔模式'), '未配置时不得注入管理员规则');
-  assert.equal(h.ownerMessageTag(), '', '未配置时也不能凭空留【管理员】标记');
-});
 
 console.log('admin prompt wiring tests OK');

@@ -9,7 +9,6 @@
 import { EventEmitter } from 'node:events';
 // 冒烟测试不启动真实桥接（即使本机 unified 配置开了 autoStart）。
 process.env.SURFCORE_SKIP_AUTOSTART = '1';
-process.env.SURFCORE_DISABLE_CHARACTER_MIGRATION = '1';
 // 不写真实记忆卡 / 不跑后台整理。
 process.env.SURFCORE_DISABLE_MEMORY_TIMER = '1';
 import { apply } from '../lib/index.js';
@@ -103,7 +102,9 @@ for (const path of ['/dsh-surfcore/api/overview', '/dsh-surfcore/api/config', '/
   }
   if (path.endsWith('/overview')) {
     if (!('admin' in data)) throw new Error('/overview 没有返回管理员摘要');
-    if (typeof data.admin?.gentle !== 'boolean') throw new Error('管理员摘要缺少 gentle');
+    if (typeof data.admin?.qq !== 'string' || typeof data.admin?.displayName !== 'string') {
+      throw new Error('管理员摘要缺少身份字段');
+    }
     // 设置页顶部状态点 / 概览三按钮都读它：缺了会静默变成「开关都开」。
     if (!data.platformStart || typeof data.platformStart.qq !== 'boolean') {
       throw new Error('/overview 缺少 platformStart.qq');

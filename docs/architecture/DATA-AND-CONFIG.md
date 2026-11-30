@@ -23,7 +23,6 @@
    memory/                           ← 当前角色的记忆卡（有角色时在角色包里）
    backups/  plugin.log  audit.jsonl
 
-<仓库根>/roles/*.md                   ← 旧布局人格卡（角色系统会迁移）
 <工作区>/voice/                       ← 仓库外的语音引擎
 ```
 
@@ -50,7 +49,7 @@
 | `sessionCwd` | 空 | DSH 会话的工作目录 | 空 = 用 DSH 默认 |
 | `agentPreset` | `qq-chat` | 白名单群通道的兜底 preset | 群聊通道优先用 `socialV2.agentPreset`；主人私聊用 DSH 默认 preset |
 | `workspaceTitle` | `QQ 聊天` | 会话统一归到哪个工作区 | 不再散落未分组 |
-| `role.maxInjectChars` | `6000` | 人格卡注入上限 | 超了截断并告警 |
+| `persona.maxInjectChars` | `6000` | 人格卡注入上限 | 超了截断并告警 |
 
 ### 1.2 SnowLuma（`snowluma`）
 
@@ -67,8 +66,7 @@
 ### 1.3 身份：`ownerQQ` / `admin`
 
 - `ownerQQ`：主人 QQ 号。**主人私聊通道**只认这个人。
-- `admin`：管理员身份（QQ 号 + 显示名 + 温柔模式）。合体层是唯一真相，保存时投影到 `config.json` 的 `ownerQQ` 与 `admin`。
-- 注入规则：开了 `gentle`（默认开）后，QQ 人设每次唤醒都会带"对管理员更温柔、绝不回嘴"的硬规则。
+- `admin`：管理员身份（QQ 号 + 显示名）。合体层是唯一真相，保存时投影到 `config.json` 的 `ownerQQ` 与 `admin`。
 
 ### 1.4 准入：`allow` / `deny` / `allowAllWhenEmpty`
 
@@ -127,7 +125,7 @@
 
 | 子段 | 关键键 | 作用 |
 | --- | --- | --- |
-| 总开关 | `enabled`、`autoReplyCheckMs`、`agentPreset`（`qq-chat-v2`）、`provideRecommendations` | 二代是"一切皆工具"，文本不自动发送 |
+| 总开关 | `enabled`、`autoReplyCheckMs`、`agentPreset`（`qq-chat-v2`） | 二代是"一切皆工具"，文本不自动发送 |
 | `tools` | 布尔开关 | 按工具配置发消息、引用、分条、等待、媒体读取、语音、记忆、黑话及收尾等能力。配置默认开启，`sendVoice` 默认关闭 |
 | `wake` | `defaultMode`（diving）、`preSleepWaitEnabled`、`preSleepWaitMs`（300000）、`batchWindowMs`、`maxWakePerMinute/Hour`、`noActionLimit`、`recommended*` | 唤醒调度与"沉睡前观察"的强制窗口 |
 | `closure` | `enabled`、`cooldownMs`（20 分钟）、`requireNoOpenQuestion`、`promptInWake`、`maxSummaryChars`、`maxNextOpeningChars` | 对话收尾：冷却只压普通概率唤醒，@/提问/私聊不压 |
@@ -188,8 +186,7 @@
 | --- | --- | --- |
 | `version` / `qqbotRoot` | `1` / 自动探测 | 仓库根（插件可能以 link: 安装，不能假设层级） |
 | `bridge` | `autoStart`、`startupNotify`、`consoleBase`、`startScript` | 桥接进程管理；`autoStart` 已迁移为 `platforms.start.qq` |
-| `persona.file` | 空 | 未加载角色包时，设置页使用的人格文件路径 |
-| `admin` | `qq`、`displayName`、`gentle` | 管理员身份（QQ 号 + 显示名 + 温柔模式） |
+| `admin` | `qq`、`displayName` | 管理员身份（QQ 号 + 显示名） |
 | `memory.mode` | `narrative` / `vector` | 读哪一套记忆：叙事记忆（衰减卡+全量卡）还是向量记忆 |
 | `memory.privacy` | `blockPrivateMessages`、`blockSecrets`、`blockPii`、`blockContact`、`dropUnsafeLines`、`audit`、`maxAuditEntries` | 隐私闸门（默认全开） |
 | `alignment` | `enabled`、`priority`（override-sync）、`injectInQQ`、`autoDetect`、`requireApproval`、`maxEntries` | 身份对齐（候选 → 审批 → 生效） |
@@ -227,7 +224,7 @@
 | `greetings.json` | 桥接 | 桥接 | 早安问候状态（今天发没发、重试次数） |
 | `self-identity.json` | 桥接 | 插件 | 自我识别（QQ 资料卡、昵称、打码 QQ 号、人格名） |
 | `feedback.json` | 桥接 | 控制台 | agent 反馈（`qq_report_feedback`） |
-| `current-role.json` | 控制台/插件 | 桥接/插件 | 当前角色（人格卡文件路径 + id） |
+| `qq-mode.json` | 桥接 | 桥接 | QQ 运行模式（`active` / `silent`）；角色名来自 `characters/current.json` |
 | `alignment-brief.md` | 插件 | 桥接 | 身份对齐的注入摘要 |
 | `initial-prompts.json` | 桥接 | 桥接 | 二代"会话初始提示词"（每会话只注入一次） |
 | `pending-replies.json` | 桥接 | 桥接 | 待回复队列（提问/审批等待中的消息） |
@@ -257,6 +254,7 @@
 
 ```
 character.json         角色清单（id/name/epoch/创建时间/主题色…）
+current.json           当前角色包 id + epoch（原子替换）
 persona.md             人格卡正文（人设、语气、规则）
 memory/                这一角色的记忆卡全套（同 §3.2 的 memory/*）
 snapshots/             自动存档（每 6 小时一份，滚动保留）
@@ -264,7 +262,7 @@ snapshots/             自动存档（每 6 小时一份，滚动保留）
 
 - `id` 必须匹配 `^[a-z0-9][a-z0-9_-]{0,39}$`（`src/character-persona.js:111`），路径由 `characterDir()` 统一校验。
 - 切换角色 = 换**整包**（人格 + 记忆），不是只换提示词。
-- 旧布局（`roles/*.md`）在第一次启动时由插件迁移。
+- 没有当前角色包时人格为空（section 返回空字符串），设置页给 warning，不报错。
 
 ### 3.4 仓库外的运行时数据
 
@@ -292,7 +290,6 @@ snapshots/             自动存档（每 6 小时一份，滚动保留）
 
 | 旧形态 | 新形态 | 触发时机 |
 | --- | --- | --- |
-| `roles/*.md` 单人格卡 | `characters/<id>/persona.md` | 插件首次启动 |
 | `state/dsh-port.json` 端口缓存 | 仍在用 | 端口发现失败时的兜底 |
 | `bridge.autoStart` | `platforms.start.qq` | 首次读配置时迁移 |
 | `agent-presets/` 目录机制（DSH ≤0.1.6） | bundle patch 插入 `@deepseek-ai/dsh-agent-preset` 行 | `setup-dsh.mjs` |

@@ -6,44 +6,18 @@ import { bridgeHarness } from './audit-bridge-harness.mjs';
 import { createQqPersonaSection } from '../src/persona/dsh-section.js';
 import { QQ_PERSONA_KEY_HEADER, QQ_PERSONA_SECTION } from '../src/persona/qq-session.js';
 
-// 旧角色卡继续支持工具查询，群聊唤醒和主人来信的 user prompt 不重复携带卡片正文。
+// 人格由 DSH system prompt section 注入；群聊唤醒和主人来信的 user prompt 不重复携带卡片正文。
 // 测试只使用临时目录及夹具 DSH。
 const group = 'group:456';
 const ownerKey = 'private:123';
-const legacy = await bridgeHarness({ files: {
-  'state/current-role.json': { role: '小测', mode: 'active' },
-  'roles/小测.md': '# 角色卡：小测\n\n## 通用\n旧人格正文\n\n## 私聊 〔一代〕\n私聊人格正文\n\n## 群聊 〔二代〕\n群聊人格正文',
-  'dsh/surfcore/memory/memory-card-prompt-qq-groups.json': { blocks: { [group]: '旧长期记忆', [ownerKey]: '旧长期记忆' } },
-} });
-try {
-  const prompt = legacy.buildWakePromptV2(group, 'bootstrap');
-  assert.doesNotMatch(prompt, /旧人格正文|群聊人格正文|私聊人格正文/);
-  assert.match(legacy.personaToolHint(group), /旧人格正文[\s\S]*群聊人格正文/);
-  assert.match(legacy.personaToolHint(ownerKey), /旧人格正文[\s\S]*私聊人格正文/);
-  assert.equal(prompt.split('旧长期记忆').length - 1, 1);
-
-  await legacy.resetOwnerSession(ownerKey);
-  for (const messageId of [1, 2]) {
-    await legacy.handleIncoming('private', 123, { user_id: 123, message_id: messageId, message: '本轮消息' }, legacy.cfg);
-  }
-  assert.equal(legacy.calls.prompts.length, 2);
-  const [first, second] = legacy.calls.prompts.map(prompt => prompt.content[0].text);
-  assert.doesNotMatch(first, /旧人格正文|群聊人格正文|私聊人格正文|旧长期记忆/);
-  assert.doesNotMatch(second, /旧人格正文|群聊人格正文|私聊人格正文/);
-  assert.match(second, /旧长期记忆/);
-} finally {
-  await legacy.close();
-}
-
 let activeCard;
 let rejectPersonaWrite = false;
 const layered = await bridgeHarness({
+  config: { admin: { displayName: '测试主人称呼' } },
   savedState: { sessions: {}, groupPersonaSessions: { [group]: 'obsolete' } },
   files: {
     'fixtures/persona.md': '# 角色包\n角色包核心\n\n## 回复示例\n好呀 行吧',
-    'roles/小测.md': '旧人格正文',
-    'state/current-role.json': { role: '小测', mode: 'active' },
-    'dsh/surfcore/memory/memory-card-prompt-qq-groups.json': { blocks: { [ownerKey]: '历史记忆探针' } },
+    'dsh/surfcore/characters/fixture/memory/memory-card-prompt-qq-groups.json': { blocks: { [ownerKey]: '历史记忆探针' } },
   },
   globals: {
     activePersonaFile: () => activeCard,
@@ -61,44 +35,19 @@ const layered = await bridgeHarness({
   },
 });
 activeCard = path.join(layered.temp, 'fixtures', 'persona.md');
-const server = layered.startConsoleServer();
 try {
   const purpose = await layered.runPurpose({ preview: true });
   assert.equal(purpose.ok, true);
   assert.doesNotMatch(purpose.prompt, /角色包核心/);
   const wake = layered.buildWakePromptV2(group, 'bootstrap');
-  assert.doesNotMatch(wake, /角色包核心|旧人格正文|场景 qq-group|场景 qq-private/);
-  const privateHint = layered.personaToolHint(ownerKey);
-  assert.match(privateHint, /场景 qq-private/);
-  assert.doesNotMatch(privateHint, /场景 qq-group/);
-
-  if (!server.listening) await new Promise(resolve => server.once('listening', resolve));
-  const url = new URL('/api/socialV2/prompt', `http://127.0.0.1:${server.address().port}`);
-  url.searchParams.set('key', group);
-  const headers = { 'x-console-token': 'fixture-console-token' };
-  const readPrompt = async () => {
-    const response = await fetch(url, { headers });
-    assert.equal(response.status, 200);
-    const prompt = await response.json();
-    assert.equal('stickers' in prompt, false);
-    assert.ok(prompt.enabledTools.every(name => !name.includes('sticker')));
-    assert.ok(prompt.enabledTools.includes('qq_get_message_images'));
-    assert.ok(prompt.enabledTools.includes('qq_get_forward_msg'));
-    assert.ok(!layered.calls.oneBotRequests.includes('fetch_custom_face_detail'));
-    return prompt.role;
-  };
-  const role = await readPrompt();
-  assert.match(role.hint, /角色包核心/);
-  assert.match(role.hint, /好呀，行吧/);
-  assert.match(role.hint, /场景 qq-group/);
-  assert.doesNotMatch(role.hint, /旧人格正文|场景 qq-private/);
+  assert.doesNotMatch(wake, /角色包核心|场景 qq-group|场景 qq-private/);
+  assert.match(layered.buildWakePromptV2(ownerKey, 'question'), /当前会话/);
 
   const stateDir = path.join(layered.temp, 'state');
   const createSection = () => createQqPersonaSection({
     root: layered.temp, stateDir,
     activePersonaFile: () => activeCard,
     readScene: scene => `场景 ${scene}`,
-    getOwnerName: () => '',
     getNickname: () => '',
     log() {},
   });
@@ -138,9 +87,9 @@ try {
   const systemPersona = section.text(assembly);
   assert.equal(systemPersona.match(/角色包核心/g)?.length, 1);
   assert.match(systemPersona, /你是角色包/);
-  assert.match(systemPersona, /好呀，行吧/);
+  assert.match(systemPersona, /好呀 行吧/);
   assert.match(systemPersona, /场景 qq-group/);
-  assert.doesNotMatch(systemPersona, /场景 qq-private|旧人格正文/);
+  assert.doesNotMatch(systemPersona, /场景 qq-private|测试主人称呼|你的主人是/);
   assert.equal(section.text(assemblyFor('fixture-1', 'standard')), '');
   assert.equal(section.text(assemblyFor('ordinary-dsh', 'standard')), '');
 
@@ -158,7 +107,7 @@ try {
   const privateSystem = section.text(privateAssembly);
   assert.equal(privateSystem.match(/角色包核心/g)?.length, 1);
   assert.match(privateSystem, /场景 qq-private/);
-  assert.doesNotMatch(privateSystem, /场景 qq-group|历史记忆探针/);
+  assert.doesNotMatch(privateSystem, /场景 qq-group|历史记忆探针|测试主人称呼|你的主人是/);
   assert.equal(provider.health(privateSession, group).personaReady, false);
   hostAvailable = true;
   const probeStarted = Promise.withResolvers();
@@ -180,6 +129,7 @@ try {
   assert.doesNotMatch(secondOwner, /角色包核心|场景 qq-private/);
   assert.match(secondOwner, /历史记忆探针/);
   assert.match(firstOwner, /同一条私聊正文/);
+  assert.match(firstOwner, /【当前对话对象】[^\n]*测试主人称呼/);
   assert.match(secondOwner, /同一条私聊正文/);
   assert.match(thirdOwner, /稍后到达的私聊/);
   assert.doesNotMatch(thirdOwner, /角色包核心|场景 qq-private/);
@@ -218,8 +168,7 @@ try {
   assert.equal(section.text(privateAssembly), '', '重置后旧私聊会话不得再注入');
   dispose();
 } finally {
-  await new Promise(resolve => server.close(resolve));
   await layered.close();
 }
 
-console.log('✅ 唤醒、私聊投递、工具视图与 DSH section 人格注入通过');
+console.log('✅ 唤醒、私聊投递与 DSH section 人格注入通过');

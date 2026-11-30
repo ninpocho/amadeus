@@ -70,9 +70,8 @@ docs/guides/VOICE.md
 audio/
 
 
-# 本次清理：旧工作区/迁移备份/本机人格卡不进公开仓库
+# 本次清理：旧工作区/迁移备份不进公开仓库
 /_backups/
-/roles/小咪.md
 /plugins/surfcore/scripts/merge-agents-persona.mjs
 dist/*.zip
 

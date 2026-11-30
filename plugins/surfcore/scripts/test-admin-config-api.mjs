@@ -38,7 +38,6 @@ process.env.SURFCORE_ROOT = tempRoot;
 process.env.DSH_HOME = tempDsh;
 process.env.USERPROFILE = tempDsh;
 process.env.SURFCORE_SKIP_AUTOSTART = '1';
-process.env.SURFCORE_DISABLE_CHARACTER_MIGRATION = '1';
 
 const { apply } = await import('../lib/index.js');
 
@@ -95,7 +94,7 @@ try {
   const before = await invoke('GET', '/config');
   assert.equal(before.status, 200);
   assert.deepEqual(before.data.unified.admin.qq, '10001');
-  assert.equal(before.data.unified.admin.gentle, false, '温柔模式默认关闭');
+  assert.deepEqual(before.data.unified.admin, { qq: '10001', displayName: '' });
   assert.equal(readJson(unifiedFile).admin, undefined, 'GET 只读，不能偷偷写文件');
   assert.ok(before.data.stamps.qq);
   assert.equal(before.data.stamps.qq, fileStamp(qqConfigFile));
@@ -116,7 +115,7 @@ try {
   // 2) 设置页正常保存（全量 qq/unified，没动管理员）：ownerQQ 不能被抹掉。
   const unchanged = await invoke('POST', '/config', {
     qq: readJson(qqConfigFile),
-    unified: { version: 1, persona: { file: 'roles/角色.md' } },
+    unified: { version: 1 },
   });
   assert.equal(unchanged.status, 200);
   assert.equal(readJson(qqConfigFile).ownerQQ, '10001', '正常保存不能丢 ownerQQ');
@@ -132,7 +131,7 @@ try {
       deny: { users: ['30003', '30003', 'abc'], private: [40004], groups: ['55555'] },
       allowAllWhenEmpty: false,
     },
-    unified: { version: 1, persona: { file: 'roles/角色.md' } },
+    unified: { version: 1 },
   });
   assert.equal(whitelist.status, 200);
   assert.deepEqual(readJson(qqConfigFile).allow, {
@@ -151,30 +150,40 @@ try {
     qq: { ...readJson(qqConfigFile), sendDelayMs: 321 },
     unified: {
       version: 1,
-      admin: { qq: '100001', displayName: '新称呼', gentle: true },
+      admin: { qq: '100001', displayName: '新称呼', unknownField: true },
     },
   });
   assert.equal(edited.status, 200);
   assert.equal(readJson(qqConfigFile).ownerQQ, '100001', '管理员卡片改 QQ 要落到 config.json');
   assert.equal(readJson(qqConfigFile).sendDelayMs, 321, '其它 QQ 参数不能被截断');
   const savedAdmin = readJson(unifiedFile).admin;
-  assert.equal(savedAdmin.qq, '100001');
-  assert.equal(savedAdmin.displayName, '新称呼');
-  assert.equal(savedAdmin.gentle, true);
+  assert.deepEqual(savedAdmin, { qq: '100001', displayName: '新称呼' });
+  assert.deepEqual(edited.data.qq.admin, savedAdmin);
+  assert.deepEqual(edited.data.unified.admin, savedAdmin);
 
-  // 4) 关掉温柔模式：只影响提示词，身份仍然保留。
-  const mild = await invoke('POST', '/config', {
+  // 4) 已有未知字段无效，保存结果只保留管理员身份。
+  for (const file of [qqConfigFile, unifiedFile]) {
+    const stored = readJson(file);
+    fs.writeFileSync(file, JSON.stringify({ ...stored, admin: { ...stored.admin, unknownField: true } }));
+  }
+  const loaded = await invoke('GET', '/config');
+  assert.equal(loaded.status, 200);
+  assert.deepEqual(loaded.data.qq.admin, savedAdmin);
+  assert.deepEqual(loaded.data.unified.admin, savedAdmin);
+  assert.equal(readJson(qqConfigFile).admin.unknownField, true);
+  const saved = await invoke('POST', '/config', {
     qq: readJson(qqConfigFile),
-    unified: { ...readJson(unifiedFile), admin: { ...readJson(unifiedFile).admin, gentle: false } },
+    unified: readJson(unifiedFile),
   });
-  assert.equal(mild.status, 200);
-  assert.equal(readJson(unifiedFile).admin.gentle, false);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(readJson(unifiedFile).admin, savedAdmin);
+  assert.deepEqual(readJson(qqConfigFile).admin, savedAdmin);
   assert.equal(readJson(qqConfigFile).ownerQQ, '100001');
 
   // 5) overview 里要有管理员摘要，供概览/诊断看。
   const overview = await invoke('GET', '/overview');
   assert.equal(overview.data.admin.qq, '100001');
-  assert.equal(overview.data.admin.gentle, false);
+  assert.deepEqual(overview.data.admin, { configured: true, qq: '100001', displayName: '新称呼' });
 
   // 6) 非法号码不能进配置：保存时会被丢弃，不会把 owner 写成乱码。
   await invoke('POST', '/config', {

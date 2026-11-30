@@ -44,7 +44,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
   - 找不到启动脚本时，在 QQ → SnowLuma 里填「安装目录」或「启动脚本」。
 - **SnowLuma2 本体不打包**：它是第三方专有运行时，EULA 不允许随仓库/安装包分发。这里只集成安装目录检测、一键打开和连接状态；安装、启动窗口与登录仍由使用者完成。
 - **新用户安装**：下载 [SnowLuma Releases](https://github.com/SnowLuma/SnowLuma/releases/latest) 的 `win-x64` 包 → 解压 → 到「概览 → SnowLuma 安装」点「检测已安装的 SnowLuma」（装在别处就点「手动选择」）；检测成功后「启动 QQ / 一键启动」会拉起 SnowLuma，完成 QQ 登录即可。
-- **人格卡不绑定具体角色**：概览不再重复显示人格卡；人格卡路径和内容都在「角色」页直接改（`persona.file`，默认自动取当前角色或 `roles/<你的角色>.md`），角色包/快照也在同一页。
+- **人格卡不绑定具体角色**：概览不再重复显示人格卡；人格卡内容在「角色」页直接改（只认当前角色包的 `characters/<id>/persona.md`），角色包/快照也在同一页。没有角色包时人格为空，只给 warning。
 
 ## 设置窗口
 
@@ -108,7 +108,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 设置窗口 **QQ** 标签页最上面是「管理员」卡片：
 
 - **管理员 QQ**：审批、管理命令、`owner-private` 只放行这个 QQ；
-- **怎么称呼 TA**（留空用 QQ 昵称）、**对管理员更温柔、绝不回嘴**（默认关，开启前会弹窗说明行为风险）。
+- **怎么称呼 TA**。收到该 QQ 发来的消息时使用，留空称为「主人」。
 
 这张卡改的是同一份身份：保存时由宿主（`lib/index.js` → `src/admin-identity.js`）同时写
 
@@ -261,11 +261,11 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 
 详见 [`platforms/README.md`](platforms/README.md)。
 
-## 人设卡（只有一张）
+## 人格卡（当前角色包）
 
-- 文件：`<你的仓库路径>/roles/<你的角色>.md`（换成你自己的角色卡即可）
+- 文件：`~/.dsh/surfcore/characters/<id>/persona.md`（在设置页「角色」页新建/编辑）
 - QQ 桥接每条消息注入（含 QQ 号称呼表，仅在 QQ 侧）
-- 目的机制 / 记忆卡都读同一份当前角色：角色包里的 `persona.md` 优先，其次 `persona.file`
+- 目的机制 / 记忆卡都读同一份当前角色：角色包里的 `persona.md`；没有角色包时人格为空，不回退到任何单文件人格
 
 ## 运维
 
@@ -294,7 +294,6 @@ plugins/surfcore/
     client.js      设置窗口（React，无构建）
     store.js       两份配置 + 备份 + 脱敏
     characters.js  角色包 / 人格卡 / 存档与回档
-    persona.js     当前人设卡解析（角色优先，其次 persona.file）
     memory-card.js 记忆卡维护器（唯一写卡者：摄取/遗忘/压缩/告警/渲染）
     vector-memory.js 向量记忆维护器（独立存储 + 召回）
     voice-health.js 语音配置体检
@@ -304,7 +303,6 @@ plugins/surfcore/
     platforms.js   平台适配器注册表（贴吧预留）
     qq-fish-guard.js QQ 鱼群触发记录整理（social-v2 → 设置页表格）
     bridge.js      QQ 桥接探活/启停/控制台调用
-    qq-mode.js     qq-mode 命名空间 Config（re-export）
     snowluma-install.js SnowLuma 安装位置识别
     updates.js     组件更新检查 / 应用
     doctor.js      体检判定（纯函数）
@@ -313,8 +311,6 @@ plugins/surfcore/
   extensions/      sts2 示例 + README
   platforms/       tieba 预留清单 + README
   presets/         qq-chat / qq-chat-v2 预设
-  qq-mode/         qq-mode 命名空间（host-only 包）
-  persona/         预留（当前人格卡路径由当前角色 / persona.file 决定）
   runtime/         Embedding runtime 启动/停止脚本
   scripts/         回归测试 / UI 截图 / 可编辑性审计
   docs/            设置窗口截图

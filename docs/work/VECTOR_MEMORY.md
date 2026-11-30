@@ -78,7 +78,6 @@ QQ 事件
 - 过滤：`sensitive` 永不出现在注入块；QQ 检索按会话隔离（群聊只命中同群/同会话，私聊只命中自己的私聊或主人私聊记忆）；
 - 注入：`【想起的旧事】`，≤`injectMaxChars`（默认 600 字）；无命中不注入；
 - QQ：`memory.mode=vector` 时不再注入 `memory-card-prompt-qq.md`，改注入 `【想起的旧事】`；
-- `qq_get_prompt`：vector 模式下 `memoryCard` 返回空，并带 `memoryMode/memoryHint`，避免工具回显整张叙事卡；
 - 检索失败（服务未启动/空间不匹配）：不注入、写节流日志；不阻塞 QQ 唤醒、不影响叙事记忆。
 
 ## 6.1 记忆库（只读预览）

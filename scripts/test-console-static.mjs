@@ -68,10 +68,5 @@ if (!hasVoiceTool()) {
   catch (e) { ok(false, 'voice.html 前端 JS 可解析', e.message); }
 }
 
-console.log('## fixture mock 覆盖');
-const fixture = fs.readFileSync(path.join(ROOT, 'scripts', 'console-ui-fixture.mjs'), 'utf8');
-ok(fixture.includes("case '/api/socialV2/voices'"), 'fixture mock 了 /api/socialV2/voices');
-ok(fixture.includes("case '/api/voice/send'"), 'fixture mock 了 /api/voice/send');
-
 console.log(bad === 0 ? '\n全部通过' : `\n${bad} 项失败`);
 if (bad > 0) process.exit(1);

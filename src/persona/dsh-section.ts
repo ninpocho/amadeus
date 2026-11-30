@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { QQ_PERSONA_SECTION, qqPersonaBinding, record } from './qq-session.js';
-import { applyRoleInjectLimit, createPersonaPrompt, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT } from './prompt.js';
+import { applyPersonaInjectLimit, createPersonaPrompt, PERSONA_INJECT_MAX_CHARS_DEFAULT } from './prompt.js';
 import type { PersonaScene } from './composition.js';
 
 type Section = {
@@ -16,7 +16,6 @@ type Dependencies = {
   stateDir: string;
   activePersonaFile: () => string;
   readScene: (scene: PersonaScene) => string;
-  getOwnerName: (config: Record<string, unknown>) => string;
   getNickname: () => string;
   log: (message: string) => void;
 };
@@ -26,25 +25,18 @@ function readJson(file: string): unknown {
 }
 
 export function createQqPersonaSection({
-  root, stateDir, activePersonaFile, readScene, getOwnerName, getNickname, log,
+  root, stateDir, activePersonaFile, readScene, getNickname, log,
 }: Dependencies) {
   const configFile = path.join(root, 'config.json');
   const sessionsFile = path.join(stateDir, 'sessions.json');
-  const roleStateFile = path.join(stateDir, 'current-role.json');
   let registered = false;
   let readError = '';
   let renderConfig: Record<string, unknown> = {};
   const prompt = createPersonaPrompt({
-    rolesDir: path.join(root, 'roles'),
-    roleStateFile,
-    readRoleState() {
-      const role = record(readJson(roleStateFile))?.role;
-      return { role: typeof role === 'string' ? role : null };
-    },
     activePersonaFile,
     readScene,
-    getIdentity: () => personaIdentityInputs(getOwnerName(renderConfig), getNickname()),
-    getMaxChars: () => applyRoleInjectLimit(record(renderConfig.role)?.maxInjectChars ?? ROLE_INJECT_MAX_CHARS_DEFAULT),
+    getNickname,
+    getMaxChars: () => applyPersonaInjectLimit(record(renderConfig.persona)?.maxInjectChars ?? PERSONA_INJECT_MAX_CHARS_DEFAULT),
   });
 
   function resolve(sessionId: string, preset?: string) {

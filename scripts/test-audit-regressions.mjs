@@ -89,7 +89,7 @@ await test('R1 无令牌智能体调用：owner-private 可发送/探测，v2 �
       assert.ok(h.calls.http.some((c) => String(c.url).endsWith('/send_private_msg')), '发送应走 OneBot send_private_msg');
 
       // v2 会话面绝不能因为「无令牌」退化成管理端
-      const v2 = await call(port, '/api/socialV2/prompt?key=group%3A456', { headers: { 'x-agent-call': '1' } });
+      const v2 = await call(port, '/api/socialV2/state?key=group%3A456', { headers: { 'x-agent-call': '1' } });
       assert.equal(v2.status, 403, '无令牌智能体调用不得进入 /api/socialV2/*');
       const v2send = await call(port, '/api/socialV2/send-message', {
         method: 'POST', headers: { 'x-agent-call': '1' }, body: { key: 'group:456', messages: ['hi'] }

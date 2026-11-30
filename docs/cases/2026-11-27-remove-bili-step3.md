@@ -44,7 +44,7 @@ B站 从来不是「一个插件目录」，而是横切在四层里：
 - `vector-memory`：删 `recordsFromBiliEntries`；检索只按 pet/qq/shared 过滤。
 - `purpose-engine`：删 `biliEntries` / `biliWindowDays` / B站 素材与种子。
 - `token-budget` / `token-ledger`：额度分项只留 `qq/other/total`。
-- `admin-identity`：只留 `qq/displayName/gentle`，保存不再投影 `bili.owner`。
+- `admin-identity`：只留 `qq/displayName`，保存不再投影 `bili.owner`。
 - `self-identity`：只留 QQ 锚点与来源判断。
 - `character-persona`：角色包只留 `persona/memory/state/snapshots`；
   `LEGACY_BILI_DIR`、`BILI_BEHAVIOR_FILES`、`qqForBili/biliForQq`、`biliDir`、

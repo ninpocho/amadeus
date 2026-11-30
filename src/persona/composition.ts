@@ -1,5 +1,3 @@
-import { selectRoleText, type RoleInjectMode } from './card.js';
-
 export const PERSONA_SCENE_LABELS = Object.freeze({
   'qq-group': 'QQ 群聊',
   'qq-private': 'QQ 私聊',
@@ -11,7 +9,6 @@ type PersonaPromptParts = {
   core?: string;
   scene?: string;
   identity?: string;
-  mode?: RoleInjectMode;
   maxChars?: number;
   sceneId?: PersonaScene | '';
 };
@@ -26,14 +23,14 @@ export function personaSceneFromKey(key = ''): PersonaScene | '' {
 
 /** 按字符预算依次加入身份、主卡和会话场景。 */
 export function composePersonaPrompt({
-  core = '', scene = '', identity = '', mode = 'v2', maxChars = 6000, sceneId = '',
+  core = '', scene = '', identity = '', maxChars = 6000, sceneId = '',
 }: PersonaPromptParts = {}) {
   const budget = Math.max(0, Math.round(Number(maxChars) || 0));
   const sceneLabel = sceneId ? PERSONA_SCENE_LABELS[sceneId] : '';
   const sections = [
     ['身份底座', String(identity ?? '').trim()],
-    ['人格主卡', selectRoleText(core, mode)],
-    [sceneLabel ? `场景人格｜${sceneLabel}` : '场景人格', selectRoleText(scene, mode)],
+    ['人格主卡', core.trim()],
+    [sceneLabel ? `场景人格｜${sceneLabel}` : '场景人格', scene.trim()],
   ].filter(([, text]) => text);
 
   let remaining = budget > 0 ? budget : Number.POSITIVE_INFINITY;

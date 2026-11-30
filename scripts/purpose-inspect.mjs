@@ -30,12 +30,12 @@ function readText(file) {
 const character = readCurrentCharacter();
 const personaText = readText(activePersonaFile());
 const persona = analyzePersona(personaText);
-const memoryPath = activeMemoryPaths().json;
+const memoryPath = activeMemoryPaths()?.json;
 const memoryCard = readJson(memoryPath, { records: [] });
 const social = readJson(path.join(root, 'state', 'social-v2.json'), { conversations: {} });
 const qqConfig = readJson(path.join(root, 'config.json'), {});
 const ownerQQ = String(qqConfig.ownerQQ ?? '').replace(/[^\d]/g, '');
-const roleName = String(character?.name ?? readJson(path.join(root, 'state', 'current-role.json'), {}).role ?? '');
+const roleName = String(character?.name ?? '');
 const conversations = Object.entries(social.conversations ?? {}).map(([key, st]) => ({ key, ...(st ?? {}) }));
 
 const now = Date.now();
@@ -113,7 +113,7 @@ const report = {
 if (asJson) {
   console.log(JSON.stringify(report, null, 2));
 } else {
-  console.log(`角色：${report.character ? `${report.character.name}（${report.character.id}）` : '无角色包（旧布局）'}`);
+  console.log(`角色：${report.character ? `${report.character.name}（${report.character.id}）` : '无角色包（人格为空）'}`);
   console.log(`人格卡：${report.persona.chars} 字 · traits=${report.persona.traits.map((t) => `${t.label}×${t.hits}`).join('、') || '无'}`);
   console.log(`素材：${report.materials.total} 条（${JSON.stringify(report.materials.stats)}）`);
   console.log(`驱动：${Object.entries(report.drives).map(([k, v]) => `${k}=${v}`).join(' ')}`);

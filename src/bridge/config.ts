@@ -4,7 +4,7 @@ import { normalizeCaptionConfig } from '../vision-caption.js';
 import { normalizeClosureConfig } from '../conversation-closure.js';
 import { normalizeQqFishGuard } from '../fish-guard.js';
 import { normalizePurposeConfig } from '../purpose-engine.js';
-import { applyRoleInjectLimit, ROLE_INJECT_MAX_CHARS_DEFAULT } from '../persona/prompt.js';
+import { applyPersonaInjectLimit, PERSONA_INJECT_MAX_CHARS_DEFAULT } from '../persona/prompt.js';
 import { readConfigObject } from './fs-store.js';
 
 export const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'] as const;
@@ -44,27 +44,18 @@ export function normalizeIdList(value: unknown): string[] {
 }
 
 // ── 配置 ────────────────────────────────────────────────────────────────────
-function removeRetiredStickerConfig(socialConfig: ConfigRecord & { tools: ConfigRecord }): void {
-  delete socialConfig.sticker;
-  for (const flag of ['listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker']) {
-    delete socialConfig.tools[flag];
-  }
-}
-
 const SOCIAL_V2_FIELDS = {
   enabled: true,
   // 群里非主人发的 #sl 这类短指令不唤醒 AI；@/引用/主人不受影响（2026-11-03 用户要求）。
   ignoreSpamCommands: true,
   autoReplyCheckMs: 30000,
   agentPreset: 'qq-chat-v2',
-  provideRecommendations: true,
   // 会话初始提示词的字数上限，避免首次唤醒意外注入大量文本。
   initialPromptMaxChars: 2000,
 };
 
 const SOCIAL_V2_SECTIONS = {
   tools: {
-    getPrompt: true,
 
     getSnapshot: true,
     getUnread: true,
@@ -115,13 +106,12 @@ const SOCIAL_V2_SECTIONS = {
     maxGapMs: 10000,
     gapBaseMs: 800,
     gapPerCharMs: 20,
-    recommendedHint: '普通闲聊建议一次 1~3 条，条间 1~3 秒；讲故事/回忆可以 5~10 秒间隔；不要连续刷屏。'
   },
   // 2026-10-23 用户定：Token 防爆破。鱼群守则管“鱼多不多”，这里管“这次醒来的开销”。
   // 回合形态与成本策略（2026-11-04）
   engine: {
     mode: 'human',            // human = 常驻 agent；machine = 一次唤醒一次请求（AstrBot 式）
-    machinePreset: 'qq-chat'  // 机器模式用的预设：文本自动转发、禁止调用发送工具
+    machinePreset: 'qq-chat'
   },
   cost: {
     peakOffload: true         // 峰时（价格 ×2）把后台任务顺延到谷时
@@ -267,15 +257,28 @@ function imageMode(value: unknown): 'auto' | 'true' | 'false' | undefined {
   return mode === 'auto' || mode === 'true' || mode === 'false' ? mode : undefined;
 }
 
+export function projectSocialV2Config(input: unknown): ConfigRecord {
+  const source = asObject(input);
+  const pick = (record: ConfigRecord, keys: string[]) =>
+    Object.fromEntries(keys.filter(key => Object.hasOwn(record, key)).map(key => [key, record[key]]));
+  const config = pick(source, [
+    ...Object.keys(SOCIAL_V2_FIELDS), ...Object.keys(SOCIAL_V2_SECTIONS),
+    'history', 'closure', 'groupParticipation', 'guard', 'turnGuard', 'snapshot', 'toolProfile',
+  ]);
+  if (Object.hasOwn(config, 'tools')) config.tools = pick(asObject(source.tools), Object.keys(SOCIAL_V2_SECTIONS.tools));
+  if (Object.hasOwn(config, 'send')) config.send = pick(asObject(source.send), Object.keys(SOCIAL_V2_SECTIONS.send));
+  return config;
+}
+
 export function normalizeSocialV2Config(saved: unknown, update?: unknown) {
-  const current = asObject(saved);
-  const patch = asObject(update);
+  const current = projectSocialV2Config(saved);
+  const patch = projectSocialV2Config(update);
   function section<K extends keyof typeof SOCIAL_V2_SECTIONS>(name: K) {
     return normalizeFields(asObject(current[name]), asObject(patch[name]), SOCIAL_V2_SECTIONS[name], name);
   }
   const savedVision = asObject(current.vision);
   const visionPatch = asObject(patch.vision);
-  const next = {
+  return {
     ...normalizeFields(current, patch, SOCIAL_V2_FIELDS),
     tools: section('tools'),
     wake: section('wake'),
@@ -297,8 +300,6 @@ export function normalizeSocialV2Config(saved: unknown, update?: unknown) {
     history: normalizeSection(normalizeHistoryConfig, current.history, patch.history),
     closure: normalizeSection(normalizeClosureConfig, current.closure, patch.closure),
   };
-  removeRetiredStickerConfig(next);
-  return next;
 }
 
 export type SocialV2Config = ReturnType<typeof normalizeSocialV2Config>;
@@ -348,7 +349,9 @@ export function loadConfig(filePath: string, {
     ownerQQ: normalizeOwnerQQ(file.ownerQQ),
     // 管理员身份的投影：由合体插件在保存时写入；
     // 旧配置没有这一段时 adminFromQqConfig 会回退到 ownerQQ。
-    admin: isConfigRecord(file.admin) ? file.admin : null,
+    admin: isConfigRecord(file.admin)
+      ? Object.fromEntries(Object.entries(file.admin).filter(([key]) => key === 'qq' || key === 'displayName'))
+      : null,
     allow: {
       private: normalizeIdList(allow.private ?? allow.privates),
       groups: normalizeIdList(allow.groups ?? allow.group)
@@ -410,9 +413,9 @@ export function loadConfig(filePath: string, {
   }
 
   // 人格卡注入上限（字符）。历史硬编码 6000，现在可配：每条约 4~6k token 的成本护栏。
-  const role = asObject(file.role);
-  const limit = applyRoleInjectLimit(role.maxInjectChars ?? ROLE_INJECT_MAX_CHARS_DEFAULT);
-  if (role.maxInjectChars != null && limit !== role.maxInjectChars) {
+  const persona = asObject(file.persona);
+  const limit = applyPersonaInjectLimit(persona.maxInjectChars ?? PERSONA_INJECT_MAX_CHARS_DEFAULT);
+  if (persona.maxInjectChars != null && limit !== persona.maxInjectChars) {
     log("人格注入上限已按范围校正为 " + limit + " 字符（允许 1000~20000）");
   }
   // 每天定时问候（config.json → greetings.morning）
@@ -431,7 +434,7 @@ export function loadConfig(filePath: string, {
   return {
     ...cfg,
     dsh: { ...cfg.dsh, baseUrl: dshWebUrl || cfg.dsh.baseUrl, reasoningEffort, authToken, authTokenExplicit },
-    role: { ...role, maxInjectChars: limit },
+    persona: { ...persona, maxInjectChars: limit },
     greetings: {
       enabled: greetings.enabled !== false && Boolean(uin),
       morning: uin ? { time: String(morning.time ?? '08:00'), uin, name: String(morning.name ?? '').trim().slice(0, 40) } : null,

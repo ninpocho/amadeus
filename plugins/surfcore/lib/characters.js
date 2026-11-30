@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   CHARACTERS_DIR, bumpEpoch, characterPaths, createCharacter, listCharacters, listSnapshots,
-  migrateLegacy, readCurrentCharacter, readManifest, removeSnapshot, restoreSnapshot,
+  readCurrentCharacter, readManifest, removeSnapshot, restoreSnapshot,
   snapshotCharacter, switchCharacter, updateCharacter, archiveCharacter,
 } from '../../../src/character-persona.js';
 import { scanText } from './privacy.js';
@@ -172,16 +172,6 @@ export function restoreCharacterSnapshot(id, slot) {
 
 export function deleteCharacter(id) {
   return archiveCharacter(id);
-}
-
-/** 旧数据迁移；没有旧数据时返回 skipped，不创建空角色。 */
-export function migrateIfNeeded({ personaFile, memoryDir, stateDir, name } = {}) {
-  if (readCurrentCharacter()) return { ok: true, skipped: true };
-  const hasLegacy = (() => {
-    try { return fs.existsSync(memoryDir); } catch { return false; }
-  })();
-  if (!hasLegacy) return { ok: true, skipped: true, reason: 'no-legacy-data' };
-  return migrateLegacy({ personaFile, memoryDir, stateDir, name });
 }
 
 export { CHARACTERS_DIR };

@@ -22,10 +22,9 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  BACKUP_DIR, DSH_HOME, EXTENSIONS_DIR, MEMORY_DIR, PLUGIN_ROOT, PLUGIN_LOG,
+  BACKUP_DIR, DSH_HOME, EXTENSIONS_DIR, PLUGIN_ROOT, PLUGIN_LOG,
   QQ_CONFIG, QQBOT_ROOT, STATE_DIR, UNIFIED_FILE, ensureDirs, findNodeExe, maskPath,
 } from './paths.js';
-import { resolvePersonaFile } from './persona.js';
 import { PERSONA_SCENE_LABELS } from '../../../src/persona/composition.js';
 import { createQqPersonaSection } from '../../../src/persona/dsh-section.js';
 import { QQ_PERSONA_HEALTH_PATH, QQ_PERSONA_KEY_HEADER } from '../../../src/persona/qq-session.js';
@@ -37,14 +36,14 @@ import { buildInstallChecks, installOk, planDoctorFix } from './doctor.js';
 import { VOICE_PORTS, readPackCharacters, validateCharacter } from './voice-health.js';
 import {
   autoSnapshot, beforeSwitchSnapshot, characterDetail, characterOverview, createCharacterFromPayload,
-  deleteCharacter, manualSnapshot, migrateIfNeeded, restoreCharacterSnapshot, switchToCharacter,
+  deleteCharacter, manualSnapshot, restoreCharacterSnapshot, switchToCharacter,
   updateCharacterFromPayload,
 } from './characters.js';
-import { activeMemoryPaths, activePersonaFile, activePersonaScenes, readCurrentCharacter, readPersonaScene, touchCharacter } from '../../../src/character-persona.js';
+import { activePersonaFile, activePersonaScenes, readCurrentCharacter, readPersonaScene, touchCharacter } from '../../../src/character-persona.js';
 import {
   backupFile, listBackups, pathSummary,
   readAll, readJson, readQqConfig, readUnified,
-  saveQqConfig, saveUnified, writeJsonAtomic, writeTextAtomic,
+  saveQqConfig, saveUnified, writeTextAtomic,
 } from './store.js';
 import {
   PRIVACY_POLICY_VERSION, explainText, scanText,
@@ -63,7 +62,7 @@ import { createGateEventStore } from '../../../src/gate-events.js';
 import { normalizeAllowlist } from '../../../src/allowlist.js';
 import { createUpdatesService, resumePendingApply } from './updates.js';
 import {
-  adminFromQqConfig, adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
+  adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
 } from '../../../src/admin-identity.js';
 import {
   applyMemoryCardAction, compactMemoryCardNow, fullMemoryCardSnapshot, memoryCardIdle, memoryCardSnapshot,
@@ -289,7 +288,7 @@ export function apply(ctx) {
   }
 
   // 管理员称呼的存量修复：v0.7.2 及以前只把 ownerQQ 投影到 QQ config.json，
-  // displayName/gentle 留在 unified，桥接独立进程读不到 → 叫“管理员”。
+  // displayName 留在 unified，桥接独立进程读不到。
   // 启动时补一次投影（有变化才写），桥接在跑就重启让它重新读配置。
   function ensureAdminProjection() {
     try {
@@ -321,41 +320,6 @@ export function apply(ctx) {
   }
 
   ensureAdminProjection();
-
-  // ── 角色人格：启动迁移 + 切换编排 ───────────────────────────────────────
-  // 迁移只做一次：有旧记忆才建第一个角色；旧目录原样保留作冷备份。
-  function ensureCharacterSystem() {
-    if (process.env.SURFCORE_DISABLE_CHARACTER_MIGRATION === '1') return { ok: true, skipped: true, reason: 'disabled' };
-    try {
-      const result = migrateIfNeeded({
-        personaFile: resolvePersonaFile(),
-        memoryDir: MEMORY_DIR,
-        stateDir: QQ_STATE_DIR(),
-      });
-      if (result.migrated) {
-        pluginLog(`角色系统：已从旧数据迁移出「${result.character?.name ?? result.current?.name}」（备份 ${maskPath(result.backupDir)}）`);
-        writeCharacterRolePointer();
-        // 桥接可能已经在跑旧路径：给它一次重启，让它读新角色目录。
-        setTimeout(() => { void bridgeStatus().then((st) => { if (st.running) return restartBridge({ dshWebUrl: currentDshUrl() }); }).catch(() => {}); }, 1500).unref?.();
-      }
-      return result;
-    } catch (error) {
-      pluginLog('角色系统迁移失败（继续用旧布局）：', error?.message ?? error);
-      return { ok: false, error: String(error?.message ?? error) };
-    }
-  }
-
-  function writeCharacterRolePointer() {
-    const cur = readCurrentCharacter();
-    if (!cur) return;
-    const file = path.join(QQ_STATE_DIR(), 'current-role.json');
-    const old = readJson(file, {}) ?? {};
-    try {
-      writeJsonAtomic(file, { role: cur.name, mode: old.mode === 'silent' ? 'silent' : 'active' });
-    } catch (error) {
-      pluginLog('写 current-role.json 失败：', error?.message ?? error);
-    }
-  }
 
   /** 先让桥接停掉全部旧会话（v1 + v2），再停进程；否则旧 DSH 回合可能带着旧人格继续发消息。 */
   async function stopAllBridgeSessions() {
@@ -410,7 +374,6 @@ export function apply(ctx) {
       // 到这里两个平台都停了：给旧角色拍切换前存档，然后原子换指针。
       if (current) beforeSwitchSnapshot(current.id);
       const switched = switchToCharacter(id);
-      writeCharacterRolePointer();
       const archived = archiveBridgeRuntimeState();
       // 先把新角色的记忆卡 prompt 生成好，再启动桥接/调度器，避免开头几条提示词读不到记忆。
       await runMemoryCardMaintenance({}).catch((error) => pluginLog('切换角色后整理记忆卡失败：', error?.message ?? error));
@@ -431,9 +394,6 @@ export function apply(ctx) {
       throw error;
     }
   }
-
-  const characterMigration = ensureCharacterSystem();
-
 
   // 记忆卡：插件宿主是唯一维护者。启动 8 秒后整理一次（摄取桥接 inbox），
   // 之后每 10 分钟一次；每日衰减由 memory-card 自己按 dailyHour 判断。
@@ -539,7 +499,6 @@ export function apply(ctx) {
     stateDir: QQ_STATE_DIR(),
     activePersonaFile,
     readScene: readPersonaScene,
-    getOwnerName: config => adminFromQqConfig(config).displayName,
     getNickname: () => readQqSelfIdentity(QQ_STATE_DIR()).nickname,
     log: pluginLog,
   });
@@ -589,7 +548,8 @@ export function apply(ctx) {
     const bridge = await bridgeStatus().catch((error) => ({ ok: false, error: String(error?.message ?? error) }));
     // SnowLuma 只报「未连接」没用：这里给出可执行的诊断（没启动 / 在登录页 / token 不对）。
     const snowDiag = await diagnoseSnowLuma(bridge?.snowluma ?? {}, { bridge }).catch(() => ({ state: 'unknown', hint: '' }));
-    const personaText = readTextFile(resolvePersonaFile());
+    const personaText = readTextFile(activePersonaFile());
+    const currentCharacter = readCurrentCharacter();
     return {
       ok: true,
       version: VERSION,
@@ -619,15 +579,15 @@ export function apply(ctx) {
         allowPrivate: all.qq?.allow?.private?.length ?? 0,
       },
       persona: {
-        path: resolvePersonaFile(),
+        path: activePersonaFile() || null,
         exists: Boolean(personaText),
         chars: personaText.length,
-        mtime: mtimeIso(resolvePersonaFile()),
+        mtime: mtimeIso(activePersonaFile()),
+        warning: personaText ? '' : '当前没有角色包，人格为空；可以正常聊天，但不会注入人格提示词。',
       },
-      character: (() => {
-        const cur = readCurrentCharacter();
-        return cur ? { id: cur.id, name: cur.name, epoch: cur.epoch, switchedAt: cur.switchedAt } : null;
-      })(),
+      character: currentCharacter
+        ? { id: currentCharacter.id, name: currentCharacter.name, epoch: currentCharacter.epoch, switchedAt: currentCharacter.switchedAt }
+        : null,
       paths: { ...pathSummary(), backupDir: BACKUP_DIR },
       files: {
         pluginLog: fileInfo(PLUGIN_LOG),
@@ -772,22 +732,7 @@ export function apply(ctx) {
           : `QQ 启动开关已打开，但桥接启动失败：${started.error ?? started.message ?? '未知'}`);
       }
     }
-    // 关闭管理员温柔模式并选择“丢弃上下文”：保存配置后先退役 QQ 会话/社交上下文，再重启桥接。
-    // 顺序很重要：先 reset 再 restart，否则新会话会带着旧 cfg 建出来。
-    if (body.resetSessions === true) {
-      const bridgeNow = await bridgeStatus().catch(() => ({ running: false }));
-      if (bridgeNow?.running) {
-        try {
-          await stopAllBridgeSessions();
-          result.sessionsReset = true;
-        } catch (error) {
-          result.warnings.push(`重置 QQ 会话上下文失败：${error?.message ?? error}`);
-        }
-      } else {
-        result.warnings.push('QQ 桥接未运行：没有可重置的 QQ 会话上下文。');
-      }
-    }
-    if (body.restartBridge === true || body.resetSessions === true) {
+    if (body.restartBridge === true) {
       // 开关关掉时不允许「保存并重启」把 QQ 又拉起来；否则用户刚关的开关会被绕过。
       if (!platformStartEnabled('qq')) {
         result.warnings.push('QQ 启动开关已关闭：已跳过「保存并重启 QQ 桥接」。');
@@ -811,7 +756,7 @@ export function apply(ctx) {
     if (req.method === 'GET') {
       const id = String(url.searchParams.get('id') ?? '').trim();
       try {
-        json(res, 200, id ? characterDetail(id) : { ...characterOverview(), migration: characterMigration });
+        json(res, 200, id ? characterDetail(id) : characterOverview());
       } catch (error) {
         json(res, 404, { ok: false, error: String(error?.message ?? error) });
       }
@@ -868,15 +813,10 @@ export function apply(ctx) {
           }
         }
         const restored = restoreCharacterSnapshot(id, String(body.slot ?? ''));
-        writeCharacterRolePointer();
         archiveBridgeRuntimeState();
         await runMemoryCardMaintenance({}).catch((error) => pluginLog('回档后整理记忆卡失败：', error?.message ?? error));
         if (wasRunning) await startBridge({ dshWebUrl: currentDshUrl() });
         json(res, 200, { ...restored, bridgeRestarted: wasRunning });
-        return;
-      }
-      if (action === 'migrate') {
-        json(res, 200, ensureCharacterSystem());
         return;
       }
       if (action === 'delete') {
@@ -931,7 +871,7 @@ export function apply(ctx) {
   }
 
   async function handlePersona(req, res) {
-    const corePath = resolvePersonaFile();
+    const corePath = activePersonaFile();
     const scenePaths = activePersonaScenes();
     const backupTarget = (name) => {
       if (/^persona-\d/.test(name)) return { path: corePath, label: 'persona' };
@@ -946,14 +886,25 @@ export function apply(ctx) {
         return [id, { path: file, text, chars: text.length }];
       }));
       json(res, 200, {
-        ok: true, path: corePath, text: core, chars: core.length, mtime: mtimeIso(corePath),
+        ok: true, path: corePath || null, text: core, chars: core.length,
+        mtime: corePath ? mtimeIso(corePath) : '',
         scenes, sceneLabels: PERSONA_SCENE_LABELS,
         backups: listBackups(120).filter((item) => backupTarget(item.name)),
+        warning: corePath ? '' : '当前没有角色包，人格为空；可以正常聊天，但不会注入人格提示词。',
       });
       return;
     }
     if (req.method !== 'POST') {
       json(res, 405, { ok: false, code: 'PERSONA_METHOD', error: '只支持 GET 和 POST', hint: '用角色页读取或保存人格卡' });
+      return;
+    }
+    if (!corePath) {
+      // 没有角色包就没有可写目标。不报错，但必须让调用方知道没有落盘。
+      await readBody(req).catch(() => '');
+      json(res, 200, {
+        ok: true, saved: false,
+        warning: '当前没有角色包，未保存；请先在「角色」页创建或加载角色。',
+      });
       return;
     }
     const body = JSON.parse(await readBody(req) || '{}');
@@ -1455,7 +1406,7 @@ export function apply(ctx) {
       add('插件目录', fs.existsSync(PLUGIN_ROOT), PLUGIN_ROOT);
       add('surfcore 根目录', fs.existsSync(QQ_CONFIG), maskPath(QQ_CONFIG));
       add('QQ 桥接源码', fs.existsSync(path.join(path.dirname(QQ_CONFIG), 'src', 'bridge.js')), 'src/bridge.js');
-      add('人设卡', fs.existsSync(resolvePersonaFile()), maskPath(resolvePersonaFile()));
+      add('人设卡', fs.existsSync(activePersonaFile()), maskPath(activePersonaFile()));
       let ffmpeg = false;
       try {
         const result = await new Promise((resolve) => execFile('ffmpeg', ['-version'], { timeout: 5000, windowsHide: true }, (error) => resolve(!error)));
@@ -1601,7 +1552,7 @@ export function apply(ctx) {
       const created = [];
       for (const [label, file] of [
         ['qq-config', QQ_CONFIG], ['unified-config', path.join(STATE_DIR, 'config.json')],
-        ['persona', resolvePersonaFile()],
+        ['persona', activePersonaFile()],
       ]) {
         const out = backupFile(file, label);
         if (out) created.push({ label, file: maskPath(out) });
@@ -1616,7 +1567,7 @@ export function apply(ctx) {
       if (!fs.existsSync(source)) { json(res, 404, { ok: false, code: 'PERSONA_BACKUP_MISSING', error: '备份不存在', hint: '刷新备份列表后重试' }); return; }
       const map = [
         [/^qq-config-/, QQ_CONFIG], [/^unified-config-/, path.join(STATE_DIR, 'config.json')],
-        [/^persona-\d/, resolvePersonaFile()],
+        [/^persona-\d/, activePersonaFile()],
       ];
       const hit = map.find(([pattern]) => pattern.test(name));
       if (!hit) { json(res, 400, { ok: false, error: '这个备份不支持一键恢复（请手动复制）' }); return; }

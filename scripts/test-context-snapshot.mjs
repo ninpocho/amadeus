@@ -9,8 +9,8 @@ const st = {
   lastAiReplyAt: 1000,
   unread: [
     { seq: 1, sender: 'A', text: 'x'.repeat(300), time: 1 },
-    { seq: 2, sender: 'B', text: 'hello', time: 2, media: [{ type: 'image' }] },
-    { seq: 3, sender: 'C', text: 'latest', time: 3, quoteTargetIsSelf: true },
+    { seq: 2, sender: 'B', text: 'hello', time: 2, media: [{ type: 'image' }], isOwner: true, ownerLabel: '主人称呼' },
+    { seq: 3, sender: 'C', text: 'latest', time: 3, quoteTargetIsSelf: true, ownerLabel: '主人称呼' },
   ],
   recentMessages: [
     { seq: 1, sender: 'A', text: 'old', time: 1 },
@@ -27,6 +27,8 @@ assert.equal(snap.unread.truncated, false);
 assert.equal(snap.unread.items.length, 3);
 assert.equal(snap.unread.items[0].text.length, 50);
 assert.equal(snap.unread.items[0].textTruncated, true);
+assert.equal(snap.unread.items[1].ownerLabel, '主人称呼');
+assert.equal(snap.unread.items[2].ownerLabel, undefined);
 assert.ok(snap.refs.some((r) => r.seq === 1), '截断消息必须有 detail ref');
 assert.equal(snap.recent.items.length, 2);
 assert.equal(snap.recent.items.some((m) => m.isSelf), true);

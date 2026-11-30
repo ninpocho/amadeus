@@ -5,8 +5,8 @@ export function createStatusRoutes(readAgentStatus, readConsoleStatus) {
                 handle({ caller }) {
                     if (caller.kind === 'console')
                         return { status: 200, body: readConsoleStatus() };
-                    const { role, roleMode, dshReady, socialV2Paused } = readAgentStatus();
-                    return { status: 200, body: { role, roleMode, dshReady, socialV2Paused } };
+                    const { roleMode, dshReady, socialV2Paused } = readAgentStatus();
+                    return { status: 200, body: { roleMode, dshReady, socialV2Paused } };
                 },
             }],
     ]);

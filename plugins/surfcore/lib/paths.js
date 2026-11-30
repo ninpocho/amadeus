@@ -18,7 +18,6 @@ export const HOME = process.env.USERPROFILE || os.homedir();
 export const DSH_HOME = process.env.DSH_HOME || path.join(HOME, '.dsh');
 export const STATE_DIR = path.join(DSH_HOME, 'surfcore');
 export const BACKUP_DIR = path.join(STATE_DIR, 'backups');
-export const MEMORY_DIR = path.join(STATE_DIR, 'memory');
 export const AUDIT_LOG = path.join(STATE_DIR, 'audit.jsonl');
 export const UNIFIED_FILE = path.join(STATE_DIR, 'config.json');
 export const ALIGN_FILE = path.join(STATE_DIR, 'alignments.json');
@@ -49,30 +48,14 @@ export const QQBOT_ROOT = ROOT_CANDIDATES.find(looksLikeQqbotRoot) || path.resol
 export const QQ_CONFIG = path.join(QQBOT_ROOT, 'config.json');
 export const QQ_CONFIG_EXAMPLE = path.join(QQBOT_ROOT, 'config.example.json');
 export const QQ_STATE_DIR = path.join(QQBOT_ROOT, 'state');
-export const QQ_PERSONA_DIR = path.join(QQBOT_ROOT, 'roles');
-// 新用户没配置 persona.file 时的兜底路径；已有 roles/*.md 时由 resolvePersonaFile() 自动发现。
-export const DEFAULT_PERSONA_FILE = path.join(QQ_PERSONA_DIR, '角色卡.md');
 export const QQ_ACTIVITY_LOG = path.join(QQ_STATE_DIR, 'qq-activity.log');
 export const QQ_BRIDGE_LOG = path.join(QQ_STATE_DIR, 'bridge.log');
 export const QQ_LOCK_FILE = path.join(QQ_STATE_DIR, 'bridge.lock');
-// 记忆卡：唯一真相 memory-card.json；memory-card.md 给人看；prompt 文件是
-// 每次注入时读的裁剪版（桥接不需要解析 JSON）。
-export const MEMORY_CARD_JSON = path.join(MEMORY_DIR, 'memory-card.json');
-export const MEMORY_CARD_MD = path.join(MEMORY_DIR, 'memory-card.md');
-export const MEMORY_CARD_PROMPT_QQ = path.join(MEMORY_DIR, 'memory-card-prompt-qq.md');
-export const MEMORY_CARD_INBOX = path.join(MEMORY_DIR, 'memory-inbox.jsonl');
-// 全量记忆卡：只存档（全部清晰、永不遗忘），**不生成 prompt 文件**。
-// 存储是 append-only JSONL + stats；10GB 级不读整份、不重写。
-export const MEMORY_CARD_FULL_JSONL = path.join(MEMORY_DIR, 'memory-card-full.jsonl');
-export const MEMORY_CARD_FULL_STATS = path.join(MEMORY_DIR, 'memory-card-full-stats.json');
-export const MEMORY_CARD_FULL_JSON = path.join(MEMORY_DIR, 'memory-card-full.json'); // 旧版，迁移后 .legacy
-export const MEMORY_CARD_FULL_MD = path.join(MEMORY_DIR, 'memory-card-full.md');
-
 export const PLATFORM_DIR = path.join(PLUGIN_ROOT, 'platforms');
 export const EXTENSIONS_DIR = path.join(PLUGIN_ROOT, 'extensions');
 
 export function ensureDirs() {
-  for (const dir of [STATE_DIR, BACKUP_DIR, MEMORY_DIR, QQ_STATE_DIR]) {
+  for (const dir of [STATE_DIR, BACKUP_DIR, QQ_STATE_DIR]) {
     try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   }
 }

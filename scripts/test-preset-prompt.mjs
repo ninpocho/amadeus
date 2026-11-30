@@ -33,6 +33,10 @@ test('每代内置预设都满足自己那一代的安全不变量', () => {
     assert.equal(typeof prefix, 'string', `${name} 应能抽出 persona.prefix`);
     const blockers = presetPromptBlockers(prefix, gen);
     assert.deepEqual(blockers, [], `${name}（${gen}）不应有阻断项，实际：${blockers.join('；')}`);
+    if (gen === 'v1') {
+      assert.match(prefix, /不会自动发送到 QQ[^。]*。[^。]*qq_send_message/);
+      assert.doesNotMatch(prefix, /\[SILENT\]|【角色扮演】|\{\{model\}\}/);
+    }
   }
 });
 

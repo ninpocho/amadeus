@@ -34,9 +34,9 @@
 
 在角色页编辑一份 `persona.md`，写入身份、性格、长期关系和通用语气。`qq-group` 和 `qq-private` 是可选的场景补充，各自随对应会话的主卡一起使用。
 
-本机 DSH 的 Amadeus 插件通过 `surfcore:qq-persona` system prompt section 提供人格。组装时按会话 ID 查找唯一 QQ 映射。群聊核对准入和预设，私聊核对当前主人及私聊策略。两条通道共用身份底座和主卡，各自可以通过对应的场景文件扩展。`qq_get_prompt` 使用同一份人格渲染逻辑。
+本机 DSH 的 Amadeus 插件通过 `surfcore:qq-persona` system prompt section 提供人格。组装时按会话 ID 查找唯一 QQ 映射。群聊核对准入和预设，私聊核对当前主人及私聊策略。两条通道共用身份底座和主卡，各自可以通过对应的场景文件扩展。
 
-人格组装按仿真模式筛选小节，再应用 `role.maxInjectChars` 的字符预算。未启用角色包时，按 `state/current-role.json` 选择 `roles/` 里的人格文件。桥接在提交前确认会话映射已落盘且宿主已注册 section。暂时无法确认时，群聊唤醒和主人私聊来信进入重试队列。[QQ 会话生命周期](../architecture/SESSION-LIFECYCLE.md)
+人格组装按身份、主卡和对应场景的顺序应用 `persona.maxInjectChars` 的字符预算。没有活动角色时，聊天照常处理，人格为空，角色记忆暂停读写。桥接在提交前确认会话映射已落盘且宿主已注册 section。暂时无法确认时，群聊唤醒和主人私聊来信进入重试队列。[QQ 会话生命周期](../architecture/SESSION-LIFECYCLE.md)
 
 **为什么不把全部内容塞进一个字面意义的单文件**：全量记忆默认上限 10GB，且是 append-only JSONL；
 单 JSON 每次保存都要整份重写，迟早写坏。需要单文件时请用目录包导出（以后加 zip 导出）。
@@ -55,12 +55,11 @@
    桥接停不下来 → 直接失败，**不切换**；
 3. 给旧角色拍 `before-switch` 快照；
 4. 原子写 `current.json`（`epoch + 1`），更新 manifest / `index.json`；
-5. 写 QQ 侧的 `state/current-role.json`（角色名 + 模式）；
-6. 把桥接的 `sessions.json` / `social-v2.json` 移到 `backups/character-switch-*`；
-7. 用新角色的记忆卡重新生成 prompt；
-8. 如果切换前桥接在跑，重启 QQ 桥接（读新角色）。
+5. 把桥接的 `sessions.json` / `social-v2.json` 移到 `backups/character-switch-*`；
+6. 用新角色的记忆卡重新生成 prompt；
+7. 如果切换前桥接在跑，重启 QQ 桥接（读新角色）。
 
-写指针后若第 8 步失败 → 角色已切换，但平台保持停止，日志里有原因。
+写指针后若第 7 步失败 → 角色已切换，但平台保持停止，日志里有原因。
 
 `epoch` 的作用：旧进程/旧回合即使晚到，也不会被当成新角色。所有长任务在开始时捕获当前角色目录；
 写记忆/状态只写捕获到的那份；需要对外发送的旧回合在切换时已被取消。
@@ -96,29 +95,11 @@
 
 ---
 
-## 5. 旧数据迁移
-
-插件启动时（`ensureCharacterSystem()`）若还没有 `characters/current.json`、且旧记忆目录存在，
-就迁移出一个角色：
-
-1. 读旧人格卡（`persona.file` / `roles/角色卡.md` / `roles/*.md`）；
-2. 建一个角色（名字取人格卡标题，例如「小咪」）；
-3. 复制 `~/.dsh/surfcore/memory/*`（全量 JSONL 硬链接/复制）；
-4. 复制旧平台状态目录里的文件到角色的 `state/`；
-5. 写 `backups/character-migration-*` 清单 + 小文件备份；
-6. 写 `current.json`（epoch 1）；若桥接在跑，1.5 秒后重启一次让它读新角色目录。
-
-旧目录**不删除**，作为冷备份；迁移幂等（已有 current 就跳过）。测试里用
-`SURFCORE_DISABLE_CHARACTER_MIGRATION=1` 关闭；用 `SURFCORE_DISABLE_PLATFORM_RESTART=1`
-可让切换/回档只换指针、不动桥接进程。
-
----
-
-## 6. API（设置页用）
+## 5. API（设置页用）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/dsh-surfcore/api/characters` | 当前角色、角色列表、当前角色快照、迁移结果 |
+| GET | `/dsh-surfcore/api/characters` | 当前角色、角色列表、当前角色快照 |
 | GET | `/dsh-surfcore/api/characters?id=<id>` | 单个角色详情（人格卡全文、路径、快照） |
 | POST | 同上 `{action:'create', name, personaText, memoryCard, fullRecords, load?}` | 新建；`load:true` 创建后立即加载 |
 | POST | 同上 `{action:'load', id}` | 切换（自动存档旧角色 + 重启平台） |
@@ -127,22 +108,24 @@
 | POST | 同上 `{action:'auto-snapshot', id}` | 立即跑一次自动存档轮换 |
 | POST | 同上 `{action:'restore', id, slot}` | 回档当前角色（其他角色请先加载） |
 | POST | 同上 `{action:'delete', id}` | 归档删除（当前角色拒绝；目录移进 backups） |
-| POST | 同上 `{action:'migrate'}` | 手动触发旧数据迁移 |
 
 请求体上限 16MB（导入全量记忆时注意）；人格卡正文上限 64KB，且创建/更新时会过隐私扫描，
 命中密钥/密码/身份证/住址等严重规则会被拒绝保存。
 
+没有当前角色包时，`GET /dsh-surfcore/api/persona` 返回 200 + 空文本 + warning；
+`POST` 返回 200 且 `saved:false`，不落盘；设置页禁用编辑并提示先创建/加载角色。
+
 ---
 
-## 7. 验证
+## 6. 验证
 
-- `node scripts/test-character-store.mjs`：多角色隔离 / epoch / 快照回档 / 迁移 / 凭证不进角色包；
+- `node scripts/test-character-store.mjs`：多角色隔离 / epoch / 快照回档 / 凭证不进角色包；
 - `cd plugins/surfcore && node scripts/test-character-api.mjs`：API 新建/加载/存档/回档/删除；
 - `cd plugins/surfcore && npm test`；`npm run test:audit`。
 
 ---
 
-## 8. 已知边界（v1）
+## 7. 已知边界（v1）
 
 - 不迁移/回档全量记忆（append-only，避免删除真实记忆）；
 - 切换/回档会短暂停 QQ 桥接（几秒），期间消息由 SnowLuma/QQ 侧排队；

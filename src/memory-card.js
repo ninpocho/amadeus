@@ -2,7 +2,7 @@
  * 记忆卡（Memory Card）—— 角色自己的长期记忆。
  *
  * 和「角色卡」的区别：
- *   · `roles/<角色>.md` 是**人设**，基本不变；QQ 每条提示词都注入它。
+ *   · 当前角色包的 `characters/<id>/persona.md` 是**人设**，基本不变；QQ 每条提示词都注入它。
  *   · 本模块维护的 `memory-card.*` 是**记忆**，一直变化：QQ 聊天、和主人的
  *     互动都会写进去；按人类记忆的规律保持清晰 → 模糊 → 遗忘。
  *
@@ -949,8 +949,8 @@ export function fullMemoryCardStatus(paths, config = {}, now = Date.now()) {
   const cfg = normalizeMemoryCardConfig(config);
   let stats = loadFullStats(paths);
   if (!stats) {
-    if (fs.existsSync(paths.fullJsonl)) stats = statsFromJsonl(paths, now);
-    else if (fs.existsSync(paths.fullJson)) {
+    if (paths.fullJsonl && fs.existsSync(paths.fullJsonl)) stats = statsFromJsonl(paths, now);
+    else if (paths.fullJson && fs.existsSync(paths.fullJson)) {
       // 旧版还没迁移：读旧 JSON 算一次状态（只读，不写盘）。
       try {
         const raw = JSON.parse(fs.readFileSync(paths.fullJson, 'utf8'));
@@ -970,7 +970,7 @@ export function fullMemoryCardStatus(paths, config = {}, now = Date.now()) {
     }
   }
   try {
-    if (fs.existsSync(paths.fullJsonl)) stats.bytes = fs.statSync(paths.fullJsonl).size;
+    if (paths.fullJsonl && fs.existsSync(paths.fullJsonl)) stats.bytes = fs.statSync(paths.fullJsonl).size;
   } catch {}
   const ratio = cfg.fullMaxBytes > 0 ? stats.bytes / cfg.fullMaxBytes : 0;
   let level = 0;

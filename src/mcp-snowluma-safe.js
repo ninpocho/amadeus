@@ -283,7 +283,6 @@ const server = new McpServer({ name: 'snowluma-safe', version: '0.2.0-r4' });
 // 同时服务群聊和主人私聊，用 v2 的开关去决定它们是否注册会误伤其它模式，
 // 所以这三个仍然只在调用时由桥接校验。
 const TOOL_CONFIG_FLAGS = {
-  qq_get_prompt: 'getPrompt',
   qq_get_context_snapshot: 'getSnapshot',
   qq_get_unread_messages: 'getUnread',
   qq_get_recent_messages: 'getRecent',
@@ -437,26 +436,6 @@ server.tool(
 );
 
 // ── 群聊工具 ─────────────────────────────────────────
-server.tool(
-  'qq_get_prompt',
-  '查看当前二代仿真模式的提示词/角色/推荐值/可用工具/当前唤醒配置（只读）。',
-  {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    sections: z.array(z.enum(['role', 'wake', 'memory', 'slang', 'closure', 'voices'])).optional().describe('默认 role/wake/memory；需要黑话/收尾/语音库时显式加'),
-  },
-  async ({ key, token, sections }) => {
-    try {
-      const q = new URLSearchParams({ key });
-      if (Array.isArray(sections) && sections.length) q.set('sections', sections.join(','));
-      const data = await agentApi(`/api/socialV2/prompt?${q}`, { headers: { 'x-agent-token': token } });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `获取提示词失败：${error?.message ?? error}` }], isError: true };
-    }
-  }
-);
-
 server.tool(
   'qq_get_context_snapshot',
   '一次读取会话上下文：未读 + 最近 + 会话状态 + 活跃成员。默认只返回最近少量摘要，带 truncated/refs；需要精确正文再用 qq_get_message_detail。避免连续调用 unread/recent/social/activeMembers。',
@@ -869,7 +848,7 @@ server.tool(
 
 server.tool(
   'qq_memory_append',
-  '记录一条轻量记忆：activeTopic=进行中的话题；pendingThought=你想说但还没说的话；memberImpression=对某位群友的印象。记忆会持久化，并在后续唤醒/qq_get_prompt 中自动出现。',
+  '记录一条轻量记忆：activeTopic=进行中的话题；pendingThought=你想说但还没说的话；memberImpression=对某位群友的印象。记忆会持久化，并在后续唤醒中自动出现。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
