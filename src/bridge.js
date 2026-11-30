@@ -11,7 +11,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import yaml from 'js-yaml';
 import { extractPresetPrefix, presetPromptBlockers, presetPromptWarnings, renderPresetPromptYaml } from './preset-prompt.js';
-import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, roleSectionReport } from './persona/card.js';
 import { fileURLToPath } from 'node:url';
 import { SnowLumaWebSocketClient, text } from '@snowluma/sdk';
 import { createDshEventHandler } from './bridge/dsh-event-handler.js';
@@ -106,7 +105,7 @@ import {
   activeMemoryPaths, activePersonaFile, characterPaths, readCurrentCharacter,
   readPersonaScene,
 } from './character-persona.js';
-import { applyRoleInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, ROLE_INJECT_MAX_CHARS_DEFAULT, sanitizeRoleName } from './persona/prompt.js';
+import { createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, PERSONA_INJECT_MAX_CHARS_DEFAULT } from './persona/prompt.js';
 import { groupAllowed, groupPresetName, probeQqPersona } from './persona/qq-session.js';
 import { isHardDirectWakeReason, hasStrictDirectUnread } from './wake-policy.js';
 import { DEFAULT_GROUP_POLICY, normalizeGroupPolicy, groupTier } from './group-policy.js';
@@ -136,7 +135,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
 const STATE_FILE = path.join(STATE_DIR, 'sessions.json');
-const ROLE_STATE_FILE = path.join(STATE_DIR, 'current-role.json');
+const MODE_FILE = path.join(STATE_DIR, 'qq-mode.json');
 const GROUP_POLICY_FILE = path.join(STATE_DIR, 'group-policy.json');
 const LIMIT_MUTE_FILE = path.join(STATE_DIR, 'limit-mutes.json');
 function readLimitMutes() {
@@ -153,7 +152,6 @@ const TOKEN_USAGE_FILE = path.join(STATE_DIR, 'token-usage.jsonl');
 const ACTIVITY_LOG = path.join(STATE_DIR, 'qq-activity.log');
 const BRIDGE_LOG = path.join(STATE_DIR, 'bridge.log');
 // 记忆卡：插件宿主（DSH）是唯一写卡的人；桥接只追加 inbox + 读现成的 QQ 注入块。
-// 位置必须和插件 paths.js 的 MEMORY_DIR 一致，否则会出现「卡在写、桥接读不到」。
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 // 插件（Amadeus 宿主）与桥接共享的额度目录。插件写 token-usage-daily.json，
 // 桥接读它做「QQ 今日额度 / 总额度」闸门；插件没跑时回落到自己的 ledger。
@@ -164,8 +162,9 @@ const SURFCORE_DIR = path.join(DSH_HOME, 'surfcore');
 const ACTIVE_CHARACTER = readCurrentCharacter();
 const CHARACTER_ID = ACTIVE_CHARACTER?.id ?? '';
 const CHARACTER_EPOCH = Number(ACTIVE_CHARACTER?.epoch ?? 0);
-const MEMORY_CARD_PATHS = resolveMemoryCardPaths(activeMemoryPaths().dir);
-const MEMORY_CARD_GROUP_PROMPTS = path.join(path.dirname(MEMORY_CARD_PATHS.promptQq), 'memory-card-prompt-qq-groups.json');
+const activeMemoryDir = activeMemoryPaths()?.dir;
+const MEMORY_CARD_PATHS = activeMemoryDir ? resolveMemoryCardPaths(activeMemoryDir) : null;
+const MEMORY_CARD_GROUP_PROMPTS = activeMemoryDir ? path.join(activeMemoryDir, 'memory-card-prompt-qq-groups.json') : '';
 // 容量告警私聊节流（同一档 10 分钟内最多一条；插件侧还有 12 小时的同档节流）。
 const memoryCardNotifyAt = new Map();
 
@@ -253,125 +252,10 @@ function readActivityTail(n) {
   }
 }
 
-function listRoles() {
-  try {
-    return fs.readdirSync(path.join(ROOT, 'roles'))
-      .filter((f) => f.endsWith('.md') && f !== 'README.md')
-      .map((f) => f.slice(0, -3))
-      .sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  } catch {
-    return [];
-  }
-}
-
-// ── 人格文件读写 ────────────────────────────────────────────────────────────
-// 人格卡由 DSH 的 QQ system prompt section 读取。桥接提供角色管理和工具查询。
-const ROLES_DIR = path.join(ROOT, 'roles');
-const ROLE_NAME_MAX = 40;
-const ROLE_CONTENT_MAX_BYTES = 64 * 1024;
-// 注入上限：**按模式筛完小节之后**再截断，避免另一模式的专属内容白白占掉预算。
+// 人格注入上限由配置决定。
 // 默认 6000（沿用历史值，是每条约 4~6k token 的成本护栏），可用 config.json 的
-// role.maxInjectChars 调整（1000~20000）；启动时由 applyRoleInjectLimit() 写入。
-let roleInjectMaxChars = ROLE_INJECT_MAX_CHARS_DEFAULT;
-const ROLE_RESERVED_NAMES = new Set(['README']);
-// Windows 保留设备名：roles/CON.md 这类路径会被系统当成设备而不是文件，
-// 写入会失败甚至挂起，因此在人格名层面直接拒绝。
-const WINDOWS_RESERVED_NAMES = new Set([
-  'CON', 'PRN', 'AUX', 'NUL',
-  ...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`),
-  ...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`),
-]);
-
-function roleFilePath(name) {
-  return path.join(ROLES_DIR, name + '.md');
-}
-
-function firstMeaningfulLine(content) {
-  for (const line of String(content ?? '').split('\n')) {
-    const t = line.replace(/^#+\s*/, '').replace(/^[-*]\s*/, '').trim();
-    if (t) return t.slice(0, 80);
-  }
-  return '';
-}
-
-function roleWarnings(content, mode = 'v2') {
-  const text = String(content ?? '');
-  const warnings = [];
-  const stats = roleCharStats(text);
-  const injected = mode === 'v1' ? stats.v1 : stats.v2;
-  if (injected > roleInjectMaxChars) {
-    warnings.push(`超出注入上限：当前模式实际注入 ${injected} 字符，只有前 ${roleInjectMaxChars} 字符会进入提示词（可在配置里调 role.maxInjectChars）`);
-  }
-  // 只在「没有用模式标记分开」的小节上提示兜底过滤，避免对已正确标记的卡片误报。
-  const untagged = parseRoleSections(text)
-    .filter((section) => section.mode === 'all')
-    .map((section) => section.lines.join('\n'))
-    .join('\n');
-  if (GEN1_ROLE_LINE_RE.test(untagged)) {
-    warnings.push('未标记的小节里含一代仿真专用指令（[SILENT] / 空格分句 / 自动转发…），二代下这些行会被兜底过滤——建议把它们移到带 〔一代〕 标记的小节里');
-  }
-  if (/回复示例/.test(untagged) && /[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(untagged)) {
-    warnings.push('“回复示例”节里的中文空格会被自动改写成逗号（二代不用空格分条），建议直接写逗号，或把该节标记为 〔一代〕');
-  }
-  return warnings;
-}
-
-function roleSummaries() {
-  return listRoles().map((name) => {
-    const file = roleFilePath(name);
-    try {
-      const stat = fs.statSync(file);
-      const content = fs.readFileSync(file, 'utf8');
-      const stats = roleCharStats(content);
-      return {
-        name,
-        bytes: stat.size,
-        chars: content.length,
-        lines: content.split('\n').length,
-        mtime: stat.mtimeMs,
-        excerpt: firstMeaningfulLine(content),
-        // 两种模式各自实际会注入多少（已按 〔一代〕/〔二代〕 标记筛过）
-        injectedV1: Math.min(stats.v1, roleInjectMaxChars),
-        injectedV2: Math.min(stats.v2, roleInjectMaxChars),
-        charsV1: stats.v1,
-        charsV2: stats.v2,
-        hasModeTags: stats.v1Only > 0 || stats.v2Only > 0,
-        truncated: stats.v1 > roleInjectMaxChars || stats.v2 > roleInjectMaxChars,
-        warnings: roleWarnings(content).length,
-      };
-    } catch {
-      return { name, bytes: 0, chars: 0, lines: 0, mtime: 0, excerpt: '', injectedV1: 0, injectedV2: 0, charsV1: 0, charsV2: 0, hasModeTags: false, truncated: false, warnings: 0 };
-    }
-  });
-}
-
-function validateRoleName(raw) {
-  const name = sanitizeRoleName(raw);
-  if (!name) throw new Error('人格名不能为空（仅限中文 / 字母 / 数字 / 横线）');
-  if (name.length > ROLE_NAME_MAX) throw new Error(`人格名过长（最多 ${ROLE_NAME_MAX} 字）`);
-  if (ROLE_RESERVED_NAMES.has(name)) throw new Error(`「${name}」是保留名称`);
-  if (WINDOWS_RESERVED_NAMES.has(name.toUpperCase())) throw new Error(`「${name}」是系统保留名称（Windows 设备名），请换一个`);
-  return name;
-}
-
-function validateRoleContent(raw) {
-  const content = String(raw ?? '').replace(/\r\n/g, '\n').trim();
-  if (!content) throw new Error('人格内容不能为空');
-  const bytes = Buffer.byteLength(content, 'utf8');
-  if (bytes > ROLE_CONTENT_MAX_BYTES) {
-    throw new Error(`人格内容过长（${(bytes / 1024).toFixed(1)} KB，上限 ${ROLE_CONTENT_MAX_BYTES / 1024} KB）`);
-  }
-  return content;
-}
-
-function readRoleContent(name) {
-  return fs.readFileSync(roleFilePath(name), 'utf8');
-}
-
-function writeRoleContent(name, content) {
-  fs.mkdirSync(ROLES_DIR, { recursive: true });
-  atomicWriteText(roleFilePath(name), content + (content.endsWith('\n') ? '' : '\n'));
-}
+// persona.maxInjectChars 调整（1000~20000）。
+let personaInjectMaxChars = PERSONA_INJECT_MAX_CHARS_DEFAULT;
 
 // ── 二代仿真预设提示词（「仿真」层）────────────────────────────────────────
 // 与「人格」层的边界：
@@ -577,16 +461,17 @@ function unquoteJsonString(value) {
   return value;
 }
 
-// 读取角色/模式状态：{"role": "傲娇助手", "mode": "active"|"silent"}
-// 角色人格系统激活时，角色名以当前角色为准；mode 仍由这里保存（与角色无关）。
-function readRoleState() {
-  const base = readJsonSafe(ROLE_STATE_FILE, { role: null, mode: 'active' });
-  const cur = readCurrentCharacter();
-  if (cur) return { ...base, role: cur.name, characterId: cur.id, epoch: cur.epoch };
-  return base;
+// QQ 运行模式：{"mode":"active"|"silent"}。
+// 只保存静默开关；角色名来自 characters/current.json，不在这份状态里。
+function normalizeQqMode(value) {
+  return value === 'silent' ? 'silent' : 'active';
 }
-function writeRoleState(role, mode) {
-  atomicWriteJson(ROLE_STATE_FILE, { role: role ?? null, mode: mode ?? 'active' });
+function readQqMode() {
+  const raw = readJsonSafe(MODE_FILE, null);
+  return normalizeQqMode(raw?.mode);
+}
+function writeQqMode(mode) {
+  atomicWriteJson(MODE_FILE, { mode: normalizeQqMode(mode) });
 }
 // ── 状态持久化（QQ 会话 ↔ DSH 会话映射） ─────────────────────────────────────
 const defaultSessionState = () => ({ sessions: {}, sessionPolicies: {} });
@@ -733,7 +618,7 @@ let stateDirHardened = null;
 async function main() {
   const configFile = path.join(ROOT, 'config.json');
   const cfg = loadConfig(configFile, { env: process.env, log });
-  roleInjectMaxChars = cfg.role.maxInjectChars;
+  personaInjectMaxChars = cfg.persona.maxInjectChars;
   fs.mkdirSync(STATE_DIR, { recursive: true });
   acquireLock(cfg.consolePort);
   loadState();
@@ -2898,8 +2783,7 @@ async function main() {
   }
 
   function readAgentStatus() {
-    const rs = readRoleState();
-    return { role: rs.role ?? null, roleMode: rs.mode ?? 'active', dshReady, socialV2Paused: socialV2.paused };
+    return { roleMode: readQqMode(), dshReady, socialV2Paused: socialV2.paused };
   }
 
   function readConsoleStatus() {
@@ -3224,137 +3108,6 @@ async function main() {
           sendJson({ presets });
           return;
         }
-        if (req.method === 'POST' && url.pathname === '/api/role') {
-          const body = await readBody();
-          const rs = readRoleState();
-          if (body.role && typeof body.role === 'string') {
-            const name = sanitizeRoleName(body.role);
-            if (!fs.existsSync(path.join(ROOT, 'roles', name + '.md'))) {
-              sendJson({ ok: false, error: `角色「${name}」不存在（roles/${name}.md）` }, 400);
-              return;
-            }
-            writeRoleState(name, rs.mode);
-            log(`控制台：角色已设置为 ${name}`);
-            sendJson({ ok: true, role: name });
-          } else {
-            writeRoleState(null, rs.mode);
-            log('控制台：角色已清除');
-            sendJson({ ok: true, role: null });
-          }
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/role-mode') {
-          const body = await readBody();
-          const rs = readRoleState();
-          const mode = body.mode === 'silent' ? 'silent' : 'active';
-          writeRoleState(rs.role, mode);
-          log(`控制台：静默模式 ${mode === 'silent' ? '开启' : '关闭'}`);
-          sendJson({ ok: true, roleMode: mode });
-          return;
-        }
-        // ── 人格管理 ──────────────────────────────────────────────────────────
-        if (req.method === 'GET' && url.pathname === '/api/roles') {
-          const rs = readRoleState();
-          const summaries = roleSummaries();
-          sendJson({
-            // roles 保持「人格名字符串数组」的既有契约（scripts/test-console.mjs 等调用方依赖它）；
-            // 富信息放在 summaries 里，新老调用方互不影响。
-            roles: summaries.map((role) => role.name),
-            summaries,
-            current: rs.role ?? null,
-            limits: { nameMax: ROLE_NAME_MAX, contentMaxBytes: ROLE_CONTENT_MAX_BYTES, injectMaxChars: roleInjectMaxChars },
-          });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/roles/content') {
-          let name;
-          try { name = validateRoleName(url.searchParams.get('name')); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (!fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
-          const content = readRoleContent(name);
-          sendJson({
-            ok: true,
-            name,
-            content,
-            chars: content.length,
-            bytes: Buffer.byteLength(content, 'utf8'),
-            warnings: roleWarnings(content),
-            limits: { injectMaxChars: roleInjectMaxChars },
-            stats: roleCharStats(content),
-            // 每个小节在各模式下是否会被注入，供控制台预览「这条规则到底生不生效」
-            sections: { v1: roleSectionReport(content, 'v1'), v2: roleSectionReport(content, 'v2') },
-          });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/roles/limit') {
-          const body = await readBody();
-          const next = applyRoleInjectLimit(body.maxInjectChars);
-          updateConfig(configFile, (file) => {
-            file.role = { ...(file.role ?? {}), maxInjectChars: next };
-          });
-          cfg.role = { ...(cfg.role ?? {}), maxInjectChars: next };
-          roleInjectMaxChars = next;
-          log(`控制台：人格注入上限已设为 ${next} 字符（下一条消息生效）`);
-          sendJson({ ok: true, maxInjectChars: next, limits: { injectMaxChars: next } });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/roles/create') {
-          const body = await readBody();
-          let name; let content;
-          try { name = validateRoleName(body.name); content = validateRoleContent(body.content); }
-          catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」已存在` }, 400); return; }
-          writeRoleContent(name, content);
-          log(`控制台：创建人格「${name}」（${content.length} 字符）`);
-          sendJson({ ok: true, role: name, warnings: roleWarnings(content) });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/roles/update') {
-          const body = await readBody();
-          let name; let content;
-          try { name = validateRoleName(body.name); content = validateRoleContent(body.content); }
-          catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (!fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
-          writeRoleContent(name, content);
-          log(`控制台：更新人格「${name}」（${content.length} 字符）`);
-          sendJson({ ok: true, role: name, chars: content.length, warnings: roleWarnings(content) });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/roles/rename') {
-          const body = await readBody();
-          let from; let to;
-          try { from = validateRoleName(body.from); to = validateRoleName(body.to); }
-          catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (from === to) { sendJson({ ok: true, role: to, renamed: false }); return; }
-          if (!fs.existsSync(roleFilePath(from))) { sendJson({ ok: false, error: `人格「${from}」不存在` }, 404); return; }
-          if (fs.existsSync(roleFilePath(to))) { sendJson({ ok: false, error: `人格「${to}」已存在` }, 400); return; }
-          fs.renameSync(roleFilePath(from), roleFilePath(to));
-          const rs = readRoleState();
-          const switched = rs.role === from;
-          if (switched) writeRoleState(to, rs.mode);
-          log(`控制台：人格重命名「${from}」→「${to}」${switched ? '（当前启用中，已跟随切换）' : ''}`);
-          sendJson({ ok: true, role: to, renamed: true, currentFollowed: switched });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/roles/delete') {
-          const body = await readBody();
-          let name;
-          try { name = validateRoleName(body.name); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return; }
-          if (!fs.existsSync(roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return; }
-          // 删改必隔离：人格卡是用户手写的唯一副本，直接 rm 不可逆（2026-10-22 审计 P1）。
-          // 移进 state/role-trash/ 而不是删除；控制台/文件管理器都能找回。
-          const trashDir = path.join(STATE_DIR, 'role-trash');
-          fs.mkdirSync(trashDir, { recursive: true });
-          const trash = path.join(trashDir, `${name}.${new Date().toISOString().replace(/[:.]/g, '-')}.md`);
-          fs.renameSync(roleFilePath(name), trash);
-          const rs = readRoleState();
-          const cleared = rs.role === name;
-          if (cleared) writeRoleState(null, rs.mode);
-          log(`控制台：删除人格「${name}」（已移到回收站 ${trash}）${cleared ? '，已同时清除当前人格' : ''}`);
-          sendJson({ ok: true, deleted: name, clearedCurrent: cleared, trash });
-          return;
-          return;
-        }
-
         // ── 仿真提示词（一代 / 二代各自的预设内置提示词）──────────────────────
         if (req.method === 'GET' && url.pathname === '/api/preset/sim-prompt') {
           const preset = knownPresetName(url.searchParams.get('preset'));
@@ -4158,8 +3911,8 @@ async function main() {
             return;
           }
           const isGroup = conversationChannel(key) === 'group';
-          const roleState = readRoleState();
-          const roleLine = roleState.role ? `【当前角色】${roleState.role}（人格提示可调用 qq_get_prompt 查看）\n\n` : '';
+          const currentCharacter = readCurrentCharacter();
+          const roleLine = currentCharacter?.name ? `【当前角色】${currentCharacter.name}\n\n` : '';
           // 二代必须带会话令牌，否则 AI 调用任何 MCP 状态/发送工具都会被拒。
           let tokenLine = '';
           if (isGroup) {
@@ -4293,106 +4046,6 @@ async function main() {
               const a = assessClosureV2(key, st);
               return { verdict: a.verdict, score: a.score, reasons: a.reasons };
             })()
-          });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/prompt') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('getPrompt')) { sendJson({ ok: false, error: '工具未启用：qq_get_prompt' }, 403); return; }
-          const st = getSocialV2State(key);
-          const roleState = readRoleState();
-          const toolMap = {
-            getPrompt: 'qq_get_prompt',
-            getUnread: 'qq_get_unread_messages',
-            getRecent: 'qq_get_recent_messages',
-            socialState: 'qq_social_state',
-            sendGroup: 'qq_send_group_message',
-            sendPrivate: 'qq_send_private_message',
-            reply: 'qq_reply',
-            sendBurst: 'qq_send_burst',
-            sendMessage: 'qq_send_message',
-            waitMessages: 'qq_wait_for_messages',
-            feedback: 'qq_report_feedback',
-            getMyRecent: 'qq_get_my_recent_messages',
-            getMessageDetail: 'qq_get_message_detail',
-            getActiveMembers: 'qq_get_active_members',
-            markRead: 'qq_mark_read',
-            closeConversation: 'qq_close_conversation',
-            memory: 'qq_memory_append / qq_memory_query / qq_memory_remove / qq_memory_clear',
-            slangQuery: 'qq_slang_query',
-            slangSubmit: 'qq_slang_submit',
-            getImages: 'qq_get_message_images',
-            getForwardMsg: 'qq_get_forward_msg',
-            sendPoke: 'qq_send_poke',
-            getSelfImage: 'qq_get_self_image',
-            sendVoice: 'qq_send_voice / qq_list_voices'
-          };
-          const tools = cfg.socialV2?.tools ?? {};
-          const enabledTools = [];
-          for (const [flag, name] of Object.entries(toolMap)) {
-            if (tools[flag] !== false) enabledTools.push(name);
-          }
-          sendJson({
-            ok: true,
-            key,
-            time: new Date().toISOString(),
-            // 机器人自己的身份：agent 需要它才能把「@樰」对到自己身上（issue #29）。
-            self: {
-              nickname: selfDisplayName || null,
-              userId: selfUserId || null,
-              line: selfIdentityTextV2().trim() || null
-            },
-            conversation: (() => {
-              const m = /^group:(\d+)$/.exec(String(key));
-              if (!m) return { key, kind: 'private', name: '', memberCount: 0 };
-              const profile = groupProfile(key, getSocialV2State(key));
-              return { key, kind: 'group', name: profile.name || '', memberCount: Number(profile.memberCount) || 0 };
-            })(),
-            role: {
-              name: roleState.role ?? null,
-              hint: personaToolHint(key),
-            },
-            memoryCard: memoryMode() === 'vector' ? '' : memoryCardPromptBlock(key),
-            memoryMode: memoryMode(),
-            memoryHint: memoryMode() === 'vector'
-              ? '当前是向量记忆模式：提示词里注入的是按消息检索到的旧事，不在工具里返回整张记忆卡。'
-              : '',
-            recommended: cfg.socialV2?.provideRecommendations === false ? null : {
-              send: cfg.socialV2?.send ?? {},
-              wait: cfg.socialV2?.wait ?? {},
-              proactive: cfg.socialV2?.proactive ?? {}
-            },
-            enabledTools,
-            replyTiming: replyTimingV2(st),
-            unreadCount: st.unread.length,
-            recentCount: st.recentMessages.length,
-            memory: formatMemoryV2(st),
-            participation: formatParticipationV2(st),
-            slang: {
-              enabled: cfg.slang?.enabled !== false,
-              entries: confirmedSlangListV2(),
-              block: buildSlangContext(slangEntries, cfg.slang?.injectMax ?? 8)
-            },
-            // 对话收尾：给模型的当前判断参数 + 上次结束点；收不收由模型决定。
-            closure: {
-              config: closureConfigV2(),
-              assessment: (() => {
-                const a = assessClosureV2(key, st);
-                return { verdict: a.verdict, score: a.score, reasons: a.reasons, signals: a.signals };
-              })(),
-              last: closureStatus(st.closure, Date.now())
-            },
-            // 语音库摘要：让 AI 一开始就知道有哪些语音可发（真发之前用 qq_list_voices 看详情）。
-            voices: cfg.socialV2?.voice?.enabled === false ? { enabled: false } : {
-              enabled: true,
-              total: voiceLibrary().length,
-              names: voiceLibrary().slice(0, 12).map((v) => v.name),
-              maxSeconds: voiceCfg().maxSeconds,
-              hint: '可用 qq_list_voices 查看语音库，再用 qq_send_voice 把其中一个当语音发出去'
-            }
           });
           return;
         }
@@ -7109,8 +6762,7 @@ async function main() {
 
   // 静默模式：除 owner 私聊外，不发送任何在途 AI 回复。
   function shouldBlockSilentReply(key) {
-    const roleState = readRoleState();
-    return roleState.mode === 'silent' && key !== `private:${String(cfg.ownerQQ ?? '')}`;
+    return readQqMode() === 'silent' && key !== `private:${String(cfg.ownerQQ ?? '')}`;
   }
 
   // 会话模型应用去重：每个 DSH 会话在本进程内只 selectModel 一次；
@@ -8579,6 +8231,7 @@ async function main() {
   }
 
   function readPurposeMemoryRecords() {
+    if (!MEMORY_CARD_PATHS) return [];
     try {
       const raw = readJsonSafe(MEMORY_CARD_PATHS.json, null);
       return Array.isArray(raw?.records) ? raw.records : [];
@@ -8590,15 +8243,15 @@ async function main() {
       now,
       config: cfg.purpose,
       ownerUin: purposeOwnerId(),
-      roleName: String(readRoleState().role || ''),
+      roleName: String(readCurrentCharacter()?.name || ''),
       conversations: purposeConversations(),
       memoryRecords: readPurposeMemoryRecords(),
     });
   }
 
   function purposeContextBlocks(key = '') {
-    const roleState = readRoleState();
-    const roleLine = roleState.role ? `【当前角色】${roleState.role}（人格提示可调用 qq_get_prompt 查看）` : '';
+    const characterName = readCurrentCharacter()?.name;
+    const roleLine = characterName ? `【当前角色】${characterName}` : '';
     const identityLine = selfIdentityTextV2();
     const memoryCardText = memoryCardPromptBlock(key);
     return [
@@ -8662,7 +8315,7 @@ async function main() {
       now,
       lastMasterAt: Number(st?.lastIncomingAt) || 0,
       config: cfg.purpose,
-      roleName: String(readRoleState().role || ''),
+      roleName: String(readCurrentCharacter()?.name || ''),
       persona,
     });
     return { packet, materials, pending, persona, hasSelfSource, derived, drives, formed };
@@ -8762,7 +8415,7 @@ async function main() {
     const seeds = minePurposeSeeds({
       materials,
       now,
-      roleName: String(readRoleState().role || ''),
+      roleName: String(readCurrentCharacter()?.name || ''),
       config: cfg.purpose,
       drives,
       history: purposeState.history,
@@ -8943,7 +8596,7 @@ async function main() {
       purposeState.observations = ctx.formed.observations;
       purposeState.lastMaterialCount = ctx.materials.length;
       // 预热时也算一次候选（不投递），让设置页的「素材→观察→目标→候选」链路是完整的。
-      const roleName = String(readRoleState().role || '');
+      const roleName = String(readCurrentCharacter()?.name || '');
       const seeds = minePurposeSeeds({
         materials: ctx.materials,
         now,
@@ -9446,6 +9099,7 @@ async function main() {
   let memoryCardPromptCache = { key: '', text: '' };
   let memoryCardGroupsCache = { key: '', blocks: null };
   function memoryCardPromptBlock(key = '') {
+    if (!MEMORY_CARD_PATHS) return '';
     const target = String(key ?? '').trim();
     if (target) {
       let mapFound = false;
@@ -9532,7 +9186,8 @@ async function main() {
     const lastMessage = candidates[0];
     const query = String(lastMessage?.text || lastMessage?.plain || '').trim().slice(0, 300);
     if (query.length < 2) return '';
-    const paths = resolveVectorMemoryPaths(activeMemoryPaths().dir);
+    if (!activeMemoryDir) return '';
+    const paths = resolveVectorMemoryPaths(activeMemoryDir);
     const index = readVectorIndex(paths, vectorConfig.modelSpace);
     if (!index) return '';
     if (index.manifest.modelSpace !== vectorConfig.modelSpace) {
@@ -9594,18 +9249,13 @@ async function main() {
   }
 
   const personaPrompt = createPersonaPrompt({
-    rolesDir: ROLES_DIR, roleStateFile: ROLE_STATE_FILE, readRoleState, activePersonaFile, readScene: readPersonaScene,
+    activePersonaFile, readScene: readPersonaScene,
     getIdentity() {
       // 人格身份只使用主人称呼，QQ 号随发言者按通道组装。
       return personaIdentityInputs(adminIdentity().displayName, selfDisplayName);
     },
-    getMaxChars: () => roleInjectMaxChars,
+    getMaxChars: () => personaInjectMaxChars,
   });
-
-  function personaToolHint(key) {
-    const card = personaPrompt.renderForConversation(key);
-    return [card, memoryCardPromptBlock(key), voiceStatusLine()].filter(Boolean).join('\n\n');
-  }
 
   // 检测二代发送内容里“中文之间用空格”的不自然写法，用于给 AI 返回软提醒。
   // 只检测空格两侧都是中文/中文标点的情况，避免误伤英文单词间隔（如 DeepSeek V3）。
@@ -10468,7 +10118,7 @@ async function main() {
     }
     if (reason === 'probability') return base + '【群聊参与】请阅读上下文，自行决定是否发言。';
     if (reason === 'bootstrap') {
-      return `${base}【引导唤醒】你已接入 QQ 会话 ${key}。\n当前是二代仿真模式：你的文本输出不会自动发送到 QQ，所有发言必须通过工具完成。\n请先调用 qq_get_prompt 查看角色、推荐值、可用工具和状态；有待回应的消息先按首回复节奏处理。`;
+      return `${base}【引导唤醒】你已接入 QQ 会话 ${key}。\n当前是二代仿真模式：你的文本输出不会自动发送到 QQ，所有发言必须通过工具完成。有待回应的消息先按首回复节奏处理。`;
     }
     if (reason === 'replyCheck') {
       return `${base}【回复检查】${key}\n原因：你刚刚发送过消息，现在回来检查是否有人回复。\n先看有没有人回。如果没人回，这段对话可能已经自然结束：直接判断，还有想说的就回，没有就 qq_close_conversation 自然收尾。如果有人回你，先看【对话收尾判断】再决定接不接；需要确认对方是否说完，用 qq_wait_for_messages(purpose="reply")。`;
@@ -11093,13 +10743,14 @@ async function main() {
   }
 
   function recordMemoryInboxEvent({ key: conversationKey, kind, event, plainContent, textContent, isOwner, quoteTargetIsSelf }) {
+    if (!MEMORY_CARD_PATHS) return;
     try {
       const text = redactSensitiveText(String(plainContent || textContent || '').trim());
       if (!text || text.startsWith('/')) return;
       if (/^\[(图片|表情|转发消息|拍一拍)\]/.test(text)) return;
       const direct = quoteTargetIsSelf || isOwner || isDirectAddress(text, event, kind);
       if (!isOwner) {
-        if (kind === 'group' && !direct && !looksNoteworthyMessage(text, { names: [selfNickname, readRoleState().role] })) return;
+        if (kind === 'group' && !direct && !looksNoteworthyMessage(text, { names: [selfNickname, readCurrentCharacter()?.name].filter(Boolean) })) return;
         if (kind === 'private' && text.length < 8) return;
       }
       appendMemoryInboxEvent(MEMORY_CARD_PATHS, {
@@ -11121,6 +10772,7 @@ async function main() {
 
   // 她自己的发言：写进记忆 inbox；插件会尽量并进最近一条主人记录（一问一答）。
   function recordSelfMemoryEvent(key, text) {
+    if (!MEMORY_CARD_PATHS) return;
     try {
       const body = String(text ?? '').trim();
       if (!body) return;
@@ -11200,7 +10852,7 @@ async function main() {
     if (kind === 'group') {
       recordFishWindow(key, displayName, event.user_id, { isOwner });
     }
-    const roleState = readRoleState();
+    const qqMode = readQqMode();
 
     // 若该会话有挂起的提问/审批，先当作回答处理（用当前消息自己的文字，不含引用原文）。
     // 审批只有管理员消息会被消费；群友消息不能因为“审批挂起”而被吞掉，应继续走正常处理。
@@ -11233,7 +10885,7 @@ async function main() {
       return;
     }
 
-    if (roleState.mode === 'silent' && !isOwner) {
+    if (qqMode === 'silent' && !isOwner) {
       appendActivity(`${key}（静默模式）群友 ${event.user_id}：${textContent.slice(0, 80)}`);
       log(`静默模式，忽略群友消息 ${key}`);
       return;
@@ -11248,16 +10900,6 @@ async function main() {
     // 管理命令：仅管理员（ownerQQ）可用，且由桥接直接执行（硬性，不经过模型）
     if (plainContent.startsWith('/')) {
       if (!isOwner) {
-        if (/^\/role\b/.test(plainContent)) {
-          auditOwner('role.switch', {
-            actor: auditActor(event.user_id, false),
-            rule: 'ownerQQ',
-            decision: 'deny',
-            ok: false,
-            errorCode: 'not-owner',
-            ref: { session: key },
-          });
-        }
         await sendToQQ(key, '管理命令仅管理员可用。');
         return;
       }
@@ -11267,45 +10909,17 @@ async function main() {
         return;
       }
       if (plainContent === '/status') {
-        const rs = readRoleState();
-        await sendToQQ(key, `会话 ${state.sessions[key] ?? '未创建'}；白名单 ${allowed(kind, id, cfg) ? '通过' : '拦截'}；角色 ${rs.role ?? '无'}；模式 ${rs.mode}`);
-        return;
-      }
-      if (plainContent === '/role' || plainContent.startsWith('/role ')) {
-        const name = sanitizeRoleName(plainContent.slice(5).trim());
-        if (!name || name === 'off' || name === 'clear') {
-          writeRoleState(null, roleState.mode);
-          auditOwner('role.switch', {
-            actor: auditActor(event.user_id, true),
-            rule: 'ownerQQ',
-            decision: 'allow',
-            ref: { session: key, role: '(clear)' },
-          });
-          await sendToQQ(key, '已清除角色，恢复正常人格。');
-        } else {
-          const roleFile = path.join(ROOT, 'roles', name + '.md');
-          if (!fs.existsSync(roleFile)) {
-            await sendToQQ(key, `角色「${name}」不存在。角色文件放 qq-bridge/roles/ 目录。`);
-          } else {
-            writeRoleState(name, roleState.mode);
-            auditOwner('role.switch', {
-              actor: auditActor(event.user_id, true),
-              rule: 'ownerQQ',
-              decision: 'allow',
-              ref: { session: key, role: name },
-            });
-            await sendToQQ(key, `已切换角色：${name}。`);
-          }
-        }
+        const characterName = readCurrentCharacter()?.name ?? '无';
+        await sendToQQ(key, `会话 ${state.sessions[key] ?? '未创建'}；白名单 ${allowed(kind, id, cfg) ? '通过' : '拦截'}；角色 ${characterName}；模式 ${qqMode}`);
         return;
       }
       if (plainContent === '/silent' || plainContent === '/quiet') {
-        writeRoleState(roleState.role, 'silent');
+        writeQqMode('silent');
         await sendToQQ(key, '已进入静默模式：群友消息不再回复，仅管理员可对话。');
         return;
       }
       if (plainContent === '/active' || plainContent === '/speak') {
-        writeRoleState(roleState.role, 'active');
+        writeQqMode('active');
         await sendToQQ(key, '已退出静默模式，恢复正常回复。');
         return;
       }

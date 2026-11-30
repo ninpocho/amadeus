@@ -7,7 +7,7 @@
 #   联网搜索/抓取走安全 MCP：mcp__web-search-safe__web_search / web_fetch。
 #   MCP 的 QQ 工具由 host 层提供（见 mcp-snowluma-safe）。
 # - 安全硬边界：qq-tool-restrict 会隐藏开发/管理工具，并在执行期拒绝白名单外工具。
-# - 人格控制：角色由桥接按 state/current-role.json 注入到每条消息，
+# - 人格控制：角色由 DSH 的 surfcore:qq-persona section 从当前角色包注入，
 #   群友无法通过对话改变人格；本 preset 不包含任何文件读取工具，
 #   agent 物理上无法自己读取角色文件或修改配置。
 

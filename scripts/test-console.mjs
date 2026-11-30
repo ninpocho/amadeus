@@ -34,32 +34,10 @@ const ok = (name, cond, extra = '') => {
 // 1. 页面
 const page = await fetch(BASE + '/', { headers: authHeaders });
 const html = await page.text();
-ok('页面加载', page.status === 200 && html.includes('白名单 / 管理员') && html.includes('人格与角色') && html.includes('仿真提示词') && html.includes('测试发送'), `长度 ${html.length}`);
+ok('页面加载', page.status === 200 && html.includes('白名单 / 管理员') && html.includes('仿真提示词') && html.includes('测试发送'), `长度 ${html.length}`);
 
-// 2. 角色列表
-let r = await api('/api/roles');
-const origRole = r.body.current ?? null;
-ok('角色列表', r.body.roles?.includes('傲娇助手'), JSON.stringify(r.body));
-
-// 3. 创建人格
-const TEST_ROLE = '测试人格Tmp';
-r = await api('/api/roles/create', 'POST', { name: TEST_ROLE, content: '- 性格：测试\n- 说话风格：简短' });
-ok('创建人格', r.body.ok === true, JSON.stringify(r.body));
-r = await api('/api/roles');
-ok('创建后列表出现', r.body.roles?.includes(TEST_ROLE));
-
-// 4. 设置 / 清除角色
-r = await api('/api/role', 'POST', { role: TEST_ROLE });
-ok('设置角色', r.body.ok === true && r.body.role === TEST_ROLE);
-r = await api('/api/role', 'POST', { role: null });
-ok('清除角色', r.body.ok === true && r.body.role === null);
-if (origRole) {
-  r = await api('/api/role', 'POST', { role: origRole });
-  ok('恢复原角色', r.body.ok === true && r.body.role === origRole);
-}
-
-// 5. 会话映射
-r = await api('/api/sessions');
+// 2. 会话映射
+let r = await api('/api/sessions');
 ok('会话映射', Array.isArray(r.body.sessions), `共 ${r.body.sessions.length} 个`);
 
 // 6. 挂起列表
@@ -94,11 +72,6 @@ await api('/api/whitelist', 'POST', { allow: origAllow, deny: { private: [], gro
 // 9. 测试发送到非白名单（应拒绝）
 r = await api('/api/test-send', 'POST', { kind: 'group', id: '100003', message: 'x' });
 ok('非白名单发送被拒', r.body.ok === false && r.status === 403, JSON.stringify(r.body));
-
-// 10. 清理测试人格（用绝对路径，不依赖运行目录）
-fs.rmSync(new URL(`../roles/${TEST_ROLE}.md`, import.meta.url), { force: true });
-r = await api('/api/roles');
-ok('测试人格已清理', !r.body.roles?.includes(TEST_ROLE));
 
 if (failed > 0) {
   console.log(`\n❌ ${failed} 项失败`);

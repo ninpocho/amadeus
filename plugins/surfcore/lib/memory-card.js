@@ -27,7 +27,7 @@ const TICK_MS = 10 * 60 * 1000;
 
 /** 当前角色的记忆路径；没有角色系统时回退旧布局。每次调用都重新解析（切换角色后立即生效）。 */
 function pathsNow() {
-  return activeMemoryPaths();
+  return activeMemoryPaths() ?? {};
 }
 
 function normalizeIdList(value) {
@@ -81,10 +81,12 @@ function todayKey(now = Date.now()) {
 }
 
 function readInboxLines() {
+  const { inbox } = pathsNow();
+  if (!inbox) return [];
   const lines = [];
   // 桥接在 1MB 时把当前文件轮转成 .1；维护器要同时读 .1 + 当前，
   // 否则「轮转恰好在两次整理之间」会永久丢掉那一段（inboxSeen 会去重，读多不会重复入库）。
-  for (const file of [`${pathsNow().inbox}.1`, pathsNow().inbox]) {
+  for (const file of [`${inbox}.1`, inbox]) {
     try {
       const text = fs.readFileSync(file, 'utf8');
       for (const line of text.split('\n')) if (line.trim()) lines.push(line);
@@ -114,7 +116,7 @@ export function memoryCardStatusNow(config = memoryCardConfig()) {
   const full = fullMemoryCardStatus(pathsNow(), config);
   return {
     ...status,
-    enabled: config.enabled !== false,
+    enabled: Boolean(pathsNow().dir) && config.enabled !== false,
     alertLevel: Math.max(status.level, Number(card.alerts?.level) || 0),
     acknowledgedLevel: Number(card.alerts?.acknowledgedLevel) || 0,
     // 明确告诉界面：日常加载的是衰减卡；全量卡只存档。
@@ -176,14 +178,14 @@ export function memoryCardSnapshot(config = memoryCardConfig(), runtimeSharing =
     }));
   return {
     ok: true,
-    enabled: config.enabled !== false,
+    enabled: Boolean(pathsNow().dir) && config.enabled !== false,
     config,
     // 「现在提示词里加载的是哪张卡」——控制台顶部要一眼看到。
     loaded: 'decayed',
     loadedLabel: '衰减记忆卡（日常加载）',
     status: {
       ...status,
-      enabled: config.enabled !== false,
+      enabled: Boolean(pathsNow().dir) && config.enabled !== false,
       alertLevel: status.level > 0 ? Math.max(status.level, Number(card.alerts?.level) || 0) : 0,
       acknowledgedLevel: Number(card.alerts?.acknowledgedLevel) || 0,
       loaded: 'decayed',
@@ -278,6 +280,7 @@ export function fullMemoryCardSnapshot({ q = '', limit = 40, config = memoryCard
 /** 真正跑一次维护；并发调用会排队，不会互相覆盖。 */
 export function runMemoryCardMaintenance({ forceDecay = false, config = memoryCardConfig(), now = Date.now(), runtimeSharing = memoryCardRuntimeSharing() } = {}) {
   return serialize(async () => {
+    if (!pathsNow().dir) return { ok: true, disabled: true, status: memoryCardStatusNow(config) };
     if (config.enabled === false) {
       // 关掉记忆卡时要清空注入块：桥接只认文件，留着旧文件等于「设置关了但提示词还在」。
       try { writeTextAtomic(pathsNow().promptQq, ''); } catch {}
@@ -331,6 +334,7 @@ export function runMemoryCardMaintenance({ forceDecay = false, config = memoryCa
 /** 手动压缩到目标比例（默认 80%）。 */
 export function compactMemoryCardNow({ targetRatio = 0.8, config = memoryCardConfig(), now = Date.now(), runtimeSharing = memoryCardRuntimeSharing() } = {}) {
   return serialize(async () => {
+    if (!pathsNow().dir) return { ok: false, code: 'MEMORY_NO_CHARACTER', error: '请先加载角色' };
     const card = readCardSafe();
     try { backupFile(pathsNow().json, 'memory-card-before-compact'); } catch {}
     const archived = archiveDecayedToFull(pathsNow(), card, config, now);
@@ -346,6 +350,7 @@ export function compactMemoryCardNow({ targetRatio = 0.8, config = memoryCardCon
 /** 置顶 / 取关置顶 / 忘记 / 确认告警 / 手动加一条。 */
 export function applyMemoryCardAction(action, payload = {}, { config = memoryCardConfig(), now = Date.now(), runtimeSharing = memoryCardRuntimeSharing() } = {}) {
   return serialize(async () => {
+    if (!pathsNow().dir) return { ok: false, code: 'MEMORY_NO_CHARACTER', error: '请先加载角色' };
     const card = readCardSafe();
     // 忘记前先归档：刚加进来还没被维护器扫到的记录，也不能因为「忘记」而丢失全量副本。
     let archived = archiveDecayedToFull(pathsNow(), card, config, now);
@@ -421,6 +426,7 @@ export function applyMemoryCardAction(action, payload = {}, { config = memoryCar
 /** 恢复某份备份，然后重渲染所有输出。 */
 export function restoreMemoryCardBackup(name, { config = memoryCardConfig(), now = Date.now(), runtimeSharing = memoryCardRuntimeSharing() } = {}) {
   return serialize(async () => {
+    if (!pathsNow().dir) return { ok: false, code: 'MEMORY_NO_CHARACTER', error: '请先加载角色' };
     const base = path.basename(String(name ?? ''));
     if (!base.startsWith('memory-card-') || base !== String(name)) return { ok: false, error: '备份名非法' };
     if (base.startsWith('memory-card-full')) return { ok: false, error: '这是全量卡的备份，不能恢复到衰减卡' };
@@ -460,6 +466,8 @@ export function notifyOwnerIfNeeded({ callBridge, log = () => {}, config = memor
   // 和写卡共用同一条串行链：通知成功后会写 alerts.lastNotified，
   // 不能拿「通知前读到的旧卡」覆盖掉期间维护新增的记忆。
   return serialize(async () => {
+    const { json } = pathsNow();
+    if (!json) return { ok: true, skipped: 'no-character' };
     if (config.notifyOwner === false) return { ok: true, skipped: 'disabled' };
     const card = readCardSafe();
     const status = memoryCardStatus(card, config, now);
@@ -477,7 +485,7 @@ export function notifyOwnerIfNeeded({ callBridge, log = () => {}, config = memor
     }
     markOwnerNotified(card, level, now);
     card.alerts.notifiedAt = new Date(now).toISOString();
-    writeJsonAtomic(pathsNow().json, card);
+    writeJsonAtomic(json, card);
     log(`记忆卡告警已私聊管理员：${level} 档，${status.percent}%`);
     return { ok: true, notified: true, level, result: result.data };
   });

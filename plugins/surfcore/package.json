@@ -22,7 +22,6 @@
     "lib",
     "extensions",
     "platforms",
-    "persona",
     "locale",
     "cordis.patch.yml",
     "icon.svg",

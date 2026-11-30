@@ -24,7 +24,7 @@ const tracked = new Set(
 const extra = keys.filter((rel) => !tracked.has(rel));
 ok(extra.length === 0, '清单里没有"未被 git 跟踪"的文件', extra.slice(0, 5).join('、'));
 
-const EXCLUDE_DIRS = ['_backups/', 'audio/', 'state/', 'backups/', 'logs/', 'staging/', 'node_modules/', 'video/', 'dist/', 'roles/', 'assets/', 'examples/'];
+const EXCLUDE_DIRS = ['_backups/', 'audio/', 'state/', 'backups/', 'logs/', 'staging/', 'node_modules/', 'video/', 'dist/', 'assets/', 'examples/'];
 const badDir = keys.filter((rel) => EXCLUDE_DIRS.some((d) => rel.startsWith(d)));
 ok(badDir.length === 0, '清单里没有运行数据/备份/视频等目录', badDir.slice(0, 5).join('、'));
 

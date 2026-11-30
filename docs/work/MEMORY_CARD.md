@@ -8,12 +8,12 @@
 
 ## 1. 和角色卡的区别
 
-| | 角色卡（`roles/<角色>.md`） | 衰减记忆卡（`memory-card.*`） | 全量记忆卡（`memory-card-full.*`） |
+| | 角色卡（`characters/<id>/persona.md`） | 衰减记忆卡（`memory-card.*`） | 全量记忆卡（`memory-card-full.*`） |
 | --- | --- | --- | --- |
 | 内容 | 身份、性格、说话风格、称呼表 | QQ 聊天、和主人的互动（会模糊/遗忘） | 同样的记忆，但**永久清晰、永不遗忘** |
 | 变化 | 基本不变，只有用户要求才改 | 一直在变：新增、模糊、遗忘 | 只增不删；新记忆先进衰减卡，再归档 |
 | 注入 | 每条 QQ 消息（压缩版） | **每条 QQ 消息（按预算裁剪）** | **不注入**；只在控制台/API 里按需查看、搜索、召回 |
-| 上限 | `role.maxInjectChars`（默认 6000 字） | `memoryCard.maxChars`（默认 0=无上限，警告 `warnChars` 默认 60000 字） | `memoryCard.fullMaxBytes`（默认 10GB；0 = 不限制，超过只告警） |
+| 上限 | `persona.maxInjectChars`（默认 6000 字） | `memoryCard.maxChars`（默认 0=无上限，警告 `warnChars` 默认 60000 字） | `memoryCard.fullMaxBytes`（默认 10GB；0 = 不限制，超过只告警） |
 
 **平时只加载衰减记忆卡**：QQ 桥接只读当前角色 `memory/` 下的 QQ 注入块（`memory-card-prompt-qq.md`；角色系统见 [`CHARACTER_PERSONA.md`](CHARACTER_PERSONA.md)）；
 全量卡**不生成任何 prompt 文件**，所以不会被自动塞进上下文。全量卡是「以后要查/加载全量记忆」的存档层。
@@ -252,7 +252,7 @@ retention = importance
 
 QQ 桥接侧还有：
 
-- 角色提示 / 二代唤醒提示 / `qq_get_prompt` 的 `memoryCard` 字段都读同一份 `memory-card-prompt-qq.md`。
+- 角色提示 / 二代唤醒提示的 `memoryCard` 字段都读同一份 `memory-card-prompt-qq.md`。
 - 全量卡没有对应的 prompt 文件，所以桥接/调度器**没有**加载全量卡的代码路径；以后要接「按需加载全量片段」，
   从 `/memory-card/full?q=` 或 `recallFullMemory()` 取，不要改成常驻注入。
 

@@ -1,5 +1,5 @@
 /**
- * 角色人格存储层单测：多角色隔离 / 切换 epoch / 快照回档 / 旧数据迁移。
+ * 角色人格存储层单测：多角色隔离 / 切换 epoch / 快照回档。
  * 全部在临时 DSH_HOME 里跑，不碰真实角色与记忆。
  */
 import assert from 'node:assert/strict';
@@ -83,34 +83,7 @@ const autos = store.listSnapshots(c3.character.id).filter((item) => item.slot.st
 assert.ok(autos.length <= 11, `自动存档应轮换到 11 档，实得 ${autos.length}`);
 assert.ok(autos.some((item) => /auto-day-1$/.test(item.slot) || item.slot === `auto-${new Date(now).toISOString().slice(0, 10)}`), '最近一档应保留');
 
-// 4) 旧布局迁移：人格卡 + 记忆卡进第一个角色，旧目录保留。
-const legacyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-character-legacy-'));
-const legacyMemory = path.join(legacyHome, 'memory');
-fs.mkdirSync(legacyMemory, { recursive: true });
-const legacyPersona = path.join(legacyHome, 'legacy-role.md');
-fs.writeFileSync(legacyPersona, '# 角色卡：旧角色\n\n旧人格。');
-fs.writeFileSync(path.join(legacyMemory, 'memory-card.json'), JSON.stringify(memoryCard('旧记忆')));
-fs.writeFileSync(path.join(legacyMemory, 'memory-inbox.jsonl'), '{"text":"旧 inbox"}\n');
-
-// 换一个独立 DSH_HOME，避免和上面的角色冲突。
-const migrationHome = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-character-migrate-'));
-process.env.DSH_HOME = migrationHome;
-const store2 = await import(`../src/character-persona.js?migrate=${Date.now()}`);
-const migrated = store2.migrateLegacy({
-  personaFile: legacyPersona,
-  memoryDir: legacyMemory,
-  name: '旧角色',
-});
-assert.equal(migrated.migrated, true);
-assert.equal(store2.readCurrentCharacter().name, '旧角色');
-const migratedPaths = store2.characterPaths(migrated.character.id);
-assert.match(fs.readFileSync(migratedPaths.persona, 'utf8'), /旧人格/);
-assert.match(fs.readFileSync(migratedPaths.memoryJson, 'utf8'), /旧记忆/);
-assert.equal(fs.existsSync(path.join(legacyMemory, 'memory-card.json')), true, '旧数据必须保留（不删除）');
-assert.ok(migrated.backupDir && fs.existsSync(migrated.backupDir), '迁移必须留备份目录');
-assert.equal(store2.migrateLegacy({ personaFile: legacyPersona, memoryDir: legacyMemory }).skipped, true, '迁移必须幂等');
-
-for (const dir of [tempHome, legacyHome, migrationHome]) {
+for (const dir of [tempHome]) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
 }
 console.log('character store tests OK');

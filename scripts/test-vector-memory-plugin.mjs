@@ -10,8 +10,10 @@ import { mergeVectorRecords, resolveVectorMemoryPaths, vectorIndexPaths } from '
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vector-memory-plugin-'));
 const dsh = path.join(temp, 'dsh');
 const surfcore = path.join(dsh, 'surfcore');
-const memoryDir = path.join(surfcore, 'memory');
+const charactersDir = path.join(surfcore, 'characters');
+const memoryDir = path.join(charactersDir, 'fixture', 'memory');
 fs.mkdirSync(memoryDir, { recursive: true });
+fs.writeFileSync(path.join(charactersDir, 'current.json'), JSON.stringify({ id: 'fixture' }));
 process.env.DSH_HOME = dsh;
 // 隔离 legacy 仓库根：否则会读真实 state/ 下的数据，
 // 测试结果会随本机数据变化（2026-11-04 主工作区合并后踩到）。

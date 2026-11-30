@@ -3,8 +3,8 @@
 // 边界说明：
 //   仿真提示词 = 预设内置（dsh/agent-presets/<preset>/agent.cordis.yml 的 persona.prefix），
 //                规定 AI 怎么调工具、怎么参与群聊（行为与协议）；改完需重启 DSH 生效。
-//   人格提示词 = roles/<名称>.md，规定 AI 是谁、什么性格（人设与语气）；
-//                由桥接每条消息注入，保存即生效。
+//   人格提示词 = 当前角色包的 characters/<id>/persona.md，规定 AI 是谁、什么性格（人设与语气）；
+//                由 DSH 的 surfcore:qq-persona system prompt section 注入。
 //
 // 本模块只做纯文本/YAML 处理，不碰文件系统以外的任何状态，便于单测。
 import yaml from 'js-yaml';

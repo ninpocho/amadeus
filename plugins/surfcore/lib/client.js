@@ -1018,14 +1018,13 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("security.interceptNotify", "安全拦截通知", "拦截到敏感操作时通知管理员", "switch"),
       ]},
       { group: "人格与注入", note: "人格卡在「角色」页统一编辑", fields: [
-        F("role.maxInjectChars", "人格注入上限（字符）", "1000~20000；默认 6000", "number", { min: 1000, max: 20000 }),
+        F("persona.maxInjectChars", "人格注入上限（字符）", "1000~20000；默认 6000", "number", { min: 1000, max: 20000 }),
         F("mustReplyKeywords", "必须回复关键词", "逗号分隔；记忆卡入库时算「在叫她」", "list"),
       ]},
       { group: "群聊工具预设", note: "工具化收发 + 自主潜水", fields: [
         F("socialV2.enabled", "启用二代仿真", "", "switch"),
         F("socialV2.autoReplyCheckMs", "自动回复检查间隔（ms）", "", "number"),
         F("socialV2.agentPreset", "二代 preset", "默认 qq-chat-v2"),
-        F("socialV2.provideRecommendations", "提供推荐值", "", "switch"),
         F("socialV2.initialPromptMaxChars", "初始提示词上限（字符）", "100~8000", "number", { min: 100, max: 8000 }),
       ]},
       { group: "鱼群判定关键词（QQ）", note: "开头 / 中间 / 结尾任一命中即算鱼；默认 肥鱼 + 结尾 fish/鱼；群名关键词只收紧鱼窝阈值，不把人算鱼", fields: [
@@ -1107,7 +1106,6 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.send.maxGapMs", "最大间隔（ms）", "", "number"),
         F("socialV2.send.gapBaseMs", "基础间隔（ms）", "", "number"),
         F("socialV2.send.gapPerCharMs", "每字追加间隔（ms）", "", "number"),
-        F("socialV2.send.recommendedHint", "节奏提示词", "给模型的分条建议", "textarea", { rows: 4 }),
       ]},
       { group: "二代 · 等待与上下文", fields: [
         F("socialV2.wait.defaultMs", "默认等待（ms）", "", "number"),
@@ -1163,7 +1161,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
     ];
 
     const TOOL_LABELS = {
-      getPrompt: "读取提示词", getSnapshot: "上下文快照", getUnread: "读未读", getRecent: "读最近", socialState: "社交状态",
+      getSnapshot: "上下文快照", getUnread: "读未读", getRecent: "读最近", socialState: "社交状态",
       sendGroup: "发群消息", sendPrivate: "发私聊", reply: "引用回复", sendBurst: "分条发送",
       sendMessage: "统一发送", waitMessages: "等消息", feedback: "反馈", getMyRecent: "看我最近",
       getMessageDetail: "消息详情", getActiveMembers: "活跃成员",
@@ -3290,7 +3288,11 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
         setErr("");
         try {
           const body = key === "core" ? { layer: "core", text: draft[key] } : { layer: "scene", scene: key, text: draft[key] };
-          await api("/persona", { method: "POST", body });
+          const result = await api("/persona", { method: "POST", body });
+          if (result.saved === false) {
+            setErr(result.warning || "当前没有角色包，未保存");
+            return;
+          }
           setData((prev) => key === "core"
             ? { ...prev, text: draft[key] }
             : { ...prev, scenes: { ...prev.scenes, [key]: { ...prev.scenes[key], text: draft[key] } } });
@@ -3322,16 +3324,11 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
         h(Btn, { onClick: () => save(key), disabled: !!busy || draft[key] === value }, "保存" + label));
       return h("div", null,
         err ? h("div", { className: "qbw-err", role: "alert" }, err) : null,
-        data ? box("core", "人格主卡", data.text, "写身份、性格、长期关系和常用语气。") : null,
-        ...Object.entries(data?.scenes ?? {}).map(([id, value]) =>
-          box(id, (data.sceneLabels?.[id] ?? id) + "补充", value.text, "只在这个会话场景加入，可留空。")),
+        data?.warning ? h("div", { className: "qbw-hint", role: "status", style: { marginBottom: "8px" } }, `⚠️ ${data.warning}`) : null,
+        data?.path ? box("core", "人格主卡", data.text, "写身份、性格、长期关系和常用语气。") : null,
+        ...(data?.path ? Object.entries(data.scenes ?? {}).map(([id, value]) =>
+          box(id, (data.sceneLabels?.[id] ?? id) + "补充", value.text, "只在这个会话场景加入，可留空。")) : []),
         h(Btn, { kind: "qbw-btn2", onClick: load, disabled: !!busy }, "重新读取"),
-        data?.path && !Object.keys(data.scenes ?? {}).length ? h(Row, {
-          label: "人格卡文件", hint: "未加载角色包时使用此路径。",
-        }, h("input", {
-          className: "qbw-input wide", value: unified?.persona?.file ?? "",
-          onChange: (event) => setUnified(["persona", "file"], event.target.value), placeholder: "roles/你的角色.md",
-        })) : null,
         data?.backups?.length ? h(Section, { title: "人格卡历史备份", note: `${data.backups.length} 份` },
           data.backups.slice(0, 8).map((b) => h("div", { key: b.name, className: "qbw-item" },
             h("div", null, h("div", { className: "qbw-label" }, b.name), h("div", { className: "qbw-hint" }, fmtBytes(b.bytes))),

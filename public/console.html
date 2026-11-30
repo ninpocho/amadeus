@@ -1754,7 +1754,7 @@ button:active:not(:disabled) {
     <nav id="mainNav">
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>运行总览</button>
       <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true">☷</span>会话与审批<span class="nav-count" id="pendingCount">—</span></button>
-      <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
+      <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>仿真提示词</button>
       <div class="nav-label">聊天行为</div>
       <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>二代仿真<span class="nav-note">V2</span></button>
         <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true">▤</span>黑话词库</button>
@@ -1796,59 +1796,13 @@ button:active:not(:disabled) {
       <pre id="activity">（空）</pre>
     </section>
 <section id="section-persona" data-page="persona" class="card span-all">
-      <h2>人格与角色</h2>
-      <div class="meta">当前人格：<span id="roleText">-</span> ｜ 状态：<span id="roleModeText">-</span></div>
-
+      <h2>仿真提示词 <span class="meta" id="simPromptStatus">加载中…</span></h2>
       <div class="layer-note">
-        <strong>两层提示词的分工</strong>
-        <ol>
-          <li><b>仿真提示词</b>（预设内置）：AI 怎么调工具、怎么参与群聊 —— <i>行为与协议</i>。</li>
-          <li><b>人格提示词</b>（本页编辑）：AI 是谁、什么性格、怎么说话 —— <i>人设与语气</i>。</li>
-        </ol>
-        <p>每条消息发给 AI 时，按 <code>仿真提示词 → 人格提示词 → 本轮消息</code> 的顺序拼装。人格层保存即生效；仿真层需重启 DSH。</p>
+        <strong>仿真提示词（预设内置）</strong>
+        <p>规定 AI 怎么调工具、怎么参与群聊。人格由 DSH 设置页「角色」中的角色包提供，不在这里编辑。</p>
       </div>
 
-      <h3>人格列表 <span class="meta" id="roleListHint"></span></h3>
-      <div id="roleList" class="persona-list">加载中…</div>
-
-      <details class="settings-group" open>
-        <summary>编辑人格提示词</summary>
-        <div class="settings-content">
-          <div class="meta" id="roleEditorMeta">当前是「新建」模式：填好名称与内容后点「新建人格」。</div>
-          <div class="row">
-            <label style="flex:0 0 auto">注入上限（字符）</label>
-            <input type="number" id="roleInjectMax" min="1000" max="20000" step="500" style="flex:0 1 140px">
-            <button id="roleInjectMaxSave" class="small">保存上限</button>
-            <span class="meta" id="roleInjectMaxMsg">每条约 4~6k token 的成本护栏；按模式筛完小节后才截断。</span>
-          </div>
-          <label>人格名（中文 / 字母 / 数字 / 横线）</label>
-          <input type="text" id="newRoleName" placeholder="如：猫娘">
-          <label>人格提示词（Markdown）</label>
-          <textarea id="newRoleContent" class="role-editor" placeholder="- 性格：…&#10;- 说话风格：…&#10;- 背景设定：…"></textarea>
-          <div class="row" style="margin-top:8px">
-            <button id="roleCreate">新建人格</button>
-            <button id="roleDuplicate">另存为副本</button>
-            <button id="roleDelete" class="danger">删除</button>
-            <button id="roleFormReset">清空表单</button>
-            <span class="meta" id="roleCreateMsg"></span>
-          </div>
-          <div class="meta err" id="roleEditorWarnings"></div>
-        </div>
-      </details>
-
-      <details class="settings-group">
-        <summary>切换当前启用的人格</summary>
-        <div class="settings-content">
-          <div class="row" style="margin-top:10px">
-            <input type="text" id="roleInput" placeholder="选择已有角色或输入新角色名">
-            <button id="roleSet">设置</button>
-            <button id="roleClear">清除</button>
-          </div>
-          <div class="meta">清空当前人格后，AI 只按「仿真提示词」行动，不扮演任何角色。</div>
-        </div>
-      </details>
-
-      <h3 class="layer-heading">仿真提示词（预设内置）<span class="meta" id="simPromptStatus">加载中…</span></h3>
+      <div class="meta" id="simPromptWarnings"></div>
       <div class="row" style="margin-bottom:8px">
         <label style="flex:0 0 auto">仿真代次</label>
         <select id="simPromptPreset" style="flex:0 1 280px">
@@ -1857,7 +1811,6 @@ button:active:not(:disabled) {
         </select>
         <span class="meta">两代机制不同（一代空格分条 / 二代一切皆工具），提示词各自独立。</span>
       </div>
-      <div class="meta" id="simPromptWarnings"></div>
       <textarea id="simPromptText" class="code-area" spellcheck="false" readonly></textarea>
       <div class="row" style="margin-top:8px">
         <button id="simPromptEdit">编辑</button>
@@ -1955,10 +1908,6 @@ button:active:not(:disabled) {
         <label style="flex:1">启用二代模式</label><input type="checkbox" id="v2Enabled" style="width:auto">
         <label style="flex:1">agentPreset</label><input type="text" id="v2AgentPreset" placeholder="qq-chat-v2" style="max-width:200px">
       </div>
-      <div class="row" style="margin-top:6px">
-        <label style="flex:1">提供推荐值给 AI</label><input type="checkbox" id="v2ProvideRecommendations" style="width:auto">
-        <span class="meta" style="flex:2">关闭后 qq_get_prompt 不再返回推荐值，AI 完全自主判断。</span>
-      </div>
       <div class="row" style="margin-top:10px">
         <button id="v2PauseBtn" class="danger">暂停二代 AI</button>
         <button id="v2ResumeBtn">恢复二代 AI</button>
@@ -1969,7 +1918,7 @@ button:active:not(:disabled) {
 
       <details class="settings-group"><summary>工具开关（关闭后 AI 不再拿到该工具；需重启 DSH 刷新工具清单，重启前仅调用时拒绝）</summary><div class="settings-content">
       <div class="v2-tool-list" id="v2Tools">
-        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getPrompt"> <span><b>qq_get_prompt</b><span class="meta">查看角色卡、推荐值、可用工具</span></span></label>
+        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getSnapshot"> <span><b>qq_get_context_snapshot</b><span class="meta">一次读取未读、最近、状态与活跃成员</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getUnread"> <span><b>qq_get_unread_messages</b><span class="meta">查看未读消息，不自动标记已读</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getRecent"> <span><b>qq_get_recent_messages</b><span class="meta">查看最近消息，支持 offset 扩大范围</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="socialState"> <span><b>qq_social_state</b><span class="meta">查看当前 WakeConfig、未读数、上次唤醒原因等</span></span></label>
@@ -1993,7 +1942,7 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getSelfImage"> <span><b>qq_get_self_image</b><span class="meta">查看自己的默认 Q 版形象图片</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendVoice"> <span><b>qq_send_voice / qq_list_voices</b><span class="meta">发送语音条（只能发语音库里的音频；偶然而为的强表达）</span></span></label>
       </div>
-      <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
+      <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入后续唤醒。</div>
 
       </div></details>
 
@@ -2056,8 +2005,6 @@ button:active:not(:disabled) {
         <label style="flex:1">按字数基础间隔（毫秒）</label><input type="number" id="v2GapBaseMs" min="0" style="width:80px">
         <label style="flex:1">每字追加（毫秒）</label><input type="number" id="v2GapPerCharMs" min="0" style="width:80px">
       </div>
-      <label>发送推荐提示（给 AI 看的文字）</label>
-      <textarea id="v2SendHint" rows="2" placeholder="例如：普通闲聊建议一次 1~3 条，条间 1~3 秒…"></textarea>
 
       </div></details>
 <details class="settings-group"><summary>等待工具参数（qq_wait_for_messages）</summary><div class="settings-content">
@@ -2330,7 +2277,7 @@ button:active:not(:disabled) {
         <tr><td>qq_slang_query</td><td>查询已确认黑话/梗/网络表达（只读）</td></tr>
         <tr><td>qq_slang_submit</td><td>AI 提交陌生词/黑话给管理员筛选</td></tr>
       </table>
-      <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
+      <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_context_snapshot / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
 <section id="section-whitelist" data-page="access" class="card span-all">
       <h2>白名单 / 管理员</h2>
@@ -2349,14 +2296,6 @@ button:active:not(:disabled) {
         <button id="wlSave">保存白名单</button>
         <span class="meta">保存后立即生效并写入 config.json</span>
       </div>
-    </section>
-<section id="section-silent" data-page="overview" class="card">
-      <h2>静默开关</h2>
-      <div class="row">
-        <button id="silentOn">开启静默</button>
-        <button id="silentOff">恢复正常</button>
-      </div>
-      <div class="meta">静默时群友消息不投递 agent，仅管理员可对话。</div>
     </section>
 <section id="section-dsh" data-page="overview" class="card span-all">
       <h2 data-note="下一条消息生效">DSH 模型与思考强度</h2>
@@ -2628,334 +2567,10 @@ function renderSnowlumaHealth(sl) {
 async function refresh() {
   try {
     const s = await api('/api/status');
-    document.getElementById('roleText').textContent = s.role || '无';
-    document.getElementById('roleModeText').textContent = s.roleMode === 'silent' ? '静默' : '正常';
     updateOverview(s);
     document.getElementById('activity').textContent = s.activity || '（空）';
   } catch (e) { document.getElementById('statusText').textContent = '连接中断 · 请检查桥接服务'; setConnectionError(e); }
 }
-
-// ── 人格管理 ────────────────────────────────────────────────────────────────
-// 人格提示词 = roles/<名称>.md，桥接每条消息注入，保存即生效。
-let roleEditorState = { mode: 'new', name: '' };
-let roleCache = [];
-let roleInjectMax = 6000;
-
-function setRoleMsg(text, ok) {
-  const el = document.getElementById('roleCreateMsg');
-  el.textContent = text;
-  el.className = ok === undefined ? 'meta' : (ok ? 'meta ok' : 'meta err');
-}
-
-function renderRoleEditor() {
-  const editing = roleEditorState.mode === 'edit';
-  document.getElementById('roleEditorMeta').textContent = editing
-    ? `正在编辑「${roleEditorState.name}」：改完点「保存修改」；改名字会同时重命名文件。`
-    : '当前是「新建」模式：填好名称与内容后点「新建人格」；名称与已有的人格同名则会改为保存修改。';
-  document.getElementById('roleCreate').textContent = editing ? '保存修改' : '新建人格';
-}
-
-function roleEditorWarnings(text) {
-  const value = String(text ?? '');
-  const warns = [];
-  if (value.length > roleInjectMax) warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
-  if (/\[SILENT\]|空格分隔|按空格|用空格|空格分句|空格代表|自动转发|回复会自动|输出\s*\[SILENT\]/i.test(value)) {
-    warns.push('含一代仿真专用指令（[SILENT] / 空格分句 / 自动转发），二代仿真下这些行会被自动过滤');
-  }
-  return warns;
-}
-
-function updateRoleEditorWarnings() {
-  const warns = roleEditorWarnings(document.getElementById('newRoleContent').value);
-  document.getElementById('roleEditorWarnings').textContent = warns.length ? '⚠️ ' + warns.join('；') : '';
-}
-
-async function openRoleForEdit(name) {
-  setRoleMsg('读取中…');
-  const res = await api('/api/roles/content?name=' + encodeURIComponent(name));
-  if (!res.ok) { setRoleMsg(res.error || '读取失败', false); return; }
-  document.getElementById('newRoleName').value = name;
-  document.getElementById('newRoleContent').value = res.content;
-  roleEditorState = { mode: 'edit', name };
-  renderRoleEditor();
-  updateRoleEditorWarnings();
-  setRoleMsg(`已载入「${name}」（${res.chars} 字符）`, true);
-}
-
-function resetRoleForm() {
-  document.getElementById('newRoleName').value = '';
-  document.getElementById('newRoleContent').value = '';
-  roleEditorState = { mode: 'new', name: '' };
-  renderRoleEditor();
-  updateRoleEditorWarnings();
-  setRoleMsg('');
-}
-
-async function refreshRoles() {
-  try {
-    const r = await api('/api/roles');
-    if (r.limits?.injectMaxChars) {
-      roleInjectMax = Number(r.limits.injectMaxChars) || roleInjectMax;
-      const input = document.getElementById('roleInjectMax');
-      if (input && document.activeElement !== input) input.value = String(roleInjectMax);
-    }
-    const names = Array.isArray(r.roles) ? r.roles : [];
-    roleCache = Array.isArray(r.summaries) && r.summaries.length === names.length
-      ? r.summaries
-      : names.map((name) => ({ name, chars: 0, bytes: 0, excerpt: '', truncated: false }));
-    const box = document.getElementById('roleList');
-    box.replaceChildren();
-    if (!roleCache.length) {
-      const empty = document.createElement('div');
-      empty.className = 'empty-state';
-      empty.innerHTML = '<strong>还没有人格</strong><p>在「编辑人格提示词」里填名称与内容，点「新建人格」创建第一个。</p>';
-      box.appendChild(empty);
-    }
-    for (const role of roleCache) {
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'persona-item' + (role.name === r.current ? ' active' : '');
-      item.setAttribute('aria-pressed', String(role.name === r.current));
-      const head = document.createElement('span');
-      head.className = 'persona-item-head';
-      const title = document.createElement('strong');
-      title.textContent = role.name;
-      head.appendChild(title);
-      if (role.name === r.current) {
-        const badge = document.createElement('span');
-        badge.className = 'persona-badge';
-        badge.textContent = '启用中';
-        head.appendChild(badge);
-      }
-      if (role.truncated) {
-        const badge = document.createElement('span');
-        badge.className = 'persona-badge warn';
-        badge.textContent = `超出上限`;
-        badge.title = `按模式筛选后仍有超出：二代 ${role.charsV2} 字符 / 一代 ${role.charsV1} 字符，上限 ${roleInjectMax}`;
-        head.appendChild(badge);
-      }
-      if (role.hasModeTags) {
-        const badge = document.createElement('span');
-        badge.className = 'persona-badge';
-        badge.textContent = '分代内容';
-        badge.title = '该人格含 〔一代〕/〔二代〕 专属小节，只在对应仿真模式下注入';
-        head.appendChild(badge);
-      }
-      const meta = document.createElement('small');
-      const split = Number.isFinite(role.charsV1) && role.charsV1 !== role.charsV2;
-      const injection = split
-        ? `按模式注入：二代 ${role.injectedV2} / 一代 ${role.injectedV1} 字符`
-        : `注入 ${role.injectedV2 ?? role.chars} 字符`;
-      meta.textContent = `共 ${role.chars} 字符 · ${injection}${role.excerpt ? ' · ' + role.excerpt : ''}`;
-      item.append(head, meta);
-      item.addEventListener('click', () => openRoleForEdit(role.name));
-      box.appendChild(item);
-    }
-    const hint = document.getElementById('roleListHint');
-    if (hint) hint.textContent = roleCache.length ? `共 ${roleCache.length} 个 · 点任意一个载入编辑` : '';
-    renderRoleEditor();
-  } catch (error) {
-    document.getElementById('roleList').textContent = '加载失败：' + (error?.message ?? error);
-  }
-}
-
-// ── 仿真提示词（预设内置，需重启 DSH 生效）──────────────────────────────────
-let simPromptOriginal = '';
-let simPromptPreset = 'qq-chat-v2';
-
-function setSimMsg(text, ok) {
-  const el = document.getElementById('simPromptMsg');
-  el.textContent = text;
-  el.className = ok === undefined ? 'meta' : (ok ? 'meta ok' : 'meta err');
-}
-
-function setSimEditing(editing) {
-  const area = document.getElementById('simPromptText');
-  area.readOnly = !editing;
-  area.classList.toggle('editing', editing);
-  document.getElementById('simPromptEdit').disabled = editing;
-  document.getElementById('simPromptSave').disabled = !editing;
-  document.getElementById('simPromptCancel').disabled = !editing;
-}
-
-async function refreshSimPrompt() {
-  simPromptPreset = document.getElementById('simPromptPreset').value || 'qq-chat-v2';
-  setSimMsg('读取中…');
-  try {
-    const r = await api('/api/preset/sim-prompt?preset=' + encodeURIComponent(simPromptPreset));
-    const area = document.getElementById('simPromptText');
-    if (!r.ok) {
-      area.value = '';
-      setSimMsg(r.error || '读取失败', false);
-      document.getElementById('simPromptStatus').textContent = '不可用';
-      return;
-    }
-    simPromptOriginal = r.content;
-    area.value = r.content;
-    setSimEditing(false);
-    setSimMsg('');
-    const status = r.status || {};
-    document.getElementById('simPromptStatus').textContent =
-      `${status.label || simPromptPreset} · ${r.chars} 字符${status.installed ? ' · 已同步到 DSH' : ' · 尚未同步到 DSH'}`;
-    document.getElementById('simPromptWarnings').textContent = (r.warnings || []).length
-      ? '⚠️ ' + r.warnings.join('；') : '';
-    document.getElementById('simPromptRestart').textContent =
-      '改动写入该代预设的源文件并同步到 DSH 的 preset 目录；preset 由 DSH 在会话创建时装配，因此新会话会自动用新版，正在进行的 QQ 会话需重置该会话或重启 DSH。';
-  } catch (error) {
-    setSimMsg('读取失败：' + (error?.message ?? error), false);
-  }
-}
-
-// ── DSH 模型与思考强度 ──────────────────────────────────────────────────────
-async function refreshDshModel() {
-  try {
-    const r = await api('/api/dsh/model');
-    document.getElementById('dshModelText').textContent = r.model || '-';
-    document.getElementById('dshProviderText').textContent = r.provider || '-';
-    document.getElementById('dshFollowDefault').checked = r.followDefault !== false;
-    // 「这个模型是从哪来的」必须写在脸上：跟随默认时改 config.json 是没用的。
-    const followParts = [];
-    if (r.followDefault === false) {
-      followParts.push('已关闭跟随：QQ 工作区用 config.json 里写死的 dsh.provider / dsh.model。');
-    } else if (r.modelSource === 'dsh-default') {
-      followParts.push('正在跟随 DSH 默认模型：在 DSH 的「默认模型」页改一次，QQ 聊天 / QQ 黑话学习下一条消息就换。');
-    } else {
-      followParts.push(`想跟随 DSH 默认模型，但没读到：${r.defaultModelError || 'DSH 没有返回默认模型'}。当前用 config.json 的兜底值。`);
-    }
-    document.getElementById('dshFollowNote').textContent = followParts.join('');
-    if (r.modelSource === 'dsh-default' && r.effectiveReasoningEffort && r.effectiveReasoningEffort !== r.configReasoningEffort) {
-      document.getElementById('dshFollowNote').textContent += ` 思考强度跟的是默认模型给的 ${r.effectiveReasoningEffort}（config.json 里存的是 ${r.configReasoningEffort}）。`;
-    }
-    const select = document.getElementById('dshEffortSelect');
-    const labels = r.labels || {};
-    select.replaceChildren();
-    for (const option of (r.options || [])) {
-      const el = document.createElement('option');
-      el.value = option;
-      const info = labels[option] || {};
-      const isDefault = option === (r.providerDefault || r.default);
-      el.textContent = `${option}${isDefault ? '（默认）' : ''}`;
-      if (info.description) el.title = info.description;
-      select.appendChild(el);
-    }
-    select.value = r.reasoningEffort;
-    const parts = [];
-    if (r.providerDefault) parts.push(`DSH 出厂默认是 ${r.providerDefault}`);
-    parts.push(r.catalogSource === 'dsh' ? '档位取自 DSH 实际公布的能力' : '未能读取 DSH 能力，档位为内置清单');
-    document.getElementById('dshEffortNote').textContent = parts.join('；') + '。';
-    document.getElementById('dshEffortSideEffect').textContent = r.globalSideEffect
-      ? '注意：切换会同时写入 DSH 的全局默认（~/.dsh/settings.yaml 的 agent-default-model），也就是 Web GUI 里新建会话的默认强度也会跟着变。'
-      : '';
-    document.getElementById('dshEffortMsg').textContent = '';
-  } catch (error) {
-    document.getElementById('dshEffortMsg').textContent = '读取失败：' + (error?.message ?? error);
-  }
-}
-
-async function refreshWhitelist() {
-  try {
-    const w = await api('/api/whitelist');
-    document.getElementById('wlGroups').value = (w.allow.groups || []).join(', ');
-    document.getElementById('wlPrivate').value = (w.allow.private || []).join(', ');
-    document.getElementById('ownerQQ').value = w.ownerQQ != null ? String(w.ownerQQ) : '';
-    document.getElementById('dnGroups').value = (w.deny.groups || []).join(', ');
-    document.getElementById('dnPrivate').value = (w.deny.private || []).join(', ');
-  } catch {}
-}
-
-async function refreshSessions() {
-  try {
-    const s = await api('/api/sessions');
-    const box = document.getElementById('sessionList');
-    document.getElementById('metricSessions').textContent = s.sessions.length;
-    if (!s.sessions.length) { box.innerHTML = '<div class="empty-state"><strong>还没有会话</strong><p>白名单中的群或好友发来消息后，会话会显示在这里。</p></div>'; return; }
-    let html = '<table><tr><th>QQ 会话</th><th>DSH 会话 ID</th><th>类型</th><th></th></tr>';
-    for (const x of s.sessions) {
-      const isP = x.key.startsWith('private:');
-      const type = isP ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>';
-      const ownerTag = x.owner ? ' <span class="pill r">管理员</span>' : '';
-      html += `<tr><td>${esc(x.key)}${ownerTag}</td><td><code>${esc(x.sessionId)}</code></td><td>${type}</td><td>${isP && x.owner ? `<button class="small" data-reset-key="${esc(x.key)}">重置私聊</button>` : ''}</td></tr>`;
-    }
-    box.innerHTML = html + '</table>';
-    box.querySelectorAll('[data-reset-key]').forEach(btn => btn.addEventListener('click', async () => {
-      if (!confirm('确定清除该会话的上下文？下次消息将开新会话。')) return;
-      const r = await api('/api/session/reset', 'POST', { key: btn.dataset.resetKey });
-      alert(r.ok ? '✅ 已清除上下文' : ('❌ ' + (r.error || '失败')));
-      refreshSessions();
-    }));
-  } catch {}
-}
-
-async function refreshPending() {
-  try {
-    const p = await api('/api/pending');
-    const box = document.getElementById('pendingList');
-    document.getElementById('metricPending').textContent = p.pending.length;
-    document.getElementById('pendingCount').textContent = p.pending.length;
-    if (!p.pending.length) { box.innerHTML = '<div class="empty-state"><strong>暂时没有待处理请求</strong><p>AI 的提问或工具审批会出现在这里，请前往对应 QQ 会话回复。</p></div>'; return; }
-    let html = '<table><tr><th>会话</th><th>类型</th><th>详情</th></tr>';
-    for (const x of p.pending) {
-      const kind = x.kind === 'approval' ? '<span class="pill r">审批</span>' : '<span class="pill b">提问</span>';
-      let detail = '';
-      if (x.kind === 'approval') detail = `${esc(x.toolName)}${x.reason ? '：' + esc(x.reason) : ''}`;
-      else if (x.questions) detail = x.questions.map(q => esc(q.question)).join(' / ');
-      html += `<tr><td>${esc(x.key)}</td><td>${kind}</td><td>${detail}</td></tr>`;
-    }
-    box.innerHTML = html + '</table>';
-  } catch {}
-}
-
-document.getElementById('roleSet').addEventListener('click', async () => {
-  const r = await api('/api/role', 'POST', { role: document.getElementById('roleInput').value.trim() });
-  if (r.ok) refreshRoles(); else alert(r.error || '设置失败');
-});
-document.getElementById('roleClear').addEventListener('click', async () => { await api('/api/role', 'POST', { role: null }); refreshRoles(); refresh(); });
-document.getElementById('roleCreate').addEventListener('click', async () => {
-  const name = document.getElementById('newRoleName').value.trim();
-  const content = document.getElementById('newRoleContent').value.trim();
-  if (!name) { setRoleMsg('请先填人格名', false); return; }
-  const editing = roleEditorState.mode === 'edit';
-  const exists = roleCache.some((role) => role.name === name);
-  // 编辑模式下改了名字 → 先重命名文件，再保存内容
-  if (editing && roleEditorState.name !== name) {
-    const renamed = await api('/api/roles/rename', 'POST', { from: roleEditorState.name, to: name });
-    if (!renamed.ok) { setRoleMsg('❌ ' + (renamed.error || '重命名失败'), false); return; }
-  }
-  const endpoint = editing || exists ? '/api/roles/update' : '/api/roles/create';
-  const r = await api(endpoint, 'POST', { name, content });
-  setRoleMsg(r.ok ? `✅ 已保存「${name}」` : ('❌ ' + (r.error || '失败')), r.ok);
-  if (r.ok) {
-    roleEditorState = { mode: 'edit', name };
-    document.getElementById('roleEditorWarnings').textContent = (r.warnings || []).length ? '⚠️ ' + r.warnings.join('；') : '';
-    await refreshRoles();
-  }
-});
-document.getElementById('roleDuplicate').addEventListener('click', async () => {
-  const source = document.getElementById('newRoleName').value.trim();
-  const content = document.getElementById('newRoleContent').value.trim();
-  const target = (prompt('把当前内容另存为新的人格，名称：', source ? source + '-副本' : '') || '').trim();
-  if (!target) return;
-  const r = await api('/api/roles/create', 'POST', { name: target, content });
-  if (!r.ok) { setRoleMsg('❌ ' + (r.error || '另存失败'), false); return; }
-  document.getElementById('newRoleName').value = target;
-  roleEditorState = { mode: 'edit', name: target };
-  renderRoleEditor();
-  setRoleMsg(`✅ 已另存为「${target}」`, true);
-  refreshRoles();
-});
-document.getElementById('roleDelete').addEventListener('click', async () => {
-  const name = document.getElementById('newRoleName').value.trim();
-  if (!name) { setRoleMsg('请先选择或填写要删除的人格名', false); return; }
-  if (!confirm(`确定删除人格「${name}」？该操作不可撤销（roles/${name}.md）。`)) return;
-  const r = await api('/api/roles/delete', 'POST', { name });
-  if (!r.ok) { setRoleMsg('❌ ' + (r.error || '删除失败'), false); return; }
-  resetRoleForm();
-  setRoleMsg(r.clearedCurrent ? `已删除「${name}」，并清除了当前启用的人格` : `已删除「${name}」`, true);
-  refreshRoles();
-  refresh();
-});
-document.getElementById('roleFormReset').addEventListener('click', () => resetRoleForm());
-document.getElementById('newRoleContent').addEventListener('input', updateRoleEditorWarnings);
 
 // ── 仿真提示词 ──────────────────────────────────────────────────────────────
 document.getElementById('simPromptEdit').addEventListener('click', () => {
@@ -2994,17 +2609,6 @@ document.getElementById('simPromptRestore').addEventListener('click', async () =
   refreshSimPrompt();
 });
 
-// ── 人格注入上限 ────────────────────────────────────────────────────────────
-document.getElementById('roleInjectMaxSave').addEventListener('click', async () => {
-  const msg = document.getElementById('roleInjectMaxMsg');
-  const value = Number(document.getElementById('roleInjectMax').value);
-  if (!Number.isFinite(value) || value < 1000 || value > 20000) { msg.textContent = '请输入 1000~20000 之间的整数'; msg.className = 'meta err'; return; }
-  const r = await api('/api/roles/limit', 'POST', { maxInjectChars: value });
-  msg.textContent = r.ok ? `✅ 已设为 ${r.maxInjectChars} 字符，下一条消息生效` : ('❌ ' + (r.error || '保存失败'));
-  msg.className = r.ok ? 'meta ok' : 'meta err';
-  if (r.ok) refreshRoles();
-});
-
 // ── DSH 思考强度 ────────────────────────────────────────────────────────────
 document.getElementById('dshEffortSave').addEventListener('click', async () => {
   const effort = document.getElementById('dshEffortSelect').value;
@@ -3035,8 +2639,6 @@ document.getElementById('dshFollowDefault').addEventListener('change', async (ev
   msg.className = 'meta ok';
   refreshDshModel();
 });
-document.getElementById('silentOn').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
-document.getElementById('silentOff').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });
 document.getElementById('wlSave').addEventListener('click', async () => {
   const parse = (s) => s.split(/[,，\s]+/).map(x => x.trim()).filter(Boolean).map(Number).filter(Number.isFinite);
   const r = await api('/api/whitelist', 'POST', {
@@ -3152,7 +2754,6 @@ async function loadV2Config() {
     const c = r.config || {};
     document.getElementById('v2Enabled').checked = c.enabled !== false;
     document.getElementById('v2AgentPreset').value = c.agentPreset || '';
-    document.getElementById('v2ProvideRecommendations').checked = c.provideRecommendations !== false;
     document.querySelectorAll('[data-v2-tool]').forEach(el => {
       el.checked = (c.tools && c.tools[el.dataset.v2Tool] !== false);
     });
@@ -3174,7 +2775,6 @@ async function loadV2Config() {
     document.getElementById('v2MaxGapMs').value = s.maxGapMs ?? 10000;
     document.getElementById('v2GapBaseMs').value = s.gapBaseMs ?? 800;
     document.getElementById('v2GapPerCharMs').value = s.gapPerCharMs ?? 20;
-    document.getElementById('v2SendHint').value = s.recommendedHint || '';
     const wt = c.wait || {};
     document.getElementById('v2WaitDefaultMs').value = wt.defaultMs ?? 30000;
     document.getElementById('v2WaitMinMs').value = wt.minMs ?? 5000;
@@ -3210,7 +2810,6 @@ async function saveV2Config() {
   const body = {
     enabled: document.getElementById('v2Enabled').checked,
     agentPreset: document.getElementById('v2AgentPreset').value.trim(),
-    provideRecommendations: document.getElementById('v2ProvideRecommendations').checked,
     autoReplyCheckMs: Math.round(Number(document.getElementById('v2AutoReplyCheckSec').value) || 30) * 1000,
     tools,
     wake: {
@@ -3231,8 +2830,7 @@ async function saveV2Config() {
       maxMessageChars: Math.round(Number(document.getElementById('v2MaxMsgChars').value) || 500),
       maxGapMs: Math.round(Number(document.getElementById('v2MaxGapMs').value) || 10000),
       gapBaseMs: Math.round(Number(document.getElementById('v2GapBaseMs').value) || 800),
-      gapPerCharMs: Math.round(Number(document.getElementById('v2GapPerCharMs').value) || 20),
-      recommendedHint: document.getElementById('v2SendHint').value
+      gapPerCharMs: Math.round(Number(document.getElementById('v2GapPerCharMs').value) || 20)
     },
     wait: {
       defaultMs: Math.round(Number(document.getElementById('v2WaitDefaultMs').value) || 5000),
@@ -3322,7 +2920,7 @@ function summarizeToolArgs(tool, args) {
     if (obj.id != null && obj.id !== '') push('id', String(obj.id).slice(0, 40));
   } else if (t.includes('qq_mark_read')) {
     push('key', obj.key);
-  } else if (t.includes('qq_get_prompt') || t.includes('qq_get_unread_messages') || t.includes('qq_get_recent_messages') || t.includes('qq_social_state') || t.includes('qq_get_my_recent_messages') || t.includes('qq_get_message_detail') || t.includes('qq_get_active_members')) {
+  } else if (t.includes('qq_get_unread_messages') || t.includes('qq_get_recent_messages') || t.includes('qq_social_state') || t.includes('qq_get_my_recent_messages') || t.includes('qq_get_message_detail') || t.includes('qq_get_active_members')) {
     push('key', obj.key);
     if (obj.messageId != null) push('messageId', obj.messageId);
     if (obj.limit != null) push('limit', obj.limit);
@@ -4121,7 +3719,7 @@ document.getElementById('consoleTokenRandom').addEventListener('click', () => ch
 const consolePages = {
   overview: ['运行总览', '让每一次连接，都自然发生。', '掌握桥接状态，轻松管理你的 QQ 智能伙伴。'],
   sessions: ['会话与审批', '让每一段对话，都有迹可循。', '查看 QQ 与 DSH 的会话映射，以及等待你回复的审批和提问。'],
-  persona: ['人格与角色', '给你的伙伴，一点独特个性。', '选择已有角色，或用自己的语言写下新的性格与表达方式。'],
+  persona: ['仿真提示词', '行为与协议，在这里定。', '查看并编辑两代 QQ 预设的仿真提示词；人格由设置页「角色」中的角色包提供。'],
   'social-v2': ['二代仿真', '自主参与，恰到好处。', '管理 AI 的工具、唤醒与发言节奏。展开需要调整的分组，修改后保存参数。'],
     slang: ['黑话词库', '读懂群聊里的，言外之意。', '从候选到确认，让 AI 逐渐熟悉大家的表达习惯。'],
   usage: ['令牌与花费', '每一次思考，都算得清楚。', '实时查看 AI 的 token 消耗与花费，可下钻到每个群、每个好友、每一轮对话。'],
@@ -4181,16 +3779,9 @@ function updateOverview(status) {
   document.getElementById('metricDsh').className = status.dshReady ? 'ok' : 'err';
   document.getElementById('metricDshHint').textContent = status.dshReady ? '桥接状态已同步' : '请检查 DSH 是否运行';
   renderSnowlumaHealth(status.snowluma);
-  document.getElementById('metricRole').textContent = '角色 · ' + (status.role || '默认人格');
   document.getElementById('accessSummary').textContent = '管理员 ' + (status.ownerQQ || '未设置') + ' · ' + (status.allowGroups || []).length + ' 个白名单群 · ' + (status.allowPrivate || []).length + ' 位白名单好友';
   document.getElementById('lastUpdated').textContent = '状态同步于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
   document.getElementById('connectionAlert').hidden = true;
-  const silent = status.roleMode === 'silent';
-  for (const [id, active] of [['silentOn', silent], ['silentOff', !silent]]) {
-    const button = document.getElementById(id);
-    button.classList.toggle('active', active);
-    button.setAttribute('aria-pressed', String(active));
-  }
 }
 function setConnectionError(error) {
   document.getElementById('statusText').className = 'status-badge offline';
@@ -4231,7 +3822,7 @@ document.querySelectorAll('input,select,textarea').forEach(input => {
     input.setAttribute('aria-label', names[input.id] || input.placeholder || input.closest('section')?.querySelector('h2')?.textContent || '设置');
   }
 });
-const primaryActions = ['roleSet','roleCreate','v2ConfigSave','v2ConfigSaveTop','wlSave','secSave','consoleTokenSave','tsSend','aiNotifySend','slangAdd','slangConfigSave','slangModalDirectConfirm'];
+const primaryActions = ['v2ConfigSave','v2ConfigSaveTop','wlSave','secSave','consoleTokenSave','tsSend','aiNotifySend','slangAdd','slangConfigSave','slangModalDirectConfirm'];
 primaryActions.forEach(id => document.getElementById(id)?.classList.add('primary'));
 document.querySelectorAll('.meta[id$="Msg"], .meta[id$="Msg2"]').forEach(el => el.setAttribute('role','status'));
 document.getElementById('section-activity').querySelector('h2').dataset.note = '每 3 秒自动同步';
@@ -4739,7 +4330,7 @@ document.getElementById('usageClear').addEventListener('click', async () => {
 
 setConsolePage(location.hash.slice(1), { updateHash:false });
 
-refresh(); refreshRoles(); refreshWhitelist(); refreshSessions(); refreshPending(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
+refresh(); refreshWhitelist(); refreshSessions(); refreshPending(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
 setInterval(() => { refresh(); refreshSessions(); refreshPending(); refreshSlang(); }, 3000);
 // 用量看板只在本页可见时轮询：既保证「实时」，又不让其它页白白多打两份接口。
 setInterval(() => { if (currentConsolePage !== 'usage') return; refreshUsage(); refreshUsageChart(); refreshUsageRecent(); }, 3000);

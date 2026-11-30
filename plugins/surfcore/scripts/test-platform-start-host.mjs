@@ -36,7 +36,6 @@ process.env.SURFCORE_ROOT = tmp;
 process.env.DSH_HOME = tmp;
 process.env.USERPROFILE = tmp;
 process.env.SURFCORE_SKIP_AUTOSTART = '1';
-process.env.SURFCORE_DISABLE_CHARACTER_MIGRATION = '1';
 process.env.SURFCORE_DISABLE_MEMORY_TIMER = '1';
 
 const { apply } = await import('../lib/index.js');

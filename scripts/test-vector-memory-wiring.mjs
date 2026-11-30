@@ -18,8 +18,6 @@ test('桥接：读 mode / 检索块 / 只在 vector 模式注入，不写向量�
   assert.match(bridge, /function vectorEntryVisibleForKey\(key, entry\)/);
   assert.match(bridge, /entryFilter: \(entry\) => vectorEntryVisibleForKey\(key, entry\)/);
   assert.match(bridge, /buildWakePromptV2\(key, opts\.wakeReason, vectorBlock(?:, [^\n]+)?\)/);
-  assert.match(bridge, /memoryCard: memoryMode\(\) === 'vector' \? '' : memoryCardPromptBlock\(key\)/);
-  assert.match(bridge, /memoryHint: memoryMode\(\) === 'vector'/);
   assert.doesNotMatch(bridge, /appendFileSync\([^)]*vector-memory/);
   assert.doesNotMatch(bridge, /writeVectorIndex\(/);
 });

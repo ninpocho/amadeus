@@ -23,7 +23,10 @@ if (process.argv[2] === '--update-fixture') {
 } else {
   test('startup and console save use identical normalized settings', async () => {
     const h = await bridgeHarness({
-      config: { role: { maxInjectChars: 900 }, socialV2: { wait: { maxMs: 42 }, history: { limit: 9 } } },
+      config: {
+        persona: { maxInjectChars: 900 },
+        socialV2: { unused: true, tools: { unused: true }, wait: { maxMs: 42 }, history: { limit: 9 } },
+      },
       savedState: { sessions: { 'group:456': 'fixture-session' }, sessionPolicies: {} },
     });
     const server = h.startConsoleServer();
@@ -39,16 +42,18 @@ if (process.argv[2] === '--update-fixture') {
       const file = path.join(h.temp, 'config.json');
       const bytes = fs.readFileSync(file);
       const before = await get();
+      assert.equal(Object.hasOwn(before, 'unused'), false);
+      assert.equal(Object.hasOwn(before.tools, 'unused'), false);
       assert.equal(before.tools.sendVoice, false);
       assert.equal(before.voice.enabled, false);
       assert.equal(before.wait.defaultMs, 30000);
       assert.equal(h.cfg.allowAllWhenEmpty, false);
-      assert.equal(h.cfg.role.maxInjectChars, 1000);
+      assert.equal(h.cfg.persona.maxInjectChars, 1000);
       assert.equal(h.state.sessions['group:456'], 'fixture-session');
 
       for (const invalid of ['{broken', '[]']) {
         fs.writeFileSync(file, invalid);
-        assert.equal((await save({ tools: { getPrompt: false } })).status, 500);
+        assert.equal((await save({ tools: { getRecent: false } })).status, 500);
         assert.equal(fs.readFileSync(file, 'utf8'), invalid);
         assert.deepEqual(await get(), before);
         assert.equal(h.state.sessions['group:456'], 'fixture-session');
@@ -60,7 +65,7 @@ if (process.argv[2] === '--update-fixture') {
         return renameSync(from, to);
       });
       try {
-        assert.equal((await save({ tools: { getPrompt: false } })).status, 500);
+        assert.equal((await save({ tools: { getRecent: false } })).status, 500);
         assert.deepEqual(fs.readFileSync(file), bytes);
         assert.deepEqual(await get(), before);
         assert.equal(h.state.sessions['group:456'], 'fixture-session');
@@ -69,7 +74,7 @@ if (process.argv[2] === '--update-fixture') {
       }
 
       const saved = await save({
-        tools: { getPrompt: true, getRecent: false, sendVoice: 'true' },
+        tools: { getSnapshot: true, getRecent: false, sendVoice: 'true' },
         wait: { defaultMs: 'invalid', maxBatchMessages: 0 },
         send: { longGapProbability: 3 },
         context: { wakeMaxChars: 1 },
@@ -117,21 +122,21 @@ if (process.argv[2] === '--update-fixture') {
       const env = { DSH_WEB_URL: ' http://127.0.0.1:43100 ' };
       const discoverLaunchToken = mock.fn(() => 'fixture-launch-token');
       const log = mock.fn();
-      fs.writeFileSync(file, JSON.stringify({ dsh: { authToken: 'fixture-explicit', reasoningEffort: 'medium' }, role: { maxInjectChars: 21000 } }));
+      fs.writeFileSync(file, JSON.stringify({ dsh: { authToken: 'fixture-explicit', reasoningEffort: 'medium' }, persona: { maxInjectChars: 21000 } }));
       const explicit = loadConfig(file, { env, discoverLaunchToken, log });
       assert.equal(explicit.dsh.authToken, 'fixture-explicit');
       assert.equal(explicit.dsh.authTokenExplicit, true);
       assert.equal(explicit.dsh.reasoningEffort, 'max');
       assert.equal(discoverLaunchToken.mock.callCount(), 0);
       assert.equal(log.mock.callCount(), 2);
-      assert.equal(explicit.role.maxInjectChars, 20000);
+      assert.equal(explicit.persona.maxInjectChars, 20000);
 
       fs.writeFileSync(file, '\uFEFF{"dsh":{"baseUrl":"http://127.0.0.1:43101"}}');
       const discovered = loadConfig(file, { env, discoverLaunchToken });
       assert.equal(discovered.dsh.authToken, 'fixture-launch-token');
       assert.equal(discovered.dsh.authTokenExplicit, false);
       assert.equal(discovered.dsh.baseUrl, 'http://127.0.0.1:43100');
-      assert.equal(discovered.role.maxInjectChars, 6000);
+      assert.equal(discovered.persona.maxInjectChars, 6000);
       updateConfig(file, config => { config.socialV2 = discovered.socialV2; });
       const text = fs.readFileSync(file, 'utf8');
       assert.ok(text.startsWith('\uFEFF'));

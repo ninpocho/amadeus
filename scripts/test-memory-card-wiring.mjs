@@ -10,7 +10,6 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const bridge = read('src/bridge.js');
 const index = read('plugins/surfcore/lib/index.js');
 const client = read('plugins/surfcore/lib/client.js');
-const paths = read('plugins/surfcore/lib/paths.js');
 const store = read('plugins/surfcore/lib/store.js');
 const memoryCore = read('src/memory-card.js');
 const memoryPlugin = read('plugins/surfcore/lib/memory-card.js');
@@ -18,7 +17,7 @@ const memoryPlugin = read('plugins/surfcore/lib/memory-card.js');
 // 1) 桥接提示词注入和容量告警端点。
 assert.match(bridge, /const memoryCardText = memoryCardPromptBlock\(/, 'v2 唤醒提示没有注入记忆卡');
 assert.match(bridge, /\/api\/memory-card\/notify/, '桥接缺少记忆卡容量告警端点');
-assert.match(bridge, /memoryCard: memoryMode\(\) === 'vector' \? '' : memoryCardPromptBlock\(key\)/, 'qq_get_prompt 没有按模式返回记忆卡');
+assert.match(bridge, /memoryCardPromptBlock\(key\)/, '唤醒没有接入记忆卡');
 
 // 2) 记忆卡由插件维护。
 
@@ -49,9 +48,6 @@ assert.match(client, /privateGroupChars/, '设置页缺少群记忆字数上限'
 assert.match(client, /privateGroupIds/, '设置页缺少可读群号过滤');
 
 // 5) 路径与默认配置：QQ 注入块是文件契约，默认值与核心模块同源。
-assert.match(paths, /MEMORY_CARD_PROMPT_QQ/, 'paths.js 缺少 QQ 注入块路径');
-assert.match(paths, /MEMORY_CARD_FULL_JSONL/, 'paths.js 缺少全量卡 JSONL 路径');
-assert.match(paths, /MEMORY_CARD_FULL_STATS/, 'paths.js 缺少全量卡 stats 路径');
 assert.match(store, /DEFAULT_MEMORY_CARD_CONFIG/, '合体层默认配置没有引用记忆卡默认值');
 
 // 5b) 全量卡只存档：桥接/调度器**不能**读它，否则「平时只加载衰减卡」就失效了。
@@ -77,14 +73,13 @@ const harness = await bridgeHarness({
   config: { ownerQQ: 123, allow: { private: ['123'], groups: ['456'] }, deny: { users: ['777'] } },
 });
 try {
-  const memoryDir = path.join(harness.temp, 'dsh', 'surfcore', 'memory');
+  const memoryDir = path.join(harness.temp, 'dsh', 'surfcore', 'characters', 'fixture', 'memory');
   const inboxFile = path.join(memoryDir, 'memory-inbox.jsonl');
   const readInbox = () => fs.readFileSync(inboxFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   fs.mkdirSync(memoryDir, { recursive: true });
   fs.writeFileSync(path.join(memoryDir, 'memory-card-prompt-qq.md'), '【测试记忆卡】主人第一次对角色说话，要永远记得。');
   assert.match(harness.memoryCardPromptBlock(), /测试记忆卡/, '桥接没有读到记忆卡注入块');
   const key = 'private:123';
-  assert.match(harness.personaToolHint(key), /测试记忆卡/, '主人私聊工具提示没有拼上记忆卡');
 
   const textEvent = (userId, messageId, text) => ({
     user_id: userId,

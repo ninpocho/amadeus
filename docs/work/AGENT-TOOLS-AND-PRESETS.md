@@ -52,7 +52,6 @@
 
 | 工具 | 作用 | 开关 |
 | --- | --- | --- |
-| `qq_get_prompt` | 当前提示词/角色/推荐值/可用工具/唤醒配置 | `getPrompt` |
 | `qq_get_context_snapshot` | 一次读会话上下文（未读+最近+状态+活跃成员），带 `truncated`/`refs`；避免连续调 unread/recent/social/activeMembers | `getSnapshot` |
 | `qq_read` | 复合读取：一次拿全未读+最近+社交状态+活跃成员；截断时用 `afterSeq` 补读 | —（常驻） |
 | `qq_get_unread_messages` | 未读消息（**不自动标记已读**；支持 `afterSeq` 从水位补读） | `getUnread` |

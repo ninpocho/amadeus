@@ -4,7 +4,7 @@
 
 |  |  |
 | --- | --- |
-| **入库** | 源码、测试、文档、示例人格卡（`roles/`、`examples/` 是脱敏模板） |
+| **入库** | 源码、测试、文档、示例角色包（`examples/` 是脱敏模板） |
 | **不入库**（`.gitignore`） | `config.json`（含 OneBot Token、ownerQQ）、`state/`（console-token、会话映射、日志）、`audio/`、`*.log`、`_backups/` |
 
 仓库**不包含**任何真实账号、群号、令牌、密码或聊天记录。历史提交同样检查过：`config.json` 与 `state/` 从未进入 git。

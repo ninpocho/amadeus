@@ -58,7 +58,7 @@ const tests = [
   // （2026-10-24 用户要求；只碰临时 DSH_HOME，不启停真实桥接）。
   'test-platform-start.mjs',
   'test-token-economy.mjs', 'test-qq-model-view.mjs', 'test-qq-preset-contract.mjs',
-  'test-reply-wait.mjs', 'test-preset-prompt.mjs', 'test-role-card.mjs',
+  'test-reply-wait.mjs', 'test-preset-prompt.mjs',
   // 管理员身份、保存投影和通用提示词接线。
   'test-admin-identity.mjs', 'test-admin-prompt-wiring.mjs',
   // 语音提示词：不再写死默认关闭；按当前状态/VOICE_* 错误码判断。

@@ -8,7 +8,7 @@ test('memory.mode=vector：注入检索块，不读记忆卡文件', async () =>
     config: { memory: { mode: 'vector' } },
     files: {
       'dsh/surfcore/config.json': { memory: { mode: 'vector' } },
-      'dsh/surfcore/memory/memory-card-prompt-qq.md': '【记忆卡】\n叙事旧事',
+      'dsh/surfcore/characters/fixture/memory/memory-card-prompt-qq.md': '【记忆卡】\n叙事旧事',
     },
   });
   try {
@@ -25,7 +25,7 @@ test('memory.mode=narrative：注入记忆卡，忽略检索块', async () => {
     config: { memory: { mode: 'narrative' } },
     files: {
       'dsh/surfcore/config.json': { memory: { mode: 'narrative' } },
-      'dsh/surfcore/memory/memory-card-prompt-qq.md': '【记忆卡】\n叙事旧事',
+      'dsh/surfcore/characters/fixture/memory/memory-card-prompt-qq.md': '【记忆卡】\n叙事旧事',
     },
   });
   try {

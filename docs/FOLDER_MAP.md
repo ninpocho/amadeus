@@ -12,7 +12,6 @@
 | `dsh/agent-presets/` | `qq-chat` / `qq-chat-v2` preset 的权威源；生成物在 `plugins/surfcore/presets/` |
 | `scripts/` | 测试、安装、诊断、探针（`test-*` 被 `scripts/test-audit.mjs` 收录的才是门禁） |
 | `docs/` | 当前文档（索引 `README.md`）；案例在 `cases/` |
-| `roles/` | 旧的单文件人格卡布局；运行时角色包在 `~/.dsh/surfcore/characters/` |
 | `assets/` | 仓库用图片等资源 |
 | `state/` | **桥接运行时数据**（`.gitignore`；会话映射、日志、锁、token、语音包） |
 | `~/.dsh/surfcore/` | **插件运行时数据**（记忆卡、角色包、配置、备份、额度） |

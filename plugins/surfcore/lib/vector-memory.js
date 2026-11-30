@@ -63,7 +63,8 @@ export function vectorMemoryIdle() {
 }
 
 export function vectorMemoryPathsNow() {
-  return resolveVectorMemoryPaths(activeMemoryPaths().dir);
+  const memory = activeMemoryPaths();
+  return memory ? resolveVectorMemoryPaths(memory.dir) : null;
 }
 
 export function vectorMemoryConfig(unified = readUnified().config) {
@@ -72,7 +73,8 @@ export function vectorMemoryConfig(unified = readUnified().config) {
 
 function readInboxLines() {
   const lines = [];
-  const inbox = activeMemoryPaths().inbox;
+  const inbox = activeMemoryPaths()?.inbox;
+  if (!inbox) return [];
   // 桥接在 1MB 时把当前文件轮转成 .1；两段都要读，重复由 id 去重。
   for (const file of [`${inbox}.1`, inbox]) {
     try {
@@ -109,6 +111,7 @@ export function vectorMemoryStatusNow(config = vectorMemoryConfig()) {
   const unified = readUnified().config;
   const mode = unified?.memory?.mode === 'vector' ? 'vector' : 'narrative';
   const effective = effectiveVectorMemoryConfig(config);
+  if (!paths) return emptyStatus({ enabled: false, mode, model: effective.model, modelSpace: effective.modelSpace });
   const records = loadVectorRecords(paths, { maxRecords: config.maxRecords });
   const index = readVectorIndexMeta(paths, effective.modelSpace);
   const spaceMatches = Boolean(index);
@@ -175,6 +178,12 @@ export function runVectorMemoryMaintenance({
     }
     const effective = effectiveVectorMemoryConfig(config);
     const paths = vectorMemoryPathsNow();
+    if (!paths) {
+      const status = vectorMemoryStatusNow(config);
+      return forceRebuild
+        ? { ok: false, code: 'vector.no-character', error: '请先加载角色', status }
+        : { ok: true, disabled: true, changed: false, status };
+    }
     const existing = loadVectorRecords(paths, { maxRecords: config.maxRecords });
     const incoming = [
       ...recordsFromInboxLines(readInboxLines(), { now }),
@@ -289,6 +298,7 @@ export function runVectorMemoryMaintenance({
 
 export function vectorMemorySnapshot(config = vectorMemoryConfig(), { limit = 30 } = {}) {
   const paths = vectorMemoryPathsNow();
+  if (!paths) return { ...vectorMemoryStatusNow(config), recent: [] };
   const records = loadVectorRecords(paths, { maxRecords: config.maxRecords });
   const index = readVectorIndexMeta(paths, effectiveVectorMemoryConfig(config).modelSpace);
   const status = vectorMemoryStatusNow(config);
@@ -482,6 +492,7 @@ export async function searchVectorMemoryRecords({ config = vectorMemoryConfig(),
   if (q.length > 300) return { ok: false, code: 'vector.query-too-long', error: '搜索内容太长（最多 300 字）', hint: '只输入一句关键词或短句' };
   const effective = effectiveVectorMemoryConfig(config);
   const paths = vectorMemoryPathsNow();
+  if (!paths) return { ok: false, code: 'vector.no-character', error: '请先加载角色' };
   const index = readVectorIndex(paths, effective.modelSpace);
   if (!index) {
     return {

@@ -47,7 +47,6 @@ test('snapshots are optional, partial snapshots require reading, and watermarks 
   assert.match(prefix, /readThroughSeq 是桥接本地的 seq，不是 QQ messageId/);
   assert.match(prefix, /引用和看图用消息的 messageId/);
   assert.match(prefix, /没有水位[^。]*省略 throughSeq/);
-  assert.match(prefix, /首次进入会话、角色变化[^。]*qq_get_prompt/);
 });
 
 test('one closing action can acknowledge the read watermark', () => {

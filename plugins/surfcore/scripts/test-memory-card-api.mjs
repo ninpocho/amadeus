@@ -14,7 +14,9 @@ import path from 'node:path';
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'surfcore-memory-card-'));
 const dshHome = path.join(tempRoot, 'dsh');
 const qqbotRoot = path.join(tempRoot, 'qqbot');
-fs.mkdirSync(path.join(dshHome, 'surfcore', 'memory'), { recursive: true });
+const charactersDir = path.join(dshHome, 'surfcore', 'characters');
+const memoryDir = path.join(charactersDir, 'fixture', 'memory');
+fs.mkdirSync(memoryDir, { recursive: true });
 fs.mkdirSync(path.join(qqbotRoot, 'state'), { recursive: true });
 fs.mkdirSync(path.join(qqbotRoot, 'src'), { recursive: true });
 fs.writeFileSync(path.join(qqbotRoot, 'config.json'), '{"ownerQQ":10001}\n');
@@ -29,13 +31,18 @@ process.env.SURFCORE_QQBOT_ROOT = qqbotRoot;
 process.env.SURFCORE_DISABLE_MEMORY_TIMER = '1';
 
 const now = Date.now();
-fs.writeFileSync(path.join(dshHome, 'surfcore', 'memory', 'memory-inbox.jsonl'), [
+fs.writeFileSync(path.join(memoryDir, 'memory-inbox.jsonl'), [
   JSON.stringify({ at: new Date(now - 60_000).toISOString(), kind: 'private', sender: '主人', senderId: '10001', isOwner: true, private: true, direct: true, text: '第一次跟角色说：以后就是一家人了' }),
   JSON.stringify({ at: new Date(now - 30_000).toISOString(), kind: 'group', sender: 'omm', senderId: '2373982492', isOwner: false, direct: true, text: '角色今天在吗' }),
 ].join('\n') + '\n');
 fs.writeFileSync(path.join(qqbotRoot, 'state', 'social-v2.json'), `${JSON.stringify({ conversations: {} }, null, 2)}\n`);
 
 const mod = await import('../lib/memory-card.js');
+assert.equal(mod.memoryCardSnapshot().enabled, false);
+assert.equal((await mod.runMemoryCardMaintenance()).disabled, true);
+assert.equal((await mod.applyMemoryCardAction('add', { text: '测试记忆' })).code, 'MEMORY_NO_CHARACTER');
+assert.equal(fs.existsSync(path.join(dshHome, 'surfcore', 'memory')), false);
+fs.writeFileSync(path.join(charactersDir, 'current.json'), JSON.stringify({ id: 'fixture' }));
 const paths = mod.memoryCardPaths();
 
 try {

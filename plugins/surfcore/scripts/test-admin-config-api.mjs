@@ -38,7 +38,6 @@ process.env.SURFCORE_ROOT = tempRoot;
 process.env.DSH_HOME = tempDsh;
 process.env.USERPROFILE = tempDsh;
 process.env.SURFCORE_SKIP_AUTOSTART = '1';
-process.env.SURFCORE_DISABLE_CHARACTER_MIGRATION = '1';
 
 const { apply } = await import('../lib/index.js');
 
@@ -116,7 +115,7 @@ try {
   // 2) 设置页正常保存（全量 qq/unified，没动管理员）：ownerQQ 不能被抹掉。
   const unchanged = await invoke('POST', '/config', {
     qq: readJson(qqConfigFile),
-    unified: { version: 1, persona: { file: 'roles/角色.md' } },
+    unified: { version: 1 },
   });
   assert.equal(unchanged.status, 200);
   assert.equal(readJson(qqConfigFile).ownerQQ, '10001', '正常保存不能丢 ownerQQ');
@@ -132,7 +131,7 @@ try {
       deny: { users: ['30003', '30003', 'abc'], private: [40004], groups: ['55555'] },
       allowAllWhenEmpty: false,
     },
-    unified: { version: 1, persona: { file: 'roles/角色.md' } },
+    unified: { version: 1 },
   });
   assert.equal(whitelist.status, 200);
   assert.deepEqual(readJson(qqConfigFile).allow, {

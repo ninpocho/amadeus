@@ -28,13 +28,11 @@ export const SURFCORE_DIR = path.join(DSH_HOME, 'surfcore');
 export const CHARACTERS_DIR = path.join(SURFCORE_DIR, 'characters');
 export const CURRENT_FILE = path.join(CHARACTERS_DIR, 'current.json');
 export const INDEX_FILE = path.join(CHARACTERS_DIR, 'index.json');
-export const LEGACY_MEMORY_DIR = path.join(SURFCORE_DIR, 'memory');
 
 const MEMORY_FILES = [
   'memory-card.json', 'memory-card.md', 'memory-card-prompt-qq.md',
   'memory-inbox.jsonl', 'memory-card-full-stats.json', 'memory-card-full.md',
 ];
-const MEMORY_APPEND_FILES = ['memory-card-full.jsonl'];
 
 let currentCache = { key: '', value: null };
 
@@ -134,25 +132,10 @@ export function characterPaths(id) {
   };
 }
 
-/** 旧布局（没有角色系统时）的记忆路径，供调用方回退。 */
-export function legacyMemoryPaths() {
-  return {
-    dir: LEGACY_MEMORY_DIR,
-    json: path.join(LEGACY_MEMORY_DIR, 'memory-card.json'),
-    markdown: path.join(LEGACY_MEMORY_DIR, 'memory-card.md'),
-    promptQq: path.join(LEGACY_MEMORY_DIR, 'memory-card-prompt-qq.md'),
-    inbox: path.join(LEGACY_MEMORY_DIR, 'memory-inbox.jsonl'),
-    fullJsonl: path.join(LEGACY_MEMORY_DIR, 'memory-card-full.jsonl'),
-    fullStats: path.join(LEGACY_MEMORY_DIR, 'memory-card-full-stats.json'),
-    fullJson: path.join(LEGACY_MEMORY_DIR, 'memory-card-full.json'),
-    fullMarkdown: path.join(LEGACY_MEMORY_DIR, 'memory-card-full.md'),
-  };
-}
-
-/** 当前角色记忆路径（没有角色系统时回退旧布局）。 */
+/** 当前角色的记忆路径，未加载角色时返回 null。 */
 export function activeMemoryPaths() {
   const cur = readCurrentCharacter();
-  if (!cur) return legacyMemoryPaths();
+  if (!cur) return null;
   const p = characterPaths(cur.id);
   return {
     dir: p.memoryDir,
@@ -165,12 +148,6 @@ export function activeMemoryPaths() {
     fullJson: path.join(p.memoryDir, 'memory-card-full.json'),
     fullMarkdown: p.memoryFullMd,
   };
-}
-
-/** 当前角色的运行状态目录；没有角色时回退调用方给的旧目录。 */
-export function activeCharacterStateDir(legacyDir) {
-  const cur = readCurrentCharacter();
-  return cur ? path.join(characterPaths(cur.id).dir, 'state') : String(legacyDir ?? '');
 }
 
 export function activePersonaFile() {  const cur = readCurrentCharacter();
@@ -590,57 +567,4 @@ export function snapshotSize(id, slot) {  let bytes = 0;
     walk(path.join(characterPaths(id).snapshotsDir, slot));
   } catch {}
   return bytes;
-}
-
-/**
- * 从旧布局迁移出第一个角色。**不删除旧数据**（旧目录继续作为冷备份）。
- * 大文件（全量记忆 JSONL）优先硬链接，避免复制 10GB。
- */
-export function migrateLegacy({ personaFile, memoryDir = LEGACY_MEMORY_DIR, stateDir = '', name, now = Date.now() } = {}) {
-  ensureDir(CHARACTERS_DIR);
-  const existing = readCurrentCharacter();
-  if (existing) return { ok: true, skipped: true, current: existing };
-  let personaText = '';
-  try { personaText = fs.readFileSync(personaFile, 'utf8'); } catch {}
-  const heading = /^#\s*(?:角色卡[：:]\s*)?(.+)$/m.exec(personaText)?.[1]?.trim();
-  const cleanName = String(name || heading || '默认角色').replace(/[#*`]/g, '').trim().slice(0, 40) || '默认角色';
-  const created = createCharacter({ name: cleanName, personaText, source: 'migration', now });
-  const paths = created.paths;
-  const backupDir = path.join(SURFCORE_DIR, 'backups', `character-migration-${new Date(now).toISOString().replace(/[:.]/g, '-')}`);
-  ensureDir(backupDir);
-  const backup = { at: new Date(now).toISOString(), from: { personaFile, memoryDir, stateDir }, to: paths.dir, files: [] };
-  const copySmall = (src, dest) => {
-    try {
-      const stat = fs.statSync(src);
-      if (stat.size > 8 * 1024 * 1024) return;
-      ensureDir(path.dirname(dest));
-      fs.copyFileSync(src, dest);
-      backup.files.push({ src, bytes: stat.size });
-    } catch {}
-  };
-  // 记忆：小文件复制，全量 JSONL 硬链接/复制。
-  for (const file of MEMORY_FILES) {
-    const src = path.join(memoryDir, file);
-    if (!fs.existsSync(src)) continue;
-    copyFile(src, path.join(paths.memoryDir, file));
-    copySmall(src, path.join(backupDir, 'memory', file));
-  }
-  for (const file of MEMORY_APPEND_FILES) {
-    linkOrCopy(path.join(memoryDir, file), path.join(paths.memoryDir, file));
-  }
-  // 平台运行状态 / 行为账本：只迁状态文件；凭证/二进制工具留在全局。
-  if (stateDir) {
-    try {
-      for (const entry of fs.readdirSync(stateDir, { withFileTypes: true })) {
-        if (!entry.isFile()) continue;
-        const src = path.join(stateDir, entry.name);
-        copyFile(src, path.join(paths.stateDir, entry.name));
-        copySmall(src, path.join(backupDir, 'state', entry.name));
-      }
-    } catch {}
-  }
-  atomicWriteJson(path.join(backupDir, 'manifest.json'), backup);
-  // 写当前指针（epoch 1）。
-  switchCharacter(created.character.id, { now });
-  return { ok: true, migrated: true, character: created.character, current: readCurrentCharacter(), backupDir, paths };
 }
