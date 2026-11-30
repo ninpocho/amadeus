@@ -67,8 +67,7 @@
 ### 1.3 身份：`ownerQQ` / `admin`
 
 - `ownerQQ`：主人 QQ 号。**主人私聊通道**只认这个人。
-- `admin`：管理员身份（QQ 号 + 显示名 + 温柔模式）。合体层是唯一真相，保存时投影到 `config.json` 的 `ownerQQ` 与 `admin`。
-- 注入规则：开了 `gentle`（默认开）后，QQ 人设每次唤醒都会带"对管理员更温柔、绝不回嘴"的硬规则。
+- `admin`：管理员身份（QQ 号 + 显示名）。合体层是唯一真相，保存时投影到 `config.json` 的 `ownerQQ` 与 `admin`。
 
 ### 1.4 准入：`allow` / `deny` / `allowAllWhenEmpty`
 
@@ -189,7 +188,7 @@
 | `version` / `qqbotRoot` | `1` / 自动探测 | 仓库根（插件可能以 link: 安装，不能假设层级） |
 | `bridge` | `autoStart`、`startupNotify`、`consoleBase`、`startScript` | 桥接进程管理；`autoStart` 已迁移为 `platforms.start.qq` |
 | `persona.file` | 空 | 未加载角色包时，设置页使用的人格文件路径 |
-| `admin` | `qq`、`displayName`、`gentle` | 管理员身份（QQ 号 + 显示名 + 温柔模式） |
+| `admin` | `qq`、`displayName` | 管理员身份（QQ 号 + 显示名） |
 | `memory.mode` | `narrative` / `vector` | 读哪一套记忆：叙事记忆（衰减卡+全量卡）还是向量记忆 |
 | `memory.privacy` | `blockPrivateMessages`、`blockSecrets`、`blockPii`、`blockContact`、`dropUnsafeLines`、`audit`、`maxAuditEntries` | 隐私闸门（默认全开） |
 | `alignment` | `enabled`、`priority`（override-sync）、`injectInQQ`、`autoDetect`、`requireApproval`、`maxEntries` | 身份对齐（候选 → 审批 → 生效） |

@@ -95,7 +95,7 @@ try {
   const before = await invoke('GET', '/config');
   assert.equal(before.status, 200);
   assert.deepEqual(before.data.unified.admin.qq, '10001');
-  assert.equal(before.data.unified.admin.gentle, false, '温柔模式默认关闭');
+  assert.deepEqual(before.data.unified.admin, { qq: '10001', displayName: '' });
   assert.equal(readJson(unifiedFile).admin, undefined, 'GET 只读，不能偷偷写文件');
   assert.ok(before.data.stamps.qq);
   assert.equal(before.data.stamps.qq, fileStamp(qqConfigFile));
@@ -151,7 +151,7 @@ try {
     qq: { ...readJson(qqConfigFile), sendDelayMs: 321 },
     unified: {
       version: 1,
-      admin: { qq: '100001', displayName: '新称呼', gentle: true },
+      admin: { qq: '100001', displayName: '新称呼', legacyMode: true },
     },
   });
   assert.equal(edited.status, 200);
@@ -160,21 +160,22 @@ try {
   const savedAdmin = readJson(unifiedFile).admin;
   assert.equal(savedAdmin.qq, '100001');
   assert.equal(savedAdmin.displayName, '新称呼');
-  assert.equal(savedAdmin.gentle, true);
+  assert.deepEqual(savedAdmin, { qq: '100001', displayName: '新称呼' });
 
-  // 4) 关掉温柔模式：只影响提示词，身份仍然保留。
+  // 4) 已有未知字段无效，保存结果只保留管理员身份。
   const mild = await invoke('POST', '/config', {
     qq: readJson(qqConfigFile),
-    unified: { ...readJson(unifiedFile), admin: { ...readJson(unifiedFile).admin, gentle: false } },
+    unified: { ...readJson(unifiedFile), admin: { ...readJson(unifiedFile).admin, legacyMode: false } },
   });
   assert.equal(mild.status, 200);
-  assert.equal(readJson(unifiedFile).admin.gentle, false);
+  assert.deepEqual(readJson(unifiedFile).admin, { qq: '100001', displayName: '新称呼' });
+  assert.deepEqual(readJson(qqConfigFile).admin, { qq: '100001', displayName: '新称呼' });
   assert.equal(readJson(qqConfigFile).ownerQQ, '100001');
 
   // 5) overview 里要有管理员摘要，供概览/诊断看。
   const overview = await invoke('GET', '/overview');
   assert.equal(overview.data.admin.qq, '100001');
-  assert.equal(overview.data.admin.gentle, false);
+  assert.deepEqual(overview.data.admin, { configured: true, qq: '100001', displayName: '新称呼' });
 
   // 6) 非法号码不能进配置：保存时会被丢弃，不会把 owner 写成乱码。
   await invoke('POST', '/config', {

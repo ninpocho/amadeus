@@ -289,7 +289,7 @@ export function apply(ctx) {
   }
 
   // 管理员称呼的存量修复：v0.7.2 及以前只把 ownerQQ 投影到 QQ config.json，
-  // displayName/gentle 留在 unified，桥接独立进程读不到 → 叫“管理员”。
+  // displayName 留在 unified，桥接独立进程读不到。
   // 启动时补一次投影（有变化才写），桥接在跑就重启让它重新读配置。
   function ensureAdminProjection() {
     try {
@@ -772,22 +772,7 @@ export function apply(ctx) {
           : `QQ 启动开关已打开，但桥接启动失败：${started.error ?? started.message ?? '未知'}`);
       }
     }
-    // 关闭管理员温柔模式并选择“丢弃上下文”：保存配置后先退役 QQ 会话/社交上下文，再重启桥接。
-    // 顺序很重要：先 reset 再 restart，否则新会话会带着旧 cfg 建出来。
-    if (body.resetSessions === true) {
-      const bridgeNow = await bridgeStatus().catch(() => ({ running: false }));
-      if (bridgeNow?.running) {
-        try {
-          await stopAllBridgeSessions();
-          result.sessionsReset = true;
-        } catch (error) {
-          result.warnings.push(`重置 QQ 会话上下文失败：${error?.message ?? error}`);
-        }
-      } else {
-        result.warnings.push('QQ 桥接未运行：没有可重置的 QQ 会话上下文。');
-      }
-    }
-    if (body.restartBridge === true || body.resetSessions === true) {
+    if (body.restartBridge === true) {
       // 开关关掉时不允许「保存并重启」把 QQ 又拉起来；否则用户刚关的开关会被绕过。
       if (!platformStartEnabled('qq')) {
         result.warnings.push('QQ 启动开关已关闭：已跳过「保存并重启 QQ 桥接」。');

@@ -20,7 +20,7 @@ fs.mkdirSync(path.join(qqbotRoot, 'src'), { recursive: true });
 fs.writeFileSync(path.join(qqbotRoot, 'config.json'), '{"ownerQQ":10001}\n');
 fs.writeFileSync(path.join(qqbotRoot, 'src', 'bridge.js'), '// fake root for test\n');
 fs.writeFileSync(path.join(dshHome, 'surfcore', 'config.json'), `${JSON.stringify({
-  admin: { qq: '10001', displayName: '主人', gentle: true },
+  admin: { qq: '10001', displayName: '主人' },
   memoryCard: { enabled: true, maxChars: 3000, injectMaxChars: { qq: 800 }, notifyOwner: false },
 }, null, 2)}\n`);
 
@@ -147,7 +147,7 @@ try {
 
   // 6) 关掉记忆卡：必须清空 QQ 注入块（桥接只认文件，不能“设置关了但提示词还在”）
   fs.writeFileSync(path.join(dshHome, 'surfcore', 'config.json'), `${JSON.stringify({
-    admin: { qq: '10001', displayName: '主人', gentle: true },
+    admin: { qq: '10001', displayName: '主人' },
     memoryCard: { enabled: false },
   }, null, 2)}\n`);
   const disabled = await mod.runMemoryCardMaintenance();

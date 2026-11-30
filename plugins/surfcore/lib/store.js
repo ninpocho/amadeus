@@ -16,7 +16,7 @@ import {
   QQ_CONFIG_EXAMPLE, UNIFIED_FILE, ensureDirs,
 } from './paths.js';
 import { DEFAULT_QQ_FISH_GUARD, normalizeQqFishGuard } from '../../../src/fish-guard.js';
-import { adminFromSources, normalizeAdmin } from '../../../src/admin-identity.js';
+import { adminFromQqConfig, adminFromSources, normalizeAdmin } from '../../../src/admin-identity.js';
 import { DEFAULT_MEMORY_CARD_CONFIG, normalizeMemoryCardConfig } from '../../../src/memory-card.js?rev=20261128-memory3';
 import { DEFAULT_VECTOR_MEMORY_CONFIG, normalizeVectorMemoryConfig } from '../../../src/vector-memory.js';
 import { updateConfig } from '../../../src/bridge/fs-store.js';
@@ -42,7 +42,6 @@ export const DEFAULT_UNIFIED = {
   admin: {
     qq: '',
     displayName: '',
-    gentle: false,
   },
   memory: {
     // 读哪一套：narrative = 叙事记忆（衰减卡 + 全量卡）；vector = 向量记忆。
@@ -277,6 +276,7 @@ export function readQqConfig() {
   const user = readJson(QQ_CONFIG, {}) ?? {};
   const config = deepMerge(defaults, user);
   removeRetiredStickerConfig(config);
+  if (isPlainObject(config.admin)) config.admin = adminFromQqConfig(config);
   return { config, hasUserFile: Object.keys(user).length > 0 };
 }
 
@@ -309,6 +309,7 @@ export function platformStartsFrom(user = {}) {
 export function readUnified() {
   const user = readJson(UNIFIED_FILE, {}) ?? {};
   const config = deepMerge(DEFAULT_UNIFIED, user);
+  config.admin = normalizeAdmin(config.admin);
   config.persona = { file: String(config.persona?.file ?? '') };
   config.platforms = isPlainObject(config.platforms) ? config.platforms : {};
   config.platforms.start = platformStartsFrom(user);
@@ -349,6 +350,7 @@ export function normalizeQqConfig(input) {
   cfg.deny.groups = normalizeIdList(cfg.deny.groups);
   cfg.allowAllWhenEmpty = cfg.allowAllWhenEmpty === true;
   cfg.ownerQQ = cfg.ownerQQ == null || cfg.ownerQQ === '' ? null : normalizeIdList([cfg.ownerQQ])[0] ?? null;
+  if (isPlainObject(cfg.admin)) cfg.admin = adminFromQqConfig(cfg);
   cfg.consolePort = finiteNumber(cfg.consolePort, 3100, 1024, 65535, { integer: true });
   cfg.sendDelayMs = finiteNumber(cfg.sendDelayMs, 300, 0, 60_000, { integer: true });
   cfg.questionTimeoutMs = finiteNumber(cfg.questionTimeoutMs, 300_000, 10_000, 3_600_000, { integer: true });
@@ -436,6 +438,7 @@ export function saveQqConfig(incoming, { baseStamp } = {}) {
 export function saveUnified(incoming) {
   const current = readUnified().config;
   const next = deepMerge(current, clone(incoming ?? {}));
+  next.admin = normalizeAdmin(next.admin);
   next.version = 1;
   next.persona = { file: String(next.persona?.file ?? '') };
   // 记忆卡上限必须按引擎的边界收敛：否则输入 999999 会原样落盘，界面显示 999999、

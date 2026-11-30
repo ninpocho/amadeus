@@ -82,9 +82,7 @@ bridge 侧：
 1. `personaIdentityText()` 的 owner 只取 `adminIdentity().displayName`，没配就是字面量
    `主人` —— 身份底座变成「你是<角色名>；你的主人是主人」，等于没说。
 2. 通用投递路径（closed-agent 走这条）只把 `senderLabel：text` 交给模型，
-   `ownerMessageTag()` 又只在「温柔模式」才返回 `【管理员·温柔】`，默认是空串。
-   于是模型手里只有一句昵称，没有任何「这条是主人发的」的运行时事实，只能自己推断；
-   人格警惕性一高就开始要凭证。
+   模型手里没有「这条是主人发的」的运行时事实，只能自己推断；人格警惕性一高就开始要凭证。
 
 修法（`src/bridge.js`）：
 
@@ -93,8 +91,7 @@ bridge 侧：
   不需要凭证……」，群聊版本只说明发送者是主人，不写"不需要确认"。
 - 通用路径额外注入 `conversationIdentityLineV2(key)`（`【当前会话】QQ 私聊｜private:xxx`），
   和 reserved2 唤醒块对齐；reserved2 的 `currentLine` 也带上同一个 tag。
-- 身份底座的 QQ 号**故意没写**：`test-admin-prompt-wiring` 钉住了「关掉温柔模式后不再注入
-  管理员身份」，把 QQ 写进底座会让每个群的唤醒提示都带账号号。绑定关系交给随消息下发的 tag。
+- 身份底座不写 QQ 号，把绑定关系交给随消息下发的运行时标识。
 
 验证：`test-admin-prompt-wiring` / `test-conversation-mode` / `test-memory-sharing` 通过，
 `npm run test:audit` 155/155。真机待用户复测（发一条私聊看回复是否认主人）。
@@ -105,9 +102,8 @@ bridge 侧：
 
 旧状态的三处漏洞：
 
-1. `ownerMessageTag()` 只在温柔模式返回非空，默认是空串 —— 群里主人消息**没有**任何标记；
-2. 快照里的 `ownerLabel` 回退值是 `你（ownerQQ …）`，模型视角下"你"指谁不确定；
-3. 更要命的：她**自己**发的消息（文字/语音/表情/拍一拍，共 4 处 `recordSentMessagesV2` 等）
+1. 快照里的 `ownerLabel` 回退值是 `你（ownerQQ …）`，模型视角下"你"指谁不确定；
+2. 更要命的：她**自己**发的消息（文字/语音/表情/拍一拍，共 4 处 `recordSentMessagesV2` 等）
    也被写成 `isOwner: true, ownerLabel: '我'` —— 于是快照里"主人说的"和"我说的"
    两个说话人同时带着 `isOwner: true`，群聊判"谁在说话"必然打鼓。
 

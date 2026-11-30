@@ -108,7 +108,7 @@ plugin_manager install_bundle target="<你的仓库路径>\plugins\surfcore"
 设置窗口 **QQ** 标签页最上面是「管理员」卡片：
 
 - **管理员 QQ**：审批、管理命令、`owner-private` 只放行这个 QQ；
-- **怎么称呼 TA**（留空用 QQ 昵称）、**对管理员更温柔、绝不回嘴**（默认关，开启前会弹窗说明行为风险）。
+- **怎么称呼 TA**（留空用 QQ 昵称）。
 
 这张卡改的是同一份身份：保存时由宿主（`lib/index.js` → `src/admin-identity.js`）同时写
 

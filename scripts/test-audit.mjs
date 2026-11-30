@@ -59,12 +59,8 @@ const tests = [
   'test-platform-start.mjs',
   'test-token-economy.mjs', 'test-qq-model-view.mjs', 'test-qq-preset-contract.mjs',
   'test-reply-wait.mjs', 'test-preset-prompt.mjs', 'test-role-card.mjs',
-  // 管理员身份 + 「对管理员温柔 / 绝不回嘴」提示词：
-  // 号码规范化、旧字段推导、保存冲突、提示词；
-  // 以及真实 bridge.js 源码里的接线（唤醒 / 角色提示 / 消息标记）。
+  // 管理员身份、保存投影和通用提示词接线。
   'test-admin-identity.mjs', 'test-admin-prompt-wiring.mjs',
-  // 管理员温柔模式：默认关闭 / 开启风险弹窗 / 关闭时上下文取舍 / 丢弃上下文重置。
-  'test-admin-gentle-ux.mjs',
   // 语音提示词：不再写死默认关闭；按当前状态/VOICE_* 错误码判断。
   'test-voice-prompt-fix.mjs',
   // 黑话学习：waiter 先注册、缺 turn/start 兼容、超时不再误判会话。

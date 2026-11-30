@@ -663,44 +663,8 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
             h(Btn, { kind: "qbw-btn2", onClick: onClose }, "关闭"))));
     }
 
-    function AdminGentleEnableModal({ onConfirm, onClose }) {
-      return h("div", { className: "qbw-modal-backdrop", onClick: (e) => { if (e.target === e.currentTarget) onClose?.(); } },
-        h("div", { className: "qbw-modal", style: { maxWidth: "680px", maxHeight: "84vh", overflow: "auto" } },
-          h("h3", null, "⚠️ 开启“温柔 / 绝不回嘴”前请确认"),
-          h("p", null, "开启后 QQ 会对管理员使用这套规则。这不是普通语气开关，会改变她的行为边界："),
-          h("ul", { style: { paddingLeft: "20px", lineHeight: "20px" } },
-            h("li", null, "对管理员更温柔、先接情绪；"),
-            h("li", null, "“绝不回嘴”：不反驳、不顶撞、不阴阳、不冷嘲、不抬杠；"),
-            h("li", null, "可能减少诚实纠错和边界提醒，甚至迎合不合理要求；"),
-            h("li", null, "可能与人格卡、安全规则冲突；模型行为只能引导，无法硬保证；"),
-            h("li", null, "每次唤醒会多占一点上下文 token；"),
-            h("li", null, "已存在的旧会话可能继续受历史温柔规则影响；彻底清掉需要重置会话；"),
-            h("li", null, "管理员权限、审批、白名单不受影响。")),
-          h("p", { className: "qbw-hint" }, "确认理解并接受以上行为变化后再开启。确认后仍需点页面底部保存。"),
-          h("div", { className: "qbw-actions", style: { marginTop: "12px" } },
-            h(Btn, { onClick: onConfirm }, "确认开启"),
-            h(Btn, { kind: "qbw-btn2", onClick: onClose }, "取消"))));
-    }
-
-    function AdminGentleDisableModal({ onKeep, onDiscard, onClose }) {
-      return h("div", { className: "qbw-modal-backdrop", onClick: (e) => { if (e.target === e.currentTarget) onClose?.(); } },
-        h("div", { className: "qbw-modal", style: { maxWidth: "700px", maxHeight: "84vh", overflow: "auto" } },
-          h("h3", null, "关闭温柔模式"),
-          h("p", null, "关闭后，当前提示词不再注入管理员专属的语气/身份标记；管理员权限、审批、白名单不变。"),
-          h("p", null, "但旧会话历史里已经写进去的“温柔 / 绝不回嘴”不会自动消失，模型仍可能按旧规则说话。你可以选择："),
-          h("ul", { style: { paddingLeft: "20px", lineHeight: "20px" } },
-            h("li", null, h("b", null, "只关闭，保留上下文："), "不丢聊天记忆；但旧语气可能残留，直到历史自然滚出或会话重置。"),
-            h("li", null, h("b", null, "关闭并丢弃上下文："), "清空相关会话上下文，旧规则不再存在；但当前聊天记忆会丢失，且无法恢复。")),
-          h("p", { className: "qbw-hint" }, "不确定就选“保留上下文”；之后仍可在设置里重置会话。选择后仍需点页面底部保存；丢弃上下文的选项会自动重启桥接。"),
-          h("div", { className: "qbw-actions", style: { marginTop: "12px" } },
-            h(Btn, { kind: "qbw-btn2", onClick: onKeep }, "只关闭，保留上下文"),
-            h(Btn, { onClick: onDiscard }, "关闭并丢弃上下文"),
-            h(Btn, { kind: "qbw-btn2", onClick: onClose }, "取消"))));
-    }
-
-    function AdminCard({ admin, onChange, qqPrivate = [], qqAllowAll = false, toast, onDiscardContext, onSave, busy, canSave = true }) {
+    function AdminCard({ admin, onChange, qqPrivate = [], qqAllowAll = false, toast, onSave, busy, canSave = true }) {
       const [auditOpen, setAuditOpen] = useState(false);
-      const [gentlePrompt, setGentlePrompt] = useState(null); // enable | disable
       const value = admin && typeof admin === "object" ? admin : {};
       const set = (key, next) => onChange({ ...value, [key]: next });
       const configured = Boolean(value.qq);
@@ -714,8 +678,7 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
           h("div", null,
             h("div", { className: "qbw-admin-title" },
               "管理员（QQ）",
-              h("span", { className: "qbw-badge " + badge }, badgeText),
-              h("span", { className: "qbw-pill" }, value.gentle === true ? "温柔 · 不回嘴" : "普通模式 · 只按人格卡")),
+              h("span", { className: "qbw-badge " + badge }, badgeText)),
             h("div", { className: "qbw-hint" },
               "这里填一次，QQ 的 ownerQQ 会写入桥接配置（保存后需重启桥接生效）。"))),
         h("div", { className: "qbw-admin-grid" },
@@ -735,18 +698,6 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
               onChange: (e) => set("displayName", e.target.value),
             }),
             h("small", null, "人格卡和提示词里都用这个称呼"))),
-        h("div", { className: "qbw-admin-foot" },
-          h("label", { className: "qbw-admin-check" },
-            h("input", {
-              type: "checkbox", className: "qbw-switch",
-              checked: value.gentle === true,
-              onChange: (e) => setGentlePrompt(e.target.checked ? "enable" : "disable"),
-            }),
-            h("span", null, "对管理员更温柔、绝不回嘴")),
-          h("span", { className: "qbw-hint" },
-            value.gentle === true
-              ? "QQ 消息适用；关闭前会解释旧上下文的影响。"
-              : "默认关闭；开启前会弹窗列出全部行为风险，管理员权限不受影响。")),
         blockedPrivate
           ? h("div", { className: "qbw-warnbox" }, "⚠️ 管理员 QQ 不在私聊白名单 allow.private 里：私聊会被拦截（白名单为空时也没人放行）。去下面的「QQ 白名单」把 TA 加进去。")
           : null,
@@ -754,31 +705,6 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
           h(Btn, { kind: "qbw-btn3", onClick: () => setAuditOpen(true) }, "管理操作记录（最近 50 条）"),
           onSave ? h(Btn, { onClick: onSave, disabled: !!busy || !canSave }, busy ? "保存中…" : "保存管理员并重启桥接") : null,
           onSave ? h("span", { className: "qbw-hint" }, "QQ 侧改完必须重启桥接才生效；这里只保存一次。") : null),
-        gentlePrompt === "enable"
-          ? h(AdminGentleEnableModal, {
-            onClose: () => setGentlePrompt(null),
-            onConfirm: () => {
-              set("gentle", true);
-              onDiscardContext?.(false);
-              setGentlePrompt(null);
-            },
-          })
-          : null,
-        gentlePrompt === "disable"
-          ? h(AdminGentleDisableModal, {
-            onClose: () => setGentlePrompt(null),
-            onKeep: () => {
-              set("gentle", false);
-              onDiscardContext?.(false);
-              setGentlePrompt(null);
-            },
-            onDiscard: () => {
-              set("gentle", false);
-              onDiscardContext?.(true);
-              setGentlePrompt(null);
-            },
-          })
-          : null,
         auditOpen ? h(AuditModal, { onClose: () => setAuditOpen(false), toast }) : null);
     }
 
@@ -3222,7 +3148,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       );
     }
 
-    function QQTab({ cfg, set, admin, setAdmin, unified, setUnified, overview, busy, setBusy, toast, reload, goTab, onSave, onAdminDiscardContext, dirty }) {
+    function QQTab({ cfg, set, admin, setAdmin, unified, setUnified, overview, busy, setBusy, toast, reload, goTab, onSave, dirty }) {
       const [query, setQuery] = useState("");
       const tools = Object.keys(cfg?.socialV2?.tools ?? {});
       const groups = [...QQ_FIELDS];
@@ -3272,7 +3198,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
         }),
         h(ModelSettingsCard, { busy, toast, reload }),
         h(CostCard, { toast, set }),
-        h(AdminCard, { admin, onChange: setAdmin, qqPrivate: cfg?.allow?.private ?? [], qqAllowAll: cfg?.allowAllWhenEmpty === true, toast, onDiscardContext: onAdminDiscardContext, onSave: () => onSave?.(true), busy, canSave: dirty }),
+        h(AdminCard, { admin, onChange: setAdmin, qqPrivate: cfg?.allow?.private ?? [], qqAllowAll: cfg?.allowAllWhenEmpty === true, toast, onSave: () => onSave?.(true), busy, canSave: dirty }),
         h(WhitelistCard, {
           allow: cfg?.allow ?? {},
           allowAll: cfg?.allowAllWhenEmpty === true,
@@ -5983,8 +5909,6 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
       const [unified, setUnified] = useState(null);
       const [saved, setSaved] = useState("");
       const [busy, setBusy] = useState("");
-      // 关闭温柔模式时用户选择“同时丢弃上下文”：保存时一并重置 QQ 会话，并自动重启桥接。
-      const [adminDiscardContext, setAdminDiscardContext] = useState(false);
       // 浮层文案（字符串）。真正的通知函数叫 notify —— 两者别同名，否则会被误当函数传（2026-10-30）。
       const [toastText, setToastText] = useState("");
       const [err, setErr] = useState("");
@@ -6129,8 +6053,6 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
 
       const save = async (restartBridge = false) => {
         setBusy("save"); setErr(""); setWarnings([]); setNotes([]);
-        const resetSessions = adminDiscardContext;
-        const shouldRestart = restartBridge || resetSessions;
         try {
           if (budgetDirty && limitDraft) {
             const b = await api("/token-budget", { method: "POST", body: { limits: limitDraft } });
@@ -6139,7 +6061,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
           }
           let r;
           try {
-            r = await api("/config", { method: "POST", body: { qq: normalizedQq, unified: normalizedUnified, restartBridge: shouldRestart, resetSessions, baseStamp: configStamps } });
+            r = await api("/config", { method: "POST", body: { qq: normalizedQq, unified: normalizedUnified, restartBridge, baseStamp: configStamps } });
           } catch (e) {
             // 409：配置在加载后被别处改过。不要盲目覆盖 —— 提示重新读取。
             if (/CONFIG_STALE|已被别处修改/.test(String(e.message))) {
@@ -6157,13 +6079,11 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
           if (r.stamps) setConfigStamps(r.stamps);
           const nextSaved = JSON.stringify({ qq: r.qq ?? normalizedQq, unified: r.unified ?? normalizedUnified });
           setSaved(nextSaved);
-          if (resetSessions) setAdminDiscardContext(false);
-          const resetDone = r.sessionsReset === true;
           const nextWarnings = Array.isArray(r.warnings) ? r.warnings : [];
           const nextNotes = Array.isArray(r.notes) ? r.notes : [];
           setWarnings(nextWarnings);
           setNotes(nextNotes);
-          notify(`✓ 已保存${budgetDirty ? "（token 额度即时生效）" : ""}${resetSessions ? (resetDone ? "，已重置相关会话上下文" : "，没有可重置的在线会话") : ""}${r.bridge ? (r.bridge.ok ? "，桥接已重启" : "，桥接重启失败") : ""}${nextWarnings.length ? "（有提示）" : ""}`);
+          notify(`✓ 已保存${budgetDirty ? "（token 额度即时生效）" : ""}${r.bridge ? (r.bridge.ok ? "，桥接已重启" : "，桥接重启失败") : ""}${nextWarnings.length ? "（有提示）" : ""}`);
           await loadOverview();
         } catch (e) { setErr(`保存失败：${e.message}`); setWarnings([]); setNotes([]); } finally { setBusy(""); }
       };
@@ -6171,7 +6091,6 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
       const reset = () => {
         setQq(JSON.parse(saved).qq);
         setUnified(JSON.parse(saved).unified);
-        setAdminDiscardContext(false);
         if (budgetRef.current?.limits) setLimitDraft(budgetRef.current.limits);
         notify("已撤销未保存的改动");
       };
@@ -6212,7 +6131,7 @@ F("socialV2.voice.ffmpegPath", "ffmpeg 路径", "留空走 PATH", "text", { wide
         if (tab === "overview") return h(OverviewTab, { overview, reload, busy, setBusy, toast: notify, unified, setUnified: setUnifiedPath, goTab: setTab });
         if (tab === "characters") return h(CharactersTab, { overview, busy, setBusy, toast: notify, reload, goTab: setTab, unified, setUnified: setUnifiedPath });
         if (tab === "purpose") return h(PurposeTab, { qq, setQq: setQqPath, unified, setUnified: setUnifiedPath, overview, busy, setBusy, toast: notify, reload });
-        if (tab === "qq") return h(QQTab, { cfg: qq, set: setQqPath, admin: unified?.admin ?? {}, setAdmin, unified, setUnified: setUnifiedPath, overview, busy, setBusy, toast: notify, reload, goTab: setTab, onSave: save, onAdminDiscardContext: setAdminDiscardContext, dirty });
+        if (tab === "qq") return h(QQTab, { cfg: qq, set: setQqPath, admin: unified?.admin ?? {}, setAdmin, unified, setUnified: setUnifiedPath, overview, busy, setBusy, toast: notify, reload, goTab: setTab, onSave: save, dirty });
         if (tab === "tokens") return h(TokenTab, { budget, limits: limitDraft, onChange: setLimitDraft, disabled: !!busy, alertedToday: tokenAlerted, onSave: () => save(false), busy, toast: notify, set: setQqPath, setUnified: setUnifiedPath, qq: normalizedQq, unified });
         if (tab === "voice") return h(VoiceTab, { toast: notify, qq: normalizedQq, setQq: setQqPath, onSave: save, busy, onResource: () => setResourceOpen(true) });
         if (tab === "memory") return h(MemoryTab, { qq: normalizedQq, unified, setUnified: setUnifiedPath, overview, busy, setBusy, toast: notify, reload, onResource: () => setResourceOpen(true) });

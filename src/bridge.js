@@ -80,9 +80,7 @@ import {
   closureSuppressesWake, makeClosureRecord, normalizeClosureConfig,
   normalizeClosureRecord, reopenClosure,
 } from './conversation-closure.js';
-import {
-  adminFromQqConfig, adminMarker, adminPromptBlock,
-} from './admin-identity.js';
+import { adminFromQqConfig } from './admin-identity.js';
 import { isOwnerOnlyFrame, canConsumePending, buildQuestionAnswers } from './question-answers.js';
 import { createOwnerAudit } from './owner-audit.js';
 import { createTokenLedger } from './token-ledger.js';
@@ -8602,12 +8600,10 @@ async function main() {
     const roleState = readRoleState();
     const roleLine = roleState.role ? `【当前角色】${roleState.role}（人格提示可调用 qq_get_prompt 查看）` : '';
     const identityLine = selfIdentityTextV2();
-    const adminText = adminPromptLine(true);
     const memoryCardText = memoryCardPromptBlock(key);
     return [
       roleLine,
       identityLine,
-      adminText,
       memoryCardText ? `【记忆卡】\n${memoryCardText.slice(0, 2400)}` : '',
     ].filter(Boolean);
   }
@@ -9343,7 +9339,7 @@ async function main() {
     }
     if (opts.ownerMessage) {
       const memory = state.freshOwner === key ? '' : memoryCardPromptBlock(key);
-      promptText = [adminPromptLine(false), memory, voiceStatusLine(), promptText].filter(Boolean).join('\n\n');
+      promptText = [memory, voiceStatusLine(), promptText].filter(Boolean).join('\n\n');
     }
     let content = [{ type: 'text', text: withSlangContext(promptText) }];
     if (Array.isArray(opts.media) && opts.media.length > 0) {
@@ -9394,13 +9390,8 @@ async function main() {
     return promptQueue.enqueue(key, promptText, opts);
   }
 
-  // 主人私聊投递与工具查询使用完整管理员设置，群聊唤醒使用简版。
-  // 身份来源是 config.json 的 admin/ownerQQ（由插件从合体层投影），见 src/admin-identity.js。
   function adminIdentity() {
     return adminFromQqConfig(cfg);
-  }
-  function adminPromptLine(compact = false) {
-    return adminPromptBlock(adminIdentity(), { compact });
   }
 
   /**
@@ -9420,18 +9411,9 @@ async function main() {
       ? 'qq_send_voice 当前可用；工具存在就正常使用，不要因为旧提示/旧记忆里的“不能发语音”拒绝，也不要假装发过。若工具列表里没有 qq_send_voice，说明 MCP 还没重启，重启 DSH 后再试。'
       : '当前不能发语音；只有确实需要时才按 VOICE_DISABLED / VOICE_TOOL_DISABLED 的 hint 去设置，不要反复重试或假装发送。'}\n\n`;
   }
-  function ownerMessageTag() {
-    return adminMarker(adminIdentity());
-  }
-  // 关闭温柔模式后，消息标签也不能再把“管理员”当称呼。
   function ownerMessageLabel() {
-    const a = adminIdentity();
-    // 2026-11-27：以前没配显示名时这里是「你（ownerQQ …）」，模型视角下"你"指谁并不确定
-    // （她自己的消息 ownerLabel 是「我」），群聊里据此判断"谁在说话"会打鼓。改成「主人（QQ …）」。
-    if (!a.gentle) {
-      return a.displayName ? `${a.displayName}（ownerQQ ${cfg.ownerQQ ?? ''}）` : `主人（QQ ${cfg.ownerQQ ?? ''}）`;
-    }
-    return `${ownerMessageTag()}管理员（ownerQQ ${cfg.ownerQQ ?? ''}）`;
+    const { displayName } = adminIdentity();
+    return displayName ? `${displayName}（ownerQQ ${cfg.ownerQQ ?? ''}）` : `主人（QQ ${cfg.ownerQQ ?? ''}）`;
   }
   // 对齐表（称呼）：只用在**私聊当前对方**身上，不把别人的称呼带进别的会话。
   const ALIGNMENTS_FILE = path.join(STATE_DIR, 'alignments.json');
@@ -9614,7 +9596,7 @@ async function main() {
   const personaPrompt = createPersonaPrompt({
     rolesDir: ROLES_DIR, roleStateFile: ROLE_STATE_FILE, readRoleState, activePersonaFile, readScene: readPersonaScene,
     getIdentity() {
-      // 人格身份只使用主人称呼，QQ 号随发言者或管理员规则按通道组装。
+      // 人格身份只使用主人称呼，QQ 号随发言者按通道组装。
       return personaIdentityInputs(adminIdentity().displayName, selfDisplayName);
     },
     getMaxChars: () => roleInjectMaxChars,
@@ -9622,7 +9604,7 @@ async function main() {
 
   function personaToolHint(key) {
     const card = personaPrompt.renderForConversation(key);
-    return [card, adminPromptLine(false), memoryCardPromptBlock(key), voiceStatusLine()].filter(Boolean).join('\n\n');
+    return [card, memoryCardPromptBlock(key), voiceStatusLine()].filter(Boolean).join('\n\n');
   }
 
   // 检测二代发送内容里“中文之间用空格”的不自然写法，用于给 AI 返回软提醒。
@@ -10419,9 +10401,6 @@ async function main() {
     const identityLine = selfIdentityTextV2();
     // 每次唤醒都交代「什么内容属于哪个平台」（见 docs/PITFALLS.md）。
     const provenanceLine = buildProvenanceBlock();
-    // 管理员设置随当前回合提供。
-    const adminText = adminPromptLine(true);
-    const adminLine = adminText ? `${adminText}\n\n` : '';
     const st = getSocialV2State(key);
     const tokenLine = `【会话令牌】${st.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
     const memoryText = formatMemoryV2(st);
@@ -10464,12 +10443,11 @@ async function main() {
     const memoryCardLine = memoryCardText ? `${memoryCardText}\n\n` : '';
     const conversationLine = conversationIdentityLineV2(key);
     const voiceLine = voiceStatusLine();
-    const base = identityLine + conversationLine + provenanceLine + adminLine + memoryCardLine + voiceLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + closureLine + replyLine + statusLine + memoryLine + participationLine + fishGuardLine + tokenGuardLine;
+    const base = identityLine + conversationLine + provenanceLine + memoryCardLine + voiceLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + closureLine + replyLine + statusLine + memoryLine + participationLine + fishGuardLine + tokenGuardLine;
     lastWakePromptMeta = {
       identity: identityLine.length,
       conversation: conversationLine.length,
       provenance: provenanceLine.length,
-      admin: adminLine.length,
       memory: memoryCardLine.length,
       voice: voiceLine.length,
       token: tokenLine.length,
@@ -11392,7 +11370,6 @@ async function main() {
     const promptText = localCapabilitiesTag(key)
       + conversationIdentityLineV2(key)
       + ownerPresenceTag(kind, isOwner)
-      + (isOwner ? ownerMessageTag() : '')
       + peerAliasTagV2(key, isOwner)
       + senderLabel + '：' + textContent
       + mediaHintFor(key, messageRef, mediaList);

@@ -348,7 +348,9 @@ export function loadConfig(filePath: string, {
     ownerQQ: normalizeOwnerQQ(file.ownerQQ),
     // 管理员身份的投影：由合体插件在保存时写入；
     // 旧配置没有这一段时 adminFromQqConfig 会回退到 ownerQQ。
-    admin: isConfigRecord(file.admin) ? file.admin : null,
+    admin: isConfigRecord(file.admin)
+      ? Object.fromEntries(Object.entries(file.admin).filter(([key]) => key === 'qq' || key === 'displayName'))
+      : null,
     allow: {
       private: normalizeIdList(allow.private ?? allow.privates),
       groups: normalizeIdList(allow.groups ?? allow.group)
