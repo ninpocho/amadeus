@@ -123,6 +123,9 @@ console.log('## 8. 回合形态 / 峰时 / 等待方式（接线 + 默认值）'
     h.setPresets(['standard', 'qq-chat-v2', 'fixture-machine'])
     await h.ensureSession('group:456')
     assert.equal(h.calls.created[0]?.agentPreset, 'fixture-machine', '机器模式群会话使用配置指定的 preset')
+    await h.deliverPrompt('group:456', '', { wakeReason: 'bootstrap', vectorBlock: '' })
+    const text = h.calls.prompts.at(-1).content[0].text
+    assert.match(text, /【机器模式】[^\n]+qq_send_message[^\n]+不会自动发送到 QQ/)
     passed += 1
   } finally {
     await h.close()

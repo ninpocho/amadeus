@@ -44,7 +44,7 @@ import * as commandSpam from '../src/command-spam.js';
 import * as adminIdentity from '../src/admin-identity.js';
 import * as questionAnswers from '../src/question-answers.js';
 import * as ownerAudit from '../src/owner-audit.js';
-import { applyPersonaInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, PERSONA_INJECT_MAX_CHARS_DEFAULT } from '../src/persona/prompt.js';
+import { applyPersonaInjectLimit, createPersonaPrompt, isCjkLikeChar, PERSONA_INJECT_MAX_CHARS_DEFAULT } from '../src/persona/prompt.js';
 import { groupAllowed, groupPresetName, probeQqPersona, qqPersonaBinding, QQ_PERSONA_KEY_HEADER, QQ_PERSONA_SECTION } from '../src/persona/qq-session.js';
 import * as wakePolicy from '../src/wake-policy.js';
 import * as groupPolicy from '../src/group-policy.js';
@@ -302,7 +302,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,
-    applyPersonaInjectLimit, createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, PERSONA_INJECT_MAX_CHARS_DEFAULT,
+    applyPersonaInjectLimit, createPersonaPrompt, isCjkLikeChar, PERSONA_INJECT_MAX_CHARS_DEFAULT,
     groupAllowed, groupPresetName, probeQqPersona,
     ...dshHealth,
     synthesizeToFile,

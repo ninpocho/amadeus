@@ -6,9 +6,9 @@ assert.equal(personaSceneFromKey('private:123'), 'qq-private');
 assert.equal(personaSceneFromKey(''), '');
 
 const core = '## 性格\n通用人格\n\n## 长期设定\n共同正文';
-const identity = '你是小咪，你的主人是雨雨。';
+const identity = '你是小咪。';
 const group = composePersonaPrompt({ core, identity, scene: '群聊补充', sceneId: 'qq-group' });
-assert.match(group, /你的主人是雨雨/);
+assert.match(group, /你是小咪/);
 assert.match(group, /通用人格[\s\S]+共同正文[\s\S]+群聊补充/);
 const privatePrompt = composePersonaPrompt({ core, identity, scene: '私聊补充', sceneId: 'qq-private' });
 assert.match(privatePrompt, /通用人格[\s\S]+共同正文[\s\S]+私聊补充/);

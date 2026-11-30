@@ -5,7 +5,7 @@ import {
   normalizeAdmin, projectAdminSave, resolveAdminUpdate,
 } from '../src/admin-identity.js';
 
-const normalized = normalizeAdmin({ qq: ' 10001 ', displayName: ' 主人 ', legacyMode: true });
+const normalized = normalizeAdmin({ qq: ' 10001 ', displayName: ' 主人 ', unknownField: true });
 assert.deepEqual(normalized, { qq: '10001', displayName: '主人' });
 assert.equal(normalizeAdmin({ qq: 'abc' }).qq, '');
 assert.equal(normalizeAdmin({ qq: 0 }).qq, '');
@@ -18,15 +18,15 @@ assert.deepEqual(fromLegacy, { qq: '10001', displayName: '' });
 assert.deepEqual(adminFromSources({ unified: { admin: { qq: '' } }, qq: { ownerQQ: '10001' } }), {
   qq: '', displayName: '',
 });
-assert.deepEqual(adminFromQqConfig({ ownerQQ: '10001', admin: { qq: '111111', legacyMode: true } }), {
+assert.deepEqual(adminFromQqConfig({ ownerQQ: '10001', admin: { qq: '111111', unknownField: true } }), {
   qq: '111111', displayName: '',
 });
 assert.equal(adminFromSources({ unified: {}, qq: { admin: { qq: '10001', displayName: '小语' } } }).displayName, '小语');
 
-const current = normalizeAdmin({ qq: '10001', displayName: '主人', legacyMode: true });
+const current = normalizeAdmin({ qq: '10001', displayName: '主人', unknownField: true });
 const cardWins = resolveAdminUpdate({
   current,
-  incomingAdmin: { qq: '100001', displayName: '新称呼', legacyMode: true },
+  incomingAdmin: { qq: '100001', displayName: '新称呼', unknownField: true },
   incomingQqOwner: '999999',
 });
 assert.deepEqual(cardWins.admin, { qq: '100001', displayName: '新称呼' });
@@ -51,7 +51,7 @@ assert.equal(projected.qq.consolePort, 3100);
 const edited = projectAdminSave({
   current,
   qq: { ownerQQ: '10001' },
-  unified: { admin: { qq: '100001', displayName: '新称呼', legacyMode: true } },
+  unified: { admin: { qq: '100001', displayName: '新称呼', unknownField: true } },
 });
 assert.equal(edited.qq.ownerQQ, '100001');
 assert.deepEqual(edited.qq.admin, { qq: '100001', displayName: '新称呼' });

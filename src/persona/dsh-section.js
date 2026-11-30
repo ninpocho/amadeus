@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { QQ_PERSONA_SECTION, qqPersonaBinding, record } from './qq-session.js';
-import { applyPersonaInjectLimit, createPersonaPrompt, personaIdentityInputs, PERSONA_INJECT_MAX_CHARS_DEFAULT } from './prompt.js';
+import { applyPersonaInjectLimit, createPersonaPrompt, PERSONA_INJECT_MAX_CHARS_DEFAULT } from './prompt.js';
 function readJson(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 }
-export function createQqPersonaSection({ root, stateDir, activePersonaFile, readScene, getOwnerName, getNickname, log, }) {
+export function createQqPersonaSection({ root, stateDir, activePersonaFile, readScene, getNickname, log, }) {
     const configFile = path.join(root, 'config.json');
     const sessionsFile = path.join(stateDir, 'sessions.json');
     let registered = false;
@@ -14,7 +14,7 @@ export function createQqPersonaSection({ root, stateDir, activePersonaFile, read
     const prompt = createPersonaPrompt({
         activePersonaFile,
         readScene,
-        getIdentity: () => personaIdentityInputs(getOwnerName(renderConfig), getNickname()),
+        getNickname,
         getMaxChars: () => applyPersonaInjectLimit(record(renderConfig.persona)?.maxInjectChars ?? PERSONA_INJECT_MAX_CHARS_DEFAULT),
     });
     function resolve(sessionId, preset) {

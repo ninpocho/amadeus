@@ -8,10 +8,7 @@ export function applyPersonaInjectLimit(value) {
         return PERSONA_INJECT_MAX_CHARS_DEFAULT;
     return Math.min(20000, Math.max(1000, Math.round(limit)));
 }
-export function personaIdentityInputs(owner, nickname) {
-    return { owner: owner.trim() || '主人', fallbackName: nickname.trim() || '这个角色' };
-}
-export function createPersonaPrompt({ activePersonaFile, readScene, getIdentity, getMaxChars, }) {
+export function createPersonaPrompt({ activePersonaFile, readScene, getNickname, getMaxChars, }) {
     let personaCache = { key: '', raw: '' };
     // 原始人格卡（按 mtime 缓存，不截断）。
     function personaRawContent() {
@@ -40,9 +37,8 @@ export function createPersonaPrompt({ activePersonaFile, readScene, getIdentity,
             return '';
         const sceneId = personaSceneFromKey(key);
         const scene = sceneId ? readScene(sceneId) : '';
-        const { owner, fallbackName } = getIdentity();
-        const name = personaNameFromCard(core, fallbackName);
-        const identity = buildPersonaIdentity({ name, owner });
+        const name = personaNameFromCard(core, getNickname());
+        const identity = buildPersonaIdentity(name);
         return composePersonaPrompt({ core, scene, identity, maxChars: getMaxChars(), sceneId });
     }
     return {

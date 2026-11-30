@@ -5,7 +5,7 @@ import { composePersonaPrompt, personaSceneFromKey, type PersonaScene } from './
 type PersonaPromptDependencies = {
   activePersonaFile: () => string;
   readScene: (scene: PersonaScene) => string;
-  getIdentity: () => { owner: string; fallbackName: string };
+  getNickname: () => string;
   getMaxChars: () => number;
 };
 
@@ -17,12 +17,8 @@ export function applyPersonaInjectLimit(value: unknown) {
   return Math.min(20000, Math.max(1000, Math.round(limit)));
 }
 
-export function personaIdentityInputs(owner: string, nickname: string) {
-  return { owner: owner.trim() || '主人', fallbackName: nickname.trim() || '这个角色' };
-}
-
 export function createPersonaPrompt({
-  activePersonaFile, readScene, getIdentity, getMaxChars,
+  activePersonaFile, readScene, getNickname, getMaxChars,
 }: PersonaPromptDependencies) {
   let personaCache = { key: '', raw: '' };
   // 原始人格卡（按 mtime 缓存，不截断）。
@@ -49,9 +45,8 @@ export function createPersonaPrompt({
     if (!core.trim()) return '';
     const sceneId = personaSceneFromKey(key);
     const scene = sceneId ? readScene(sceneId) : '';
-    const { owner, fallbackName } = getIdentity();
-    const name = personaNameFromCard(core, fallbackName);
-    const identity = buildPersonaIdentity({ name, owner });
+    const name = personaNameFromCard(core, getNickname());
+    const identity = buildPersonaIdentity(name);
     return composePersonaPrompt({ core, scene, identity, maxChars: getMaxChars(), sceneId });
   }
 

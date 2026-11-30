@@ -91,7 +91,7 @@ bridge 侧：
   不需要凭证……」，群聊版本只说明发送者是主人，不写"不需要确认"。
 - 通用路径额外注入 `conversationIdentityLineV2(key)`（`【当前会话】QQ 私聊｜private:xxx`），
   和 reserved2 唤醒块对齐；reserved2 的 `currentLine` 也带上同一个 tag。
-- 身份底座不写 QQ 号，把绑定关系交给随消息下发的运行时标识。
+- 桥接比对 QQ 事件的 `user_id` 与配置的 `ownerQQ`，并把判断结果附在消息上。管理员设置中的称呼随主人发来的消息提供。
 
 验证：`test-admin-prompt-wiring` / `test-conversation-mode` / `test-memory-sharing` 通过，
 `npm run test:audit` 155/155。真机待用户复测（发一条私聊看回复是否认主人）。

@@ -105,7 +105,7 @@ import {
   activeMemoryPaths, activePersonaFile, characterPaths, readCurrentCharacter,
   readPersonaScene,
 } from './character-persona.js';
-import { createPersonaPrompt, isCjkLikeChar, personaIdentityInputs, PERSONA_INJECT_MAX_CHARS_DEFAULT } from './persona/prompt.js';
+import { createPersonaPrompt, isCjkLikeChar, PERSONA_INJECT_MAX_CHARS_DEFAULT } from './persona/prompt.js';
 import { groupAllowed, groupPresetName, probeQqPersona } from './persona/qq-session.js';
 import { isHardDirectWakeReason, hasStrictDirectUnread } from './wake-policy.js';
 import { DEFAULT_GROUP_POLICY, normalizeGroupPolicy, groupTier } from './group-policy.js';
@@ -263,8 +263,7 @@ let personaInjectMaxChars = PERSONA_INJECT_MAX_CHARS_DEFAULT;
 //   人格提示词 = 当前角色主卡和会话场景，规定 AI 是谁、什么性格（人设与语气）
 // 仿真层改完需要重启 DSH 才生效（preset 由 DSH 在会话创建时装配）；
 // 人格层由 DSH 在组装 system prompt 时读取当前角色。
-// 两代仿真各自有独立的预设提示词：一代 qq-chat（空格分条 / [SILENT]），
-// 二代 qq-chat-v2（一切皆工具）。控制台可分别查看与修改。
+// 控制台可分别查看和修改 qq-chat 与 qq-chat-v2 的仿真提示词。
 const PRESET_NAMES = { v1: 'qq-chat', v2: 'qq-chat-v2' };
 const PRESET_BACKUP_DIR = path.join(STATE_DIR, 'preset-backups');
 const PRESET_BACKUP_KEEP = 10;
@@ -1923,12 +1922,9 @@ async function main() {
   /**
    * 回合形态（2026-11-04）：
    *   human   = 现在这样：常驻 agent、有工具、有主动性（默认）
-   *   machine = AstrBot 那套：一次唤醒一次请求，文本由桥接自动转发，不做工具循环
+   *   machine = 使用机器模式预设，关闭后台自动任务
    *
-   * 机器模式不是"另一套代码"，而是三个开关同时拨过去：
-   *   · preset 换成自动转发的 `qq-chat`（那个 preset 里模型被禁止调用发送工具）；
-   *   · 会话寿命 = 1 轮（用完就换，绝不累积历史）；
-   *   · 后台自动任务全停（目的/主动检查/黑话）。
+   * 机器模式的群聊默认使用 `qq-chat`，通过发送工具发言。
    */
   function engineMode() {
     return cfg.socialV2?.engine?.mode === 'machine' ? 'machine' : 'human';
@@ -1961,7 +1957,7 @@ async function main() {
       if (!chosen) log('⚠️ 主人私聊 preset 不可用，将按 DSH 默认 preset 建会话');
       return chosen || undefined;
     }
-    // 机器模式：换成"文本自动转发"的预设，模型不再持有发送工具。
+    // 机器模式使用独立配置的群聊预设。
     if (mode === 'group' && engineMode() === 'machine') {
       const lite = resolvePresetName(groupPresetName(cfg), { strict: true });
       if (!lite) {
@@ -8950,8 +8946,8 @@ async function main() {
     // 正文已经最终成型（wake 分支会重建），此时再贴交接与形态说明才不会被覆盖。
     {
       const shapeNotes = [];
-      if (engineMode() === 'machine') {
-        shapeNotes.push('【机器模式】你这一轮的**最后一条文本会被桥接直接发到 QQ**；不要调用任何发送类工具（qq_send_message / qq_send_group_message / qq_reply / qq_send_burst）。需要看更多消息就用快照或读工具，然后直接写你要说的话。');
+      if (conversationChannel(key) === 'group' && engineMode() === 'machine') {
+        shapeNotes.push('【机器模式】群聊发言请用 qq_send_message，并传入当前会话的 key 和 token。回合末尾的文本不会自动发送到 QQ。处理完当前消息后结束回合。');
       }
       if (cfg.socialV2?.wait?.mode === 'bridge') {
         shapeNotes.push('【桥接等待】不要调用 qq_wait_for_messages 等我：说完直接结束回合。有新消息由桥接负责再叫醒你。');
@@ -9216,9 +9212,7 @@ async function main() {
   /**
    * 「这一条是主人本人发的」——每条主人消息都带，避免模型靠猜。
    *
-   * 为什么需要：群名片/昵称可以是任何东西（本机实测是个带 bidi 控制符的怪名字），
-   * 身份底座又只有名字没有绑定关系，模型只能靠自己"推断"眼前这人是不是主人；
-   * 人格里的警惕性一高，就会开始索要凭证、认暗号。身份是运行时事实，不该让它推理。
+   * 昵称可变且可能重名，桥接用 QQ 事件里的发送者账号判定身份。
    */
   function ownerPresenceTag(kind, isOwner) {
     if (!isOwner) return '';
@@ -9250,10 +9244,7 @@ async function main() {
 
   const personaPrompt = createPersonaPrompt({
     activePersonaFile, readScene: readPersonaScene,
-    getIdentity() {
-      // 人格身份只使用主人称呼，QQ 号随发言者按通道组装。
-      return personaIdentityInputs(adminIdentity().displayName, selfDisplayName);
-    },
+    getNickname: () => selfDisplayName,
     getMaxChars: () => personaInjectMaxChars,
   });
 

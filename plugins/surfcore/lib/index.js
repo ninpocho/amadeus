@@ -62,7 +62,7 @@ import { createGateEventStore } from '../../../src/gate-events.js';
 import { normalizeAllowlist } from '../../../src/allowlist.js';
 import { createUpdatesService, resumePendingApply } from './updates.js';
 import {
-  adminFromQqConfig, adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
+  adminFromSources, adminSummary, normalizeAdmin, projectAdminSave,
 } from '../../../src/admin-identity.js';
 import {
   applyMemoryCardAction, compactMemoryCardNow, fullMemoryCardSnapshot, memoryCardIdle, memoryCardSnapshot,
@@ -499,7 +499,6 @@ export function apply(ctx) {
     stateDir: QQ_STATE_DIR(),
     activePersonaFile,
     readScene: readPersonaScene,
-    getOwnerName: config => adminFromQqConfig(config).displayName,
     getNickname: () => readQqSelfIdentity(QQ_STATE_DIR()).nickname,
     log: pluginLog,
   });

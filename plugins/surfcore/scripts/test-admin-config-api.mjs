@@ -150,7 +150,7 @@ try {
     qq: { ...readJson(qqConfigFile), sendDelayMs: 321 },
     unified: {
       version: 1,
-      admin: { qq: '100001', displayName: '新称呼', legacyMode: true },
+      admin: { qq: '100001', displayName: '新称呼', unknownField: true },
     },
   });
   assert.equal(edited.status, 200);
@@ -164,13 +164,13 @@ try {
   // 4) 已有未知字段无效，保存结果只保留管理员身份。
   for (const file of [qqConfigFile, unifiedFile]) {
     const stored = readJson(file);
-    fs.writeFileSync(file, JSON.stringify({ ...stored, admin: { ...stored.admin, legacyMode: true } }));
+    fs.writeFileSync(file, JSON.stringify({ ...stored, admin: { ...stored.admin, unknownField: true } }));
   }
   const loaded = await invoke('GET', '/config');
   assert.equal(loaded.status, 200);
   assert.deepEqual(loaded.data.qq.admin, savedAdmin);
   assert.deepEqual(loaded.data.unified.admin, savedAdmin);
-  assert.equal(readJson(qqConfigFile).admin.legacyMode, true);
+  assert.equal(readJson(qqConfigFile).admin.unknownField, true);
   const saved = await invoke('POST', '/config', {
     qq: readJson(qqConfigFile),
     unified: readJson(unifiedFile),

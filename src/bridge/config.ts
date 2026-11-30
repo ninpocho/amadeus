@@ -111,7 +111,7 @@ const SOCIAL_V2_SECTIONS = {
   // 回合形态与成本策略（2026-11-04）
   engine: {
     mode: 'human',            // human = 常驻 agent；machine = 一次唤醒一次请求（AstrBot 式）
-    machinePreset: 'qq-chat'  // 机器模式用的预设：文本自动转发、禁止调用发送工具
+    machinePreset: 'qq-chat'
   },
   cost: {
     peakOffload: true         // 峰时（价格 ×2）把后台任务顺延到谷时

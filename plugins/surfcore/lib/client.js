@@ -693,11 +693,11 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
           h("label", { className: "qbw-admin-field" },
             h("span", null, "怎么称呼 TA"),
             h("input", {
-              className: "qbw-input", placeholder: "留空就用 QQ 昵称",
+              className: "qbw-input", placeholder: "留空称为「主人」",
               value: value.displayName ?? "",
               onChange: (e) => set("displayName", e.target.value),
             }),
-            h("small", null, "人格卡和提示词里都用这个称呼"))),
+            h("small", null, "收到这个 QQ 发来的消息时使用"))),
         blockedPrivate
           ? h("div", { className: "qbw-warnbox" }, "⚠️ 管理员 QQ 不在私聊白名单 allow.private 里：私聊会被拦截（白名单为空时也没人放行）。去下面的「QQ 白名单」把 TA 加进去。")
           : null,
@@ -1072,8 +1072,8 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.wake.maxWakePerHour", "每小时最多唤醒", "", "number", { min: 0 }),
         F("socialV2.wake.backlogMaxSessions", "启动补唤醒最多会话数", "backlog 冷启动最贵；默认 3，避免重启后一次叫醒太多会话", "number", { min: 1, max: 20 }),
       ]},
-      { group: "二代 · 回合形态与成本", note: "机器模式=一次唤醒一次请求（文本自动转发、不做工具循环）；峰时顺延=价格 ×2 的时段只做硬触发，后台任务推到谷时", fields: [
-        F("socialV2.engine.mode", "回合形态", "human=现在这样（常驻 agent、有工具、有主动性）；machine=AstrBot 式：一次唤醒一次请求，文本由桥接自动转发，后台任务全停", "select", { options: [["human", "人类模式（agent）"], ["machine", "机器模式（一问一答）"]] }),
+      { group: "二代 · 回合形态与成本", note: "两种模式都通过发送工具在群聊发言。峰时顺延会把后台任务推到谷时。", fields: [
+        F("socialV2.engine.mode", "回合形态", "人类模式默认用 qq-chat-v2。机器模式默认用 qq-chat，并关闭后台自动任务。", "select", { options: [["human", "人类模式"], ["machine", "机器模式"]] }),
         F("socialV2.cost.peakOffload", "峰时顺延后台任务", "默认开：9-12、14-18 点（价格 ×2）不跑背景任务，也不概率唤醒", "switch"),
         F("socialV2.wait.mode", "等待方式", "model=模型在回合里调 qq_wait_for_messages 等；bridge=模型说完就结束回合，有新消息由桥接再叫醒（更省）", "select", { options: [["model", "模型等（现状）"], ["bridge", "桥接等（省 token）"]] }),
       ]},
@@ -2917,7 +2917,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       ["唤醒合并窗口", "被 @/叫名字 3 秒、私聊 4 秒、群聊 6 秒；调大更省，但回应更慢", "QQ 页 · 唤醒与收尾"],
       ["唤醒上下文最大字符", "默认 6000；调小只带更少的未读", "QQ 页 · 等待与上下文"],
       ["工具面开关", "关掉用不到的工具：每关一个，每次请求都少付一段说明", "QQ 页 · 二代 · 工具开关"],
-      ["回合形态", "机器模式=一次唤醒一次请求、不做工具循环，最省", "QQ 页 · 回合形态与成本"],
+      ["回合形态", "机器模式关闭后台自动任务", "QQ 页 · 回合形态与成本"],
       ["峰时顺延", "价格 ×2 的时段不跑后台任务", "QQ 页 · 回合形态与成本"],
       ["本地唤醒判断", "免费漏斗：垃圾消息/刚回过/醒太勤不唤醒", "QQ 页 · 唤醒与收尾"],
       ["主动搭话 / 目的机制", "频率和每日上限直接决定钱包；不需要就关", "目的页"],

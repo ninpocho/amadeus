@@ -14,7 +14,7 @@
 - `snowluma`是主力手：读消息、发消息、等待、查阅入站媒体、语音、记忆。
 - `snowluma-host`（1 个）是探活手：只问 SnowLuma 在不在，**没有启停能力**（EULA）。
 - `web-search-safe`（2 个）是外部信息手：只读搜索与抓取，带 SSRF 防护。
-- preset 决定"她是谁、在哪说话"：`qq-chat`（旧版自动转发 / 黑话学习会话）与 `qq-chat-v2`（白名单群通道）。
+- `qq-chat` 默认用于机器模式，也可用于黑话学习会话。`qq-chat-v2` 是白名单群的默认预设。
 
 ---
 
@@ -156,20 +156,12 @@
 | | `qq-chat`（order 10） | `qq-chat-v2`（order 11） |
 | --- | --- | --- |
 | 用在哪 | 黑话学习会话 / 机器模式（`socialV2.engine.mode=machine`） | 白名单群通道 |
-| 文本输出 | **就是消息**（桥接直接发） | **只是思考**，发言必须调工具 |
-| 分条 | 按空格分句 | 用 `qq_send_message` 的数组 |
-| 唤醒 | 桥接按概率/关键词唤醒 | 主人点名、普通成员点名和群参与概率 |
+| 群聊发言 | 用发送工具 | 用发送工具 |
+| 分条 | 用 `qq_send_message` 的数组 | 用 `qq_send_message` 的数组 |
 | 工具面 | 同样挂 `qq-tool-restrict` + QQ MCP | 同 |
-| 人格 | `agent.cordis.yml` 的 `persona.prefix`（约 9 个 plugin 行 + 人格段） | 同结构 + 二代协议/工具规则 |
+| 人格 | DSH 从当前角色包注入 | DSH 从当前角色包注入 |
 
-**共同点**：两个 preset 都是"一条 `@deepseek-ai/dsh-agent-preset` 行"，人格正文与工具面都写在
-`dsh/agent-presets/<name>/agent.cordis.yml` 里，由生成器转成 bundle patch。
-
-**差异要点（改之前先想清楚）**：
-
-- 二代**不自动转发文本**。如果工具没挂上，模型会"说了话但群里没反应"——这是最常见的误配症状。
-- 一代的 `[SILENT]` 是潜水信号；二代没有这个约定（用 `mark_read` + `set_wake_config` 潜水）。
-- 二代有 `qq_close_conversation`；一代没有（一代靠状态机自行退场）。
+两个 preset 的群聊回合末尾文本都只用于内部记录。发送成功或无需发言时，模型可以直接结束回合。生成器把 `dsh/agent-presets/<name>/agent.cordis.yml` 的规则和工具配置转成 bundle patch。
 
 ---
 

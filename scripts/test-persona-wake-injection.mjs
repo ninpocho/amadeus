@@ -13,6 +13,7 @@ const ownerKey = 'private:123';
 let activeCard;
 let rejectPersonaWrite = false;
 const layered = await bridgeHarness({
+  config: { admin: { displayName: '测试主人称呼' } },
   savedState: { sessions: {}, groupPersonaSessions: { [group]: 'obsolete' } },
   files: {
     'fixtures/persona.md': '# 角色包\n角色包核心\n\n## 回复示例\n好呀 行吧',
@@ -47,7 +48,6 @@ try {
     root: layered.temp, stateDir,
     activePersonaFile: () => activeCard,
     readScene: scene => `场景 ${scene}`,
-    getOwnerName: () => '',
     getNickname: () => '',
     log() {},
   });
@@ -89,7 +89,7 @@ try {
   assert.match(systemPersona, /你是角色包/);
   assert.match(systemPersona, /好呀 行吧/);
   assert.match(systemPersona, /场景 qq-group/);
-  assert.doesNotMatch(systemPersona, /场景 qq-private/);
+  assert.doesNotMatch(systemPersona, /场景 qq-private|测试主人称呼|你的主人是/);
   assert.equal(section.text(assemblyFor('fixture-1', 'standard')), '');
   assert.equal(section.text(assemblyFor('ordinary-dsh', 'standard')), '');
 
@@ -107,7 +107,7 @@ try {
   const privateSystem = section.text(privateAssembly);
   assert.equal(privateSystem.match(/角色包核心/g)?.length, 1);
   assert.match(privateSystem, /场景 qq-private/);
-  assert.doesNotMatch(privateSystem, /场景 qq-group|历史记忆探针/);
+  assert.doesNotMatch(privateSystem, /场景 qq-group|历史记忆探针|测试主人称呼|你的主人是/);
   assert.equal(provider.health(privateSession, group).personaReady, false);
   hostAvailable = true;
   const probeStarted = Promise.withResolvers();
@@ -129,6 +129,7 @@ try {
   assert.doesNotMatch(secondOwner, /角色包核心|场景 qq-private/);
   assert.match(secondOwner, /历史记忆探针/);
   assert.match(firstOwner, /同一条私聊正文/);
+  assert.match(firstOwner, /【当前对话对象】[^\n]*测试主人称呼/);
   assert.match(secondOwner, /同一条私聊正文/);
   assert.match(thirdOwner, /稍后到达的私聊/);
   assert.doesNotMatch(thirdOwner, /角色包核心|场景 qq-private/);
