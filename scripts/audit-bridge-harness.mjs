@@ -202,6 +202,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     callUnary: async (method, params) => { calls.cancelled.push({ method, params }); return success({ accepted: true }); },
   };
   class FakeBot {
+    close(code, reason) { calls.closed = { code, reason }; }
     async sendPrivateMessage(id, text) { calls.sent.push({ kind: 'private', id, text }); }
     async sendGroupMessage(id, text) { calls.sent.push({ kind: 'group', id, text }); }
     async getImage({ file }) {
@@ -238,7 +239,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
-    buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
+    buildWakePromptV2, consumeWakeBatchV2, dispatchWakePrompt, socialV2, shutdown,
     ownerMessageLabel,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
     modeAllowed, handleDshEnvelope, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,

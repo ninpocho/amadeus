@@ -2,7 +2,6 @@ import type { Caller, Route } from './http.js';
 
 type SnapshotOptions = {
   include: string[];
-  afterSeq: number;
   caps: Record<'unread' | 'recent' | 'activeMembers' | 'textChars', string | null>;
 };
 
@@ -11,9 +10,8 @@ type Operations = {
   isSessionAllowed(key: string): boolean;
   v2ToolEnabled(flag: string): boolean;
   readSnapshot(key: string, options: SnapshotOptions): object;
-  readUnread(key: string, limit: number, afterSeq: number | null, agent: boolean): object;
-  readRecent(key: string, limit: number, offset: number, agent: boolean): object;
-  markRead(key: string, body: Record<string, unknown>, agent: boolean): { ok: boolean };
+  consumeUnread(key: string, limit?: number): object;
+  readRecent(key: string, limit: number, offset: number): object;
 };
 
 const success = (body: object) => ({ status: 200, body });
@@ -32,11 +30,11 @@ export function createMessageRoutes(ops: Operations) {
   }
 
   const callers = ['console', 'session'] as const;
-  type Read = (key: string, query: URLSearchParams, agent: boolean) => { status: number; body: object };
+  type Read = (key: string, query: URLSearchParams) => { status: number; body: object };
   function get(flag: string, tool: string, read: Read): Route {
     return { callers, handle({ caller, url }) {
       const key = (url.searchParams.get('key') ?? '').trim();
-      return checkAccess(key, caller, flag, tool) ?? read(key, url.searchParams, caller.kind === 'session');
+      return checkAccess(key, caller, flag, tool) ?? read(key, url.searchParams);
     } };
   }
 
@@ -44,29 +42,24 @@ export function createMessageRoutes(ops: Operations) {
     ['GET /api/socialV2/snapshot', get('getSnapshot', 'qq_get_context_snapshot', (key, query) =>
       success(ops.readSnapshot(key, {
         include: (query.get('include') ?? '').split(',').map(item => item.trim()).filter(Boolean),
-        afterSeq: Number(query.get('afterSeq')) || 0,
         caps: { unread: query.get('unreadLimit'), recent: query.get('recentLimit'),
           activeMembers: query.get('activeLimit'), textChars: query.get('textChars') },
       })))],
-    ['GET /api/socialV2/unread', get('getUnread', 'qq_get_unread_messages', (key, query, agent) => {
-      const raw = query.get('afterSeq');
-      const afterSeq = raw === null ? null : Number(raw);
-      if (raw !== null && (!/^\d+$/.test(raw) || !Number.isSafeInteger(afterSeq))) {
-        return error(400, 'afterSeq 必须是非负安全整数；从最早未读开始请传 0');
-      }
-      return success(ops.readUnread(key, limit(query, 30), afterSeq, agent));
-    })],
-    ['GET /api/socialV2/recent', get('getRecent', 'qq_get_recent_messages', (key, query, agent) =>
-      success(ops.readRecent(key, limit(query, 20), Math.max(0, Number(query.get('offset')) || 0), agent)))],
-    ['POST /api/socialV2/mark-read', {
+    ['GET /api/socialV2/recent', get('getRecent', 'qq_get_recent_messages', (key, query) =>
+      success(ops.readRecent(key, limit(query, 20), Math.max(0, Number(query.get('offset')) || 0))))],
+    ['POST /api/socialV2/unread', {
       callers,
       async handle({ caller, readBody }) {
         const body = await readBody();
-        const key = String(body.key ?? '').trim();
-        const denied = checkAccess(key, caller, 'markRead', 'qq_mark_read');
+        const key = typeof body.key === 'string' ? body.key.trim() : '';
+        const denied = checkAccess(key, caller, 'getUnread', 'qq_read');
         if (denied) return denied;
-        const result = ops.markRead(key, body, caller.kind === 'session');
-        return { status: result.ok ? 200 : 400, body: result };
+        const requested = body.limit;
+        if (requested !== undefined && (typeof requested !== 'number' ||
+          !Number.isSafeInteger(requested) || requested < 1 || requested > 100)) {
+          return error(400, 'limit 必须是 1 到 100 的整数');
+        }
+        return success(ops.consumeUnread(key, requested));
       },
     }],
   ]);

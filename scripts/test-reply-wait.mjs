@@ -80,12 +80,12 @@ test('a message between snapshot and wait is returned without duplicate snapshot
   assert.equal(result.data.arrived, true);
   assert.equal(result.data.quiet, true);
   assert.deepEqual(result.data.newMessages.map(m => m.seq), [2]);
-  assert.equal(result.data.readThroughSeq, 2);
-  assert.equal(st.unread.length, 2, 'visibility never acknowledges messages');
+  assert.equal(result.data.unreadCount, 0);
+  assert.equal(st.unread.length, 0);
 }));
 
 test('messages 等待要交回「本轮开始后、wait 之前」到的消息，而不是等下一轮再投', () => fixture(async ({ h, key, st, request, append }) => {
-  // 本轮 snapshot 里已有一条（模型看过、水位=1），并标记本回合正在进行
+  // 模拟唤醒已交付第一条且当前回合正在进行。
   await h.ensureSession(key);
   append('snapshot message');
   await h.dispatchWakePrompt(key, 'question');
@@ -97,31 +97,21 @@ test('messages 等待要交回「本轮开始后、wait 之前」到的消息，
   assert.equal(result.data.arrived, true, '本轮期间到的消息必须立刻交给当前回合');
   assert.ok(Date.now() - started < 600, `wait 不该干等到超时（实际 ${result.data.waitedMs}ms）`);
   assert.deepEqual(result.data.newMessages.map((m) => m.seq), [2], '只补未看过的第 2 条');
-  assert.equal(result.data.readThroughSeq, 2);
+  assert.equal(result.data.unreadCount, 0);
 }));
 
-test('工具返回要带 unseenCount/unreadNotice，提醒模型本轮还有没看的消息', () => fixture(async ({ h, key, st, request, get, append }) => {
-  await h.ensureSession(key);
-  append('snapshot message');
-  await h.dispatchWakePrompt(key, 'question');
-  h.turnTracker.handleEvent(h.state.sessions[key], { type: 'turn/start', data: { turn: 1 } });
-  await request('unread'); // 模型看过第 1 条
-  append('arrived while running'); // 本轮期间到达，未看
-  const state = await get('state');
-  assert.equal(state.data.unseenCount, 1, 'state 要给出本轮没看过的条数');
-  assert.ok(/qq_wait_for_messages/.test(String(state.data.unreadNotice)), '提示模型可以现在就调 wait');
-  // wait 取走后，未看提醒应消失（但消息仍留在 unread，直到 mark_read）
-  const w = await request('wait', { purpose: 'messages', timeoutMs: 800, minNewMessages: 1, quietMs: 10 });
-  assert.deepEqual(w.data.newMessages.map((m) => m.seq), [2]);
-  const after = await get('state');
-  assert.equal(after.data.unseenCount, undefined, '看过之后不再提示');
-  const recent = await get('recent');
-  assert.ok((recent.data.messages ?? []).some((m) => m.seq === 2), 'recent 也能看到本轮期间到的消息');
+test('state shows remaining queue depth while history retains delivered messages', () => fixture(async ({ request, get, append }) => {
+  append('queued message');
+  assert.equal((await get('state')).data.unreadCount, 1);
+  const waited = await request('wait', { timeoutMs: 800, quietMs: 10 });
+  assert.deepEqual(waited.data.newMessages.map(message => message.seq), [1]);
+  assert.equal((await get('state')).data.unreadCount, 0);
+  assert.deepEqual((await get('recent')).data.messages.map(message => message.seq), [1]);
 }));
 
 test('each supplement restarts quiet from its actual arrival, and appears exactly once', () => fixture(async ({ st, request, append }) => {
   append('first');
-  await request('unread');
+  await request('unread', {});
   st.lastIncomingAt = Date.now();
   const timers = [setTimeout(() => append('second'), 120), setTimeout(() => append('third'), 240)];
   try {
@@ -129,13 +119,13 @@ test('each supplement restarts quiet from its actual arrival, and appears exactl
     assert.equal(result.data.quiet, true);
     assert.ok(result.data.waitedMs >= 500 && result.data.waitedMs < 1200);
     assert.deepEqual(result.data.newMessages.map(m => m.seq), [2, 3]);
-    assert.equal(result.data.readThroughSeq, 3);
+    assert.equal(result.data.unreadCount, 0);
   } finally { timers.forEach(clearTimeout); }
 }));
 
 test('reply timeout is a hard budget and cannot grant sleep observation, even with a long requested budget', () => fixture(async ({ h, st, request, append }) => {
   append('first');
-  await request('unread');
+  await request('unread', {});
   const timer = setTimeout(() => append('supplement near deadline'), 220);
   try {
     const result = await request('wait', { purpose: 'reply', timeoutMs: 300, quietMs: 600 });
@@ -148,7 +138,7 @@ test('reply timeout is a hard budget and cannot grant sleep observation, even wi
 
 test('ordinary and omitted purpose keep waiting for future messages', () => fixture(async ({ st, request, append }) => {
   append('already known');
-  await request('unread');
+  await request('unread', {});
   st.lastIncomingAt = Date.now() - 10000;
   for (const purpose of [undefined, 'messages']) {
     const result = await request('wait', { purpose, timeoutMs: 600, quietMs: 100 });
@@ -165,7 +155,7 @@ test('reply mode rejects a session permission change during its remaining quiet 
   try {
     const result = await request('wait', { purpose: 'reply', timeoutMs: 1000, quietMs: 300 });
     assert.equal(result.status, 403);
-    assert.equal(st.modelSeenSeqs.size, 0);
+    assert.equal(st.unread.length, 1);
   } finally { clearTimeout(timer); }
 }));
 
@@ -175,9 +165,8 @@ test('reply mode cannot expose historical messages when both history tools are d
   append('hidden historical message');
   st.lastIncomingAt = Date.now() - 10000;
   const result = await request('wait', { purpose: 'reply', timeoutMs: 1000, quietMs: 100 });
-  assert.equal(result.status, 200);
-  assert.deepEqual(result.data.newMessages, []);
-  assert.equal(result.data.readThroughSeq, 0);
+  assert.equal(result.status, 403);
+  assert.equal(st.unread.length, 1);
 }));
 
 test('invalid purpose is rejected without authorizing history or observation', () => fixture(async ({ st, request, append }) => {
@@ -186,42 +175,20 @@ test('invalid purpose is rejected without authorizing history or observation', (
     const result = await request('wait', { purpose, timeoutMs: 1000, quietMs: 100 });
     assert.equal(result.status, 400);
   }
-  assert.equal(st.modelSeenSeqs.size, 0);
   assert.equal(st.unread.length, 1);
 }));
 
-test('each reply-wait buffer obeys its own tool switch, never the other one', () => fixture(async ({ h, st, request, get, append }) => {
-  h.cfg.socialV2.context.recentLimit = 5;
-  h.cfg.socialV2.context.unreadLimit = 30;
-  for (let i = 1; i <= 3; i++) append(`m${i}`);
-  const read = await get('unread', '&limit=30');
-  assert.equal(read.data.readThroughSeq, 3);
-
-  // getRecent off. Only getUnread may feed the reply path. A message that arrived
-  // after the model's last read is exactly what this purpose exists to surface, but
-  // the buffer the closed switch governs must stay out of it.
+test('reply wait uses the queue permission independently of history access', () => fixture(async ({ h, st, request, append }) => {
   h.cfg.socialV2.tools.getRecent = false;
-  append('arrived after the last read');
+  append('available via the queue');
   st.lastIncomingAt = Date.now() - 10000;
-  const r1 = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100 });
-  assert.deepEqual(r1.data.newMessages.map((m) => m.seq), [4], 'the enabled getUnread still reports the arrival');
-  assert.equal(r1.data.readThroughSeq, 4);
-  assert.equal(JSON.stringify(st.unread.map((m) => m.seq)), '[1,2,3,4]', `a reply wait never consumes unread; got ${JSON.stringify(st.unread.map((m) => m.seq))}`);
+  const first = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100 });
+  assert.deepEqual(first.data.newMessages.map(message => message.seq), [1]);
 
-  // getUnread off: the enabled getRecent still carries arrivals, and the unread
-  // buffer must not be the one answering.
   h.cfg.socialV2.tools.getRecent = true;
   h.cfg.socialV2.tools.getUnread = false;
-  append('while getUnread is closed');
-  st.lastIncomingAt = Date.now() - 10000;
-  const r2 = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100 });
-  assert.deepEqual(r2.data.newMessages.map((m) => m.seq), [5]);
-
-  // Both switches off: nothing may be exposed or authorised, whatever is buffered.
-  h.cfg.socialV2.tools.getRecent = false;
-  append('while everything is closed');
-  st.lastIncomingAt = Date.now() - 10000;
-  const r3 = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100 });
-  assert.deepEqual(r3.data.newMessages, []);
-  assert.equal(r3.data.readThroughSeq, 5, 'a message nobody was allowed to see may not advance the watermark');
+  append('queue access disabled');
+  const denied = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100 });
+  assert.equal(denied.status, 403);
+  assert.equal(st.unread.length, 1);
 }));

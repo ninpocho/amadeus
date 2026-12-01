@@ -4,7 +4,7 @@ import type { CompletedTurn } from './turn-tracker.js';
 type Operations = {
   recordPurpose(sessionId: string, turn: CompletedTurn): void;
   consumeSilentTurn(sessionId: string): boolean;
-  finishWake(key: string): void;
+  finishWake(key: string, sessionId: string, turn: CompletedTurn): void;
   channel(key: string): 'group' | 'owner-private' | 'drop';
   shouldBlockSilentReply(key: string): boolean;
   errorForDisplay(key: string, message: string): string;
@@ -24,7 +24,7 @@ export function createTurnCompletion(ops: Operations) {
       ops.log(`摘要投喂 turn 结束，静默 (${key})`);
       return;
     }
-    ops.finishWake(key);
+    ops.finishWake(key, sessionId, turn);
     const channel = ops.channel(key);
     if (turn.reason.kind === 'error') {
       const message = ops.errorForDisplay(key, turn.reason.error?.message ?? '未知错误');

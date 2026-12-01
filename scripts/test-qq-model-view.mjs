@@ -94,7 +94,7 @@ test('self/owner flags, poke context and unknown extensions survive; only known 
 
 test('only messages/newMessages arrays are compacted; envelope fields and input remain intact', () => {
   const original = {
-    ok: true, readThroughSeq: 21, timeout: false, note: '',
+    ok: true, unreadCount: 21, timeout: false, note: '',
     config: { disabled: false, names: [] },
     messages: [shortMessage], newMessages: [shortMessage],
     info: shortMessage, recentMessages: [shortMessage],
@@ -114,13 +114,13 @@ test('only messages/newMessages arrays are compacted; envelope fields and input 
   assert.deepEqual(compact.config, original.config);
   assert.equal(compact.timeout, false);
   assert.equal(compact.note, '');
-  assert.equal(compact.readThroughSeq, 21);
+  assert.equal(compact.unreadCount, 21);
   assert.equal(serializeModelData(original), JSON.stringify(compact));
   assert.deepEqual(compactModelData({ messages: ['a', 'b'] }), { messages: ['a', 'b'] });
 });
 
 test('synthetic payload size comparison (characters, not measured token usage)', () => {
-  const sample = { ok: true, key: 'group:123', readThroughSeq: 40, messages: Array.from({ length: 40 }, (_, i) => ({
+  const sample = { ok: true, key: 'group:123', unreadCount: 40, messages: Array.from({ length: 40 }, (_, i) => ({
     ...shortMessage, seq: i + 1, messageId: String(1000 + i),
     text: `第${i + 1}条：晚上还在群里聊刚刚那个故事`,
     plain: `第${i + 1}条：晚上还在群里聊刚刚那个故事`,
@@ -133,14 +133,14 @@ test('synthetic payload size comparison (characters, not measured token usage)',
   console.log(`Synthetic 40-message payload: ${before} -> ${after} characters (${(after / before * 100).toFixed(1)}% remaining); minified-only=${minifiedOnly}. This is not a billing/token benchmark.`);
 });
 
-test('MCP validates/forwards read watermarks and wait purposes against an isolated local API', async () => {
+test('MCP validates/forwards queue reads and wait purposes against an isolated local API', async () => {
   const requests = [];
   const api = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
-    requests.push({ url: req.url, body: raw ? JSON.parse(raw) : null, token: req.headers['x-agent-token'] });
+    requests.push({ url: req.url, method: req.method, body: raw ? JSON.parse(raw) : null, token: req.headers['x-agent-token'] });
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, readThroughSeq: 21, messages: [shortMessage], accepted: raw ? JSON.parse(raw) : null }));
+    res.end(JSON.stringify({ ok: true, unreadCount: 21, messages: [shortMessage], accepted: raw ? JSON.parse(raw) : null }));
   });
   await new Promise((resolve, reject) => {
     api.once('error', reject);
@@ -167,12 +167,15 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
     const names = new Set(listed.tools.map(tool => tool.name));
     for (const name of ['qq_get_message_images', 'qq_get_forward_msg']) assert.ok(names.has(name), name);
     assert.ok([...names].every(name => !name.includes('sticker')));
-    for (const name of ['qq_mark_read']) {
-      const schema = listed.tools.find((tool) => tool.name === name).inputSchema;
-      assert.equal(schema.properties.throughSeq.type, 'integer');
-      assert.equal(schema.properties.throughSeq.minimum, 0);
-      assert.equal(schema.properties.throughSeq.maximum, Number.MAX_SAFE_INTEGER);
-      assert.equal(schema.required.includes('throughSeq'), false);
+    assert.equal(names.has('qq_mark_read'), false);
+    for (const name of ['qq_read', 'qq_get_unread_messages']) {
+      const schema = listed.tools.find(tool => tool.name === name).inputSchema;
+      assert.equal(schema.properties.limit.minimum, 1);
+      assert.equal(schema.properties.limit.maximum, 100);
+      assert.equal(schema.properties.afterSeq, undefined);
+    }
+    for (const name of ['qq_close_conversation', 'qq_reply_and_finish']) {
+      assert.equal(listed.tools.find(tool => tool.name === name).inputSchema.properties.throughSeq, undefined);
     }
     const waitSchema = listed.tools.find((tool) => tool.name === 'qq_wait_for_messages').inputSchema;
     assert.deepEqual(waitSchema.properties.purpose.enum, ['messages', 'reply']);
@@ -181,19 +184,21 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
     const read = await client.callTool({ name: 'qq_get_unread_messages', arguments: common });
     const readText = read.content.find((part) => part.type === 'text').text;
     const data = JSON.parse(readText);
-    assert.equal(data.readThroughSeq, 21);
+    assert.equal(data.unreadCount, 21);
     assert.equal('plain' in data.messages[0], false);
     assert.equal(readText, JSON.stringify(data));
 
-    await client.callTool({ name: 'qq_get_unread_messages', arguments: { ...common, afterSeq: 0, limit: 100 } });
-    assert.equal(new URL(requests.at(-1).url, 'http://fixture').searchParams.get('afterSeq'), '0');
-    await client.callTool({ name: 'qq_get_unread_messages', arguments: { ...common, afterSeq: 21 } });
-    assert.equal(new URL(requests.at(-1).url, 'http://fixture').searchParams.get('afterSeq'), '21');
-    for (const afterSeq of [-1, 1.5, '21', Number.MAX_SAFE_INTEGER + 1]) {
-      const before = requests.length;
-      const invalid = await client.callTool({ name: 'qq_get_unread_messages', arguments: { ...common, afterSeq } });
-      assert.equal(invalid.isError, true);
-      assert.equal(requests.length, before);
+    for (const name of ['qq_read', 'qq_get_unread_messages']) {
+      await client.callTool({ name, arguments: { ...common, limit: 2 } });
+      assert.deepEqual(requests.at(-1), {
+        url: '/api/socialV2/unread', method: 'POST', body: { key: common.key, limit: 2 }, token: common.token,
+      });
+      for (const limit of [0, 101, 1.5, '21']) {
+        const before = requests.length;
+        const invalid = await client.callTool({ name, arguments: { ...common, limit } });
+        assert.equal(invalid.isError, true);
+        assert.equal(requests.length, before);
+      }
     }
 
     // Omission preserves the old wait contract, while reply explicitly selects
@@ -217,20 +222,6 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
       assert.equal(requests.length, before, `invalid wait purpose ${purpose} must not reach the API`);
     }
 
-    await client.callTool({ name: 'qq_mark_read', arguments: { ...common, throughSeq: 21 } });
-    assert.equal(requests.at(-1).url, '/api/socialV2/mark-read');
-    assert.deepEqual(requests.at(-1).body, { key: common.key, throughSeq: 21 });
-    assert.equal(requests.at(-1).token, common.token);
-
-
-    for (const value of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '21']) {
-      const before = requests.length;
-      for (const name of ['qq_mark_read']) {
-        const invalid = await client.callTool({ name, arguments: { ...common, throughSeq: value } });
-        assert.equal(invalid.isError, true);
-      }
-      assert.equal(requests.length, before, `invalid throughSeq ${value} must not reach the API`);
-    }
   } finally {
     if (client) await client.close();
     api.closeAllConnections();

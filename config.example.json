@@ -156,7 +156,6 @@
       "getMyRecent": true,
       "getMessageDetail": true,
       "getActiveMembers": true,
-      "markRead": true,
       "closeConversation": true,
       "memory": true,
       "slangQuery": true,
@@ -272,9 +271,7 @@
       "contextWindow": 20,
       "inlineWakeMessages": true,
       "wakeMessageLimit": 12,
-      "wakeRecentLimit": 4,
-      "wakeMaxChars": 6000,
-      "wakeFoldOld": true
+      "wakeMaxChars": 6000
     },
     "history": {
       "enabled": true,

@@ -25,7 +25,7 @@ import { updateConfig, readJsonSafe, readConfigObject, atomicWriteJson, atomicWr
 import { NodeApiClient, unwrap, createTurnCollector } from './dsh-client.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 import { SENSITIVE_RE, SECRET_TOKEN_RE } from './sensitive.js';
-import { looksLikeUnfinished, selectWaitBatch } from './v2-wait.js';
+import { looksLikeUnfinished, takeMessageBatch } from './v2-wait.js';
 import { compactModelMessage } from './qq-model-view.js';
 import { parseInboundMessage, segmentsToText, sanitizeMediaSummary, extractMediaFromSegments } from './bridge/inbound-message.js';
 import { groupMessageWake, canDispatchGroupWake, newGroupActivity, noteGroupSpeech } from './conversation-policy/group-participation.js';
@@ -109,7 +109,7 @@ import { createPersonaPrompt, isCjkLikeChar, PERSONA_INJECT_MAX_CHARS_DEFAULT } 
 import { groupAllowed, groupPresetName, probeQqPersona } from './persona/qq-session.js';
 import { isHardDirectWakeReason, hasStrictDirectUnread } from './wake-policy.js';
 import { DEFAULT_GROUP_POLICY, normalizeGroupPolicy, groupTier } from './group-policy.js';
-import { buildContextSnapshot, DEFAULT_SNAPSHOT_CAPS } from './context-snapshot.js';
+import { buildContextSnapshot } from './context-snapshot.js';
 import { planClose } from './action-planner.js';
 import { dedupeSessionMappings } from './session-map.js';
 import { checkProfileMcp, presetMismatch } from './dsh-health.js';
@@ -612,9 +612,13 @@ const REJECT_WORDS = new Set(['拒绝', '不同意', '不允许', '驳回', 'no'
 // state/ 的 ACL 是否已收紧（hardenStateDirAcl 的结果；控制台「访问与安全」页会显示，
 // 未收紧时给出可复制的提权命令）。null = 还没跑/平台不适用。
 let stateDirHardened = null;
+let shutdownBridge;
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
 async function main() {
+  let shutdownPromise;
+  let shuttingDown = false;
+  let shutdownDeadline = 0;
   const configFile = path.join(ROOT, 'config.json');
   const cfg = loadConfig(configFile, { env: process.env, log });
   personaInjectMaxChars = cfg.persona.maxInjectChars;
@@ -2048,7 +2052,6 @@ async function main() {
       st.agentToken = crypto.randomBytes(24).toString('hex');
       tokenRedactor.remember(key, st.agentToken);
       st.bootstrapSent = false;
-      st.modelSeenSeqs = new Set();
     }
     try {
       saveState();
@@ -2865,47 +2868,29 @@ async function main() {
       activeMembers: options.caps.activeMembers ?? configured.activeMembers,
       textChars: options.caps.textChars ?? configured.textChars,
     };
-    const snapshot = buildContextSnapshot({
+    return buildContextSnapshot({
       key,
       st,
       groupName: groupProfile(key, st).name || '',
       include: options.include,
       caps,
-      afterSeq: options.afterSeq,
     });
-    return { ...snapshot, ...(unreadNoticeV2(st) || {}) };
   }
 
-  function readUnread(key, limit, afterSeq, agent) {
+  function consumeUnread(key, limit) {
     const st = getSocialV2State(key);
-    // Preserve the old tail read by default; cursor paging lets a backlog
-    // larger than one response be read completely, even outside recent.
-    const messages = afterSeq === null ? st.unread.slice(-limit)
-      : st.unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
-    const readThroughSeq = agent ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
-    return { ok: true, key, unreadCount: st.unread.length, messages, readThroughSeq, ...(unreadNoticeV2(st) || {}) };
+    const limits = waitBatchLimitsV2();
+    const messages = consumeMessageBatchV2(st, {
+      ...limits, maxMessages: Math.min(limit ?? limits.maxMessages, limits.maxMessages),
+    });
+    return { ok: true, key, messages, unreadCount: st.unread.length };
   }
 
-  function readRecent(key, limit, offset, agent) {
+  function readRecent(key, limit, offset) {
     const st = getSocialV2State(key);
     const start = Math.max(0, st.recentMessages.length - offset - limit);
     const end = Math.max(0, st.recentMessages.length - offset);
-    const messages = st.recentMessages.slice(start, end);
-    const readThroughSeq = agent ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
-    return { ok: true, key, messages, readThroughSeq, ...(unreadNoticeV2(st) || {}) };
-  }
-
-  function markRead(key, body, agent) {
-    const st = getSocialV2State(key);
-    // 注意：不带 throughSeq 的调用会清空全部未读，这是**有意保留的兼容语义**
-    // （旧 preset 与「没有水位」的收尾调用；见 acknowledgeMessagesV2 的注释与
-    // test-token-economy 的 legacy 用例）。当前 preset 会明确要求带上 readThroughSeq 水位。
-    const throughSeq = requestedReadThroughSeqV2(st, body, agent);
-    const markedCount = acknowledgeMessagesV2(st, throughSeq);
-    st.lastActionAt = Date.now();
-    saveSocialV2State();
-    log(`[会话] 控制台/工具标记 ${key} 未读已读：${markedCount} 条`);
-    return { ok: true, key, markedCount, unreadCount: st.unread.length, readThroughSeq: readThroughSeqV2(st) };
+    return { ok: true, key, messages: st.recentMessages.slice(start, end) };
   }
 
   function readAllowlist() {
@@ -2991,7 +2976,7 @@ async function main() {
     }
 
     const routes = new Map([
-      ...createMessageRoutes({ agentTokenOk, isSessionAllowed, v2ToolEnabled, readSnapshot, readUnread, readRecent, markRead }),
+      ...createMessageRoutes({ agentTokenOk, isSessionAllowed, v2ToolEnabled, readSnapshot, consumeUnread, readRecent }),
       ...createTextRoutes(sendToolText),
       ...createStatusRoutes(readAgentStatus, readConsoleStatus),
       ...createSessionRoutes({ listSessions, listPending, resetOwnerSession }),
@@ -3915,7 +3900,7 @@ async function main() {
             const stV2 = getSocialV2State(key);
             tokenLine = `【会话令牌】${stV2.agentToken}（调用二代状态/发送工具时请在参数中带上此令牌）\n\n`;
           }
-          const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${isGroup ? '当前是群聊：你的文本输出不会自动发送到 QQ；如果需要在群里发言，请使用发送工具（qq_send_message / qq_reply）。如果不需要发言，可以 qq_mark_read 收尾。' : '如果不需要在群里发言，请不要输出会发到 QQ 的内容。'}`;
+          const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${isGroup ? '当前是群聊：你的文本输出不会自动发送到 QQ；如果需要在群里发言，请使用发送工具（qq_send_message / qq_reply）。需要处理排队消息时用 qq_read。无需发言时直接结束本轮。' : '如果不需要在群里发言，请不要输出会发到 QQ 的内容。'}`;
           let sessionId = null;
           let popSilent = null;
           try {
@@ -4035,7 +4020,6 @@ async function main() {
             recentCount: st.recentMessages.length,
             lastWakeReason: st.lastWakeReason,
             lastAiReplyAt: st.lastAiReplyAt,
-            ...(unreadNoticeV2(st) || {}),
             // 对话收尾：最近一次自然结束的位置 + 下次接法 + 是否还在冷却。
             closure: closureStatus(st.closure, Date.now()),
             closureAssessment: (() => {
@@ -4886,10 +4870,10 @@ async function main() {
           const replyWait = body.purpose === 'reply';
           if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (req.headers['x-agent-token'] && !v2ToolEnabled('waitMessages')) { sendJson({ ok: false, error: '工具未启用：qq_wait_for_messages' }, 403); return; }
+          if (req.headers['x-agent-token'] && (!v2ToolEnabled('waitMessages') || !v2ToolEnabled('getUnread'))) { sendJson({ ok: false, error: '等待或消息队列读取未启用' }, 403); return; }
           if (socialV2.paused) {
             const st = getSocialV2State(key);
-            sendJson({ ok: true, key, paused: true, arrived: false, timeout: false, waitedMs: 0, newMessages: [], readThroughSeq: readThroughSeqV2(st), unreadCount: st.unread.length });
+            sendJson({ ok: true, key, paused: true, arrived: false, timeout: false, waitedMs: 0, newMessages: [], unreadCount: st.unread.length });
             return;
           }
           const waitCfg = cfg.socialV2?.wait ?? {};
@@ -4901,7 +4885,7 @@ async function main() {
           const st = getSocialV2State(key);
           // 同一会话只允许一个长轮询等待，避免并发挂起耗尽 HTTP handler。
           // 租约按**归一后的** key 记账：`group:0123` 与 `group:123` 是同一个会话，
-          // 用原始 key 会给出两个租约槽（同一会话并发多个 5~10 分钟等待、互相踩水位）。
+          // 用原始 key 会给出两个租约槽（同一会话并发多个 5~10 分钟等待）。
           // 租约过期则视为残留（handler 异常退出没清干净），允许接管而不是永久 429。
           const leaseKey = canonicalV2Key(key) ?? key;
           // 连续等待上限：第三次直接回一条「别等了，收尾」，不进入长轮询。
@@ -4925,7 +4909,6 @@ async function main() {
                 message: `本回合已经连续等待 ${WAIT_STREAK_LIMIT} 次，不要再调用 qq_wait_for_messages；请设置下一次唤醒（或结束本回合）。`,
                 shouldSleep: true,
                 newMessages: [],
-                readThroughSeq: readThroughSeqV2(st),
                 unreadCount: st.unread.length,
               });
               return;
@@ -4940,7 +4923,6 @@ async function main() {
           activeWaits.set(leaseKey, leaseStamp);
           // 只由「自己那一份租约」负责删除：超时接管后，旧等待结束时不能把新租约删掉。
           const finishWait = () => { if (activeWaits.get(leaseKey) === leaseStamp) activeWaits.delete(leaseKey); };
-          req.on('close', finishWait);
           // 响应关闭也兜底清租约：handler 中途抛错时由外层 catch 回一个 JSON，
           // 那条路径不会经过下面的 finishWait()，会留下 15 分钟的假 429。
           res.on('close', finishWait);
@@ -4952,165 +4934,51 @@ async function main() {
           // 同时给 quietMs 加上限，避免被模型/群友诱导导致 HTTP handler 长时间挂起。
           const maxQuietMs = Math.max(minQuietAfterNewMs, Math.min(120000, Number(waitCfg.maxMs) || 600000));
           const quietMs = Math.min(maxQuietMs, Math.max(minQuietAfterNewMs, Math.round(rawQuietMs) || 0));
-          const maxBatchMessages = Math.max(1, Math.min(50, Number(waitCfg.maxBatchMessages) || 20));
-          const maxBatchChars = Math.max(500, Math.min(20000, Number(waitCfg.maxBatchChars) || 4000));
-          wakeScheduler.cancelBatch(st);
-          cancelReplyCheckV2(key); // AI 正在主动等待，取消回复检查定时器避免重复唤醒
-          // 基线必须是「模型已经看过的水位」，不是「请求这一刻的 lastUnreadSeq」：
-          // 模型开始本轮 → 思考 → 才调 wait，这期间到的消息已经进了 unread，
-          // 旧写法会把它们算进基线，于是 wait 永远看不到、要等本轮结束再被重新投一遍
-          // （2026-10-31 用户反馈：收消息到 wait 之间的信息丢了）。
-          // 只有「本回合正在进行」时才把基线降到模型已看水位：
-          // 回合外调用 wait 时仍按旧语义（只等请求之后的新消息），
-          // 避免把历史未读一次性倒给一个还没开始处理它们的回合。
-          const turnSid = state.sessions[key];
-          const turnActive = turnTracker.has(turnSid);
-          const canReadHistory = v2ToolEnabled('getUnread') || v2ToolEnabled('getRecent');
-          const agentWait = Boolean(req.headers['x-agent-token']);
-          const readThroughAtStart = readThroughSeqV2(st);
-          const historyAtStart = [
-            ...(v2ToolEnabled('getUnread') ? st.unread : []),
-            ...(v2ToolEnabled('getRecent') && Array.isArray(st.recentMessages) ? st.recentMessages : []),
-          ];
-          const backlogAtStart = [...new Map(historyAtStart
-            .filter((m) => m && !m.isSelf && (m.seq || 0) > readThroughAtStart)
-            .map((m) => [m.seq, m])).values()].sort((a, b) => a.seq - b.seq);
-          // turnActive 依赖 turn/start 事件；事件晚到/丢失时，不能把已经进 unread 的
-          // 积压算成 baseline，否则 wait 会一直等“下一条”。agent 的 wait 只要看到
-          // 本轮未读，就把基线降到模型已读水位；控制台/旧调用仍保持旧语义。
-          const baseline = (replyWait || turnActive || (agentWait && backlogAtStart.length))
-            && canReadHistory
-            ? readThroughAtStart
-            : (st.lastUnreadSeq || 0);
+          cancelReplyCheckV2(key);
           const start = Date.now();
-          let arrived = false;
-          let lastNewAt = 0;
-          let aborted = false;
-          let backlogImmediate = false;
-          req.on('close', () => { aborted = true; });
-          // 工具契约：已有本轮没看过的消息应立即返回，不应再从“现在”重新等静默。
-          // 把静默起点设为最后一条积压消息的到达时间；若它已经足够旧，quiet 直接成立。
-          if (!replyWait && agentWait && backlogAtStart.length >= minNew) {
-            const latest = backlogAtStart[backlogAtStart.length - 1];
-            const latestAt = Number(latest?.time) || Number(st.lastIncomingAt) || Date.now();
-            arrived = true;
-            lastNewAt = Math.min(latestAt, Date.now());
-            backlogImmediate = true;
-          }
-          if (!backlogImmediate && replyWait) {
-            const incomingAt = () => {
-              const value = Number(st.lastIncomingAt);
-              return Number.isFinite(value) && value > 0 ? Math.min(value, Date.now()) : start;
-            };
-            lastNewAt = incomingAt();
-            let observedSeq = st.lastUnreadSeq || 0;
-            // Batch delay and model reading time already count towards quiet.
-            // New arrivals restart quiet, but timeoutMs remains a hard budget.
-            while (!aborted && Date.now() - start < timeoutMs) {
-              if ((st.lastUnreadSeq || 0) !== observedSeq) {
-                observedSeq = st.lastUnreadSeq || 0;
-                lastNewAt = incomingAt();
-              }
-              const remaining = quietMs - (Date.now() - lastNewAt);
-              if (remaining <= 0) break;
-              await sleep(Math.max(1, Math.min(100, remaining, timeoutMs - (Date.now() - start))));
+          const hadBacklog = !replyWait && st.unread.length >= minNew;
+          const quietElapsed = () => Date.now() - (st.lastIncomingAt || start) >= quietMs;
+          const token = req.headers['x-agent-token'];
+          const stillAllowed = () => socialV2.conversations.get(leaseKey) === st &&
+            !socialV2.paused && (!token || (cfg.socialV2?.enabled !== false
+              && conversationChannel(key) === 'group' && agentTokenOk(key, token) && isSessionAllowed(key)
+              && v2ToolEnabled('waitMessages') && v2ToolEnabled('getUnread')));
+          try {
+            while (!res.destroyed && stillAllowed()) {
+              const remaining = timeoutMs - (Date.now() - start);
+              const ready = replyWait ? quietElapsed()
+                : st.unread.length >= minNew && (hadBacklog || quietElapsed());
+              if (ready || remaining <= 0) break;
+              await sleep(Math.min(100, remaining));
             }
-            // A message may arrive during the final sleep, exactly at timeout.
-            // Its timestamp must still invalidate the previous quiet window.
-            lastNewAt = incomingAt();
-            arrived = (st.lastUnreadSeq || 0) > baseline;
-          } else if (!backlogImmediate) while (Date.now() - start < timeoutMs && !aborted) {
-            let nowSeq = st.lastUnreadSeq || 0;
-            if (nowSeq - baseline >= minNew) {
-              arrived = true;
-              lastNewAt = Date.now();
-              // 已等到新消息：继续等到“最后一条新消息之后 quietMs 内不再有新消息”再返回。
-              // 这里不再受原始 timeoutMs 限制，确保对方可能连续发消息时不会抢话。
-              while (Date.now() - lastNewAt < quietMs && Date.now() - start < timeoutMs + maxQuietMs + 5000 && !aborted) {
-                if ((st.lastUnreadSeq || 0) > nowSeq) {
-                  nowSeq = st.lastUnreadSeq || 0;
-                  lastNewAt = Date.now();
-                }
-                await sleep(200);
-              }
-              break;
+            if (res.destroyed) return;
+            if (!stillAllowed()) {
+              sendJson({ ok: false, error: '等待期间会话已重置或权限已变化，请重新读取会话' }, 403);
+              return;
             }
-            await sleep(300);
-          }
-          const waitedMs = Date.now() - start;
-          if (socialV2.conversations.get(canonicalV2Key(key)) !== st ||
-              (req.headers['x-agent-token'] && (conversationChannel(key) !== 'group' || socialV2.paused || cfg.socialV2?.enabled === false
-                || !agentTokenOk(key, req.headers['x-agent-token']) || !v2SessionAllowed(key) || !v2ToolEnabled('waitMessages')))) {
+            const newMessages = consumeMessageBatchV2(st, waitBatchLimitsV2());
+            const arrived = newMessages.length > 0;
+            const quiet = (replyWait || arrived) && quietElapsed();
+            const lastNew = newMessages.at(-1);
+            if (arrived) waitStreaks.delete(leaseKey);
+            sendJson({
+              ok: true,
+              key,
+              purpose: replyWait ? 'reply' : 'messages',
+              arrived,
+              quiet,
+              quietMs,
+              suggestedQuietMs,
+              speakerLikelyDone: quiet,
+              lastMessageUnfinished: Boolean(lastNew && looksLikeUnfinished(lastNew.tail || lastNew.plain || lastNew.text)),
+              timeout: replyWait ? !quiet : !arrived || (!quiet && !hadBacklog),
+              waitedMs: Date.now() - start,
+              newMessages,
+              unreadCount: st.unread.length,
+            });
+          } finally {
             finishWait();
-            sendJson({ ok: false, error: '等待期间会话已重置或权限已变化，请重新读取会话' }, 403);
-            return;
           }
-          const quiet = (replyWait || (arrived && quietMs > 0)) && (Date.now() - lastNewAt >= quietMs);
-          // Each buffer is governed by its own tool switch: the unread buffer by
-          // getUnread, the recent buffer by getRecent. A disabled switch must not leak
-          // through either newMessages or the watermark, so the buffer is dropped
-          // before arrival is judged -- not filtered afterwards.
-          // unread 也要能交给 wait：模型跑本轮时到的消息先落在 unread 里，
-          // 只读 recent 会漏掉它们（同上）。
-          const history = [
-            ...(v2ToolEnabled('getUnread') ? st.unread : []),
-            ...(v2ToolEnabled('getRecent') && Array.isArray(st.recentMessages) ? st.recentMessages : []),
-          ];
-          const pending = [...new Map(history
-            .filter((m) => m && !m.isSelf && (m.seq || 0) > baseline)
-            .map((m) => [m.seq, m])).values()].sort((a, b) => a.seq - b.seq);
-          const batch = selectWaitBatch(pending, {
-            maxMessages: maxBatchMessages,
-            maxChars: maxBatchChars,
-            isImportant: (m) => Boolean(m && (
-              m.isOwner === true
-              || m.quoteTargetIsSelf === true
-              || (m.kind === 'poke' && m.poke?.targetIsSelf === true)
-              || isDirectedAtAi(String(m.plain || m.text || ''))
-            )),
-          });
-          // 群聊积压才折叠旧消息；私聊保留在 unread（recent 也仍在），宁可下次再给，
-          // 不静默丢掉用户私聊。群聊折叠后仍可从 recent 回看。
-          if (!replyWait && batch.folded.length && String(key).startsWith('group:')) {
-            const cutoff = Math.max(...batch.folded.map((m) => Number(m.seq) || 0).filter(Boolean));
-            if (cutoff > 0) {
-              try { acknowledgeMessagesV2(st, cutoff); } catch {}
-            }
-          }
-          // `arrived` is recomputed against what this request may actually hand over,
-          // so a suppressed buffer cannot report an arrival it is not allowed to show.
-          const newMessages = replyWait ? batch.selected : (arrived ? batch.selected : []);
-          const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, newMessages) : readThroughSeqV2(st);
-          const unreadNotice = unreadNoticeV2(st);
-          const foldedPreview = batch.folded.length
-            ? batch.folded.slice(-2).map((m) => `${m.sender || '未知'}：${String(m.plain || m.text || '').slice(0, 40)}`).join(' / ')
-            : '';
-          const lastNew = newMessages.length ? newMessages[newMessages.length - 1]
-            : replyWait ? [...st.recentMessages].reverse().find((m) => m && !m.isSelf) : null;
-          const lastMessageUnfinished = lastNew ? looksLikeUnfinished(String(lastNew.tail || lastNew.plain || lastNew.text || '')) : false;
-          // 等到消息 → 这是正常工作，不是空转，清零连续等待计数。
-          if (arrived) waitStreaks.delete(leaseKey);
-          finishWait();
-          sendJson({
-            ok: true,
-            key,
-            purpose: replyWait ? 'reply' : 'messages',
-            arrived,
-            quiet,
-            quietMs,
-            suggestedQuietMs,
-            speakerLikelyDone: quiet,
-            lastMessageUnfinished,
-            timeout: replyWait ? !quiet : !arrived || (quietMs > 0 && !quiet && Date.now() - start >= timeoutMs),
-            waitedMs,
-            ...(unreadNotice || {}),
-            batchTruncated: batch.folded.length > 0,
-            foldedCount: batch.folded.length,
-            ...(foldedPreview ? { foldedPreview } : {}),
-            newMessages,
-            readThroughSeq,
-            unreadCount: st.unread.length
-          });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/check-send') {
@@ -5270,7 +5138,7 @@ async function main() {
           if (req.headers['x-agent-token'] && !v2ToolEnabled('getMyRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_my_recent_messages' }, 403); return; }
           const st = getSocialV2State(key);
           const mine = st.recentMessages.filter((m) => m.isSelf).slice(-limit);
-          sendJson({ ok: true, key, messages: mine, readThroughSeq: readThroughSeqV2(st) });
+          sendJson({ ok: true, key, messages: mine });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/record-sent') {
@@ -5291,7 +5159,7 @@ async function main() {
           const id = Number(keyMatch[2]);
           try {
             const st = getSocialV2State(key);
-            const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId)));
+            const found = findLocalMessageV2(st, messageId);
             const forwardFields = found ? {
               forwardIds: Array.isArray(found.forwardIds) ? found.forwardIds : [],
               hasForward: !!found.hasForward
@@ -5914,16 +5782,8 @@ async function main() {
         }
         // ── 重启桥接（守护模式下 5 秒后自动拉起） ──────────────────────────────
         if (req.method === 'POST' && url.pathname === '/api/restart') {
+          res.once('finish', () => { void shutdown('控制台重启'); });
           sendJson({ ok: true, message: '正在重启桥接（若由守护窗口启动，5 秒后自动恢复）…' });
-          setTimeout(() => {
-            log('控制台：重启桥接');
-            // 退出前落盘：SIGINT/SIGTERM 的收尾路径会 saveState()/saveSocialV2State()，
-            // 而重启这条路径以前直接 process.exit，500ms 窗口内改动的唤醒配置/计数器会丢。
-            try { saveState(); } catch (error) { log('重启前保存会话映射失败:', error?.message ?? error); }
-            try { saveSocialV2State(); } catch (error) { log('重启前保存二代会话状态失败:', error?.message ?? error); }
-            releaseLock();
-            process.exit(0);
-          }, 500);
           return;
         }
         // ── 记忆卡容量告警：只私聊管理员本人，不发群、不接受任意收件人 ──────────
@@ -6629,12 +6489,8 @@ async function main() {
       try {
         const st = getSocialV2State(key);
         if (st) {
-          // Unread can outlive the recent window. Compact model views retain
-          // handles instead of transport URLs, so both buffers must resolve.
-          for (const messages of [st.recentMessages, st.unread]) {
-            const found = (Array.isArray(messages) ? messages : []).find((m) => m && (String(m.messageId || '') === refStr || String(m.seq || '') === refStr));
-            if (found && Array.isArray(found.media) && found.media.length) return found.media;
-          }
+          const found = findLocalMessageV2(st, refStr);
+          if (found?.media?.length) return found.media;
         }
       } catch {}
     }
@@ -7030,9 +6886,18 @@ async function main() {
       if (!queue.length) silentTurns.delete(sessionId);
       return Boolean(entry);
     },
-    finishWake(key) {
+    finishWake(key, sessionId, turn) {
       if (pendingWakeKeys.delete(key)) disarmPendingWakeLease(key);
       wakeScheduler.onTurnEnd(key);
+      const st = socialV2.conversations.get(key);
+      const continuation = st?.wakeContinuation;
+      if (continuation?.sessionId !== sessionId) return;
+      if (turn.reason.kind === 'completed') {
+        continuation.completed = true;
+        advanceWakeContinuation(key, st, continuation);
+      } else {
+        delete st.wakeContinuation;
+      }
     },
     channel: conversationChannel,
     shouldBlockSilentReply,
@@ -7049,7 +6914,7 @@ async function main() {
 
   const wakeScheduler = createWakeScheduler({
     state: getSocialV2State,
-    allowed: key => cfg.socialV2?.enabled !== false && !socialV2.paused && isSessionAllowed(key),
+    allowed: key => !shuttingDown && cfg.socialV2?.enabled !== false && !socialV2.paused && isSessionAllowed(key),
     busy: isConversationBusyV2,
     delay: (key, reason) => batchWindowFor(key, reason, cfg.socialV2?.wake),
     startBatch(key, st, callback, delay) {
@@ -7109,8 +6974,6 @@ async function main() {
         lastSendFailureAt: 0,
         channelGateLoggedAt: 0,
         lastUnreadSeq: 0,
-        lastReadThroughSeq: 0,
-        modelSeenSeqs: new Set(),
         activeTopics: [],
         pendingThoughts: [],
         memberImpressions: {},
@@ -7130,7 +6993,7 @@ async function main() {
       // 中途的改动不丢），但如果这期间**别的进程**已经写过这个文件，我们手上的
       // 内存态就是旧的 —— 再写回去等于把它那份更新的状态覆盖掉。
       // 这不是假想：日志里出现过两个桥接实例同时启动，第二个实例在加载后立刻回写，
-      // 把第一个实例刚更新的读水位/唤醒时间/转发 id 全部退回旧值。
+      // 把第一个实例刚更新的队列/唤醒时间/转发 id 全部退回旧值。
       const fileStamp = (() => {
         try {
           const s = fs.statSync(SOCIAL_V2_FILE);
@@ -7153,7 +7016,9 @@ async function main() {
           seenTokens.add(agentToken);
           const st = {
             recentMessages: Array.isArray(val.recentMessages) ? val.recentMessages : [],
-            unread: Array.isArray(val.unread) ? val.unread : [],
+            unread: Array.isArray(val.unread)
+              ? val.unread.filter(message => message && typeof message === 'object' && !message.isSelf).slice(-messageQueueCapacityV2())
+              : [],
             groupActivity: { ...newGroupActivity(), ...val.groupActivity },
             lastWakeReason: String(val.lastWakeReason ?? ''),
             lastAiReplyAt: Number(val.lastAiReplyAt) || 0,
@@ -7178,9 +7043,6 @@ async function main() {
             lastHistoryCatchup: (val.lastHistoryCatchup && typeof val.lastHistoryCatchup === 'object')
               ? val.lastHistoryCatchup : null,
             lastUnreadSeq: Number(val.lastUnreadSeq) || 0,
-            lastReadThroughSeq: Number.isSafeInteger(val.lastReadThroughSeq) && val.lastReadThroughSeq >= 0
-              ? Math.min(val.lastReadThroughSeq, Number(val.lastUnreadSeq) || 0) : 0,
-            modelSeenSeqs: new Set(),
             activeTopics: Array.isArray(val.activeTopics) ? val.activeTopics : [],
             pendingThoughts: Array.isArray(val.pendingThoughts) ? val.pendingThoughts : [],
             memberImpressions: (() => {
@@ -7291,7 +7153,6 @@ async function main() {
           lastSendFailureAt: st.lastSendFailureAt || 0,
           channelGateLoggedAt: st.channelGateLoggedAt || 0,
           lastUnreadSeq: st.lastUnreadSeq || 0,
-          lastReadThroughSeq: st.lastReadThroughSeq || 0,
           activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-50) : [],
           pendingThoughts: Array.isArray(st.pendingThoughts) ? st.pendingThoughts.slice(-50) : [],
           memberImpressions: st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {},
@@ -7998,8 +7859,6 @@ async function main() {
 
   /**
    * 自然收尾：不发消息，记下「收在哪 / 下次怎么接」，保持唤醒配置。
-   * 与 qq_mark_read 的区别：mark_read 只是划走消息；close 留下结束点，
-   * 下次唤醒会看到「上次这段怎么收的」，避免每次都重新开场。
    */
   function closeConversationV2(key, body = {}) {
     const canonical = canonicalV2Key(key);
@@ -8039,12 +7898,6 @@ async function main() {
       };
       throw error;
     }
-    // throughSeq 不传时，只确认「已经展示给模型」的安全水位；
-    // 绝不因为收尾就把没看过的消息一起标成已读。
-    const throughSeq = Object.prototype.hasOwnProperty.call(body, 'throughSeq') && body.throughSeq !== null
-      ? requestedReadThroughSeqV2(st, body, true)
-      : readThroughSeqV2(st);
-    const markedCount = acknowledgeMessagesV2(st, throughSeq);
     // 收尾摘要会进下一次唤醒提示，必须先脱敏已知令牌；路径/凭据由出站审计兜底，
     // 但内部状态不该原样带着令牌。
     const safeBody = {
@@ -8074,7 +7927,6 @@ async function main() {
       key,
       closedAt: record.at,
       cooldownUntil: record.cooldownUntil,
-      markedCount,
       unreadCount: st.unread.length,
       wakeKept: true,
       summary: record.summary,
@@ -8854,12 +8706,19 @@ async function main() {
   // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueue 串行队列）。
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (!isSessionAllowed(key)) throw new Error(`当前模式不允许会话 ${key}`);
+    const shutdownWake = opts.wakeReason === 'shutdownDrain';
+    const continuationWake = opts.wakeReason === 'queueContinuation';
+    const queueOnlyWake = shutdownWake || continuationWake;
+    const mayDeliver = () => shutdownWake ? shuttingDown && Date.now() < shutdownDeadline : !shuttingDown;
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
     // Recheck the channel before delivery.
     function wakeBlocked(checkSource = true) {
       if (!opts.wakeReason) return false;
       if (conversationChannel(key) !== 'group' || socialV2.paused || cfg.socialV2?.enabled === false) return true;
       if (opts.wakeReason === 'atMention' && evaluateBudget(bridgeDailyUsage(), bridgeBudgetLimits(), { scopes: ['total'] }).blocked) return true;
+      if (checkSource && queueOnlyWake) {
+        return !canInlineQueueV2() || !queueHeadInRange(getSocialV2State(key), opts.wakeSeq);
+      }
       if (checkSource && opts.wakeSeq != null && !getSocialV2State(key).unread.some(message => message.seq === opts.wakeSeq)) return true;
       return isGroupMessageWake(opts.wakeReason) && !canDispatchGroupWake(
         opts.wakeReason, getSocialV2State(key).groupActivity, cfg.socialV2?.groupParticipation ?? {}, Date.now());
@@ -8871,7 +8730,7 @@ async function main() {
       }
       return { ok: true, skipped: true };
     };
-    if (wakeBlocked()) return skipWake();
+    if (!mayDeliver() || wakeBlocked()) return skipWake();
     const generation = sessions.generation(key);
     if (opts.ownerMessage && !opts.fromRetryQueue
       && (queued.has(key) || drainingPromptGenerations.get(key) === generation)) {
@@ -8879,6 +8738,7 @@ async function main() {
       return { ok: true, queued: true };
     }
     if (!dshReady) {
+      if (queueOnlyWake) return skipWake();
       if (opts.fromRetryQueue) return { ok: false, code: 'dsh.offline', error: 'DSH 暂不可用', hint: 'DSH 恢复后会重试' };
       queuePendingPrompt(key, promptText, opts);
       return { ok: true, queued: true };
@@ -8886,8 +8746,9 @@ async function main() {
     if (state.freshOwner === key && !opts.ownerMessage) return { ok: true, skipped: true };
     let sessionId;
     try {
-      sessionId = await ensureSession(key);
+      sessionId = shutdownWake ? state.sessions[key] : await ensureSession(key);
     } catch (error) {
+      if (queueOnlyWake || !mayDeliver()) throw error;
       if (error?.code === 'dsh.presets-unavailable') {
         if (generation !== sessions.generation(key)) return { ok: true, skipped: true };
         if (opts.fromRetryQueue) throw error; // flushQueue 负责放回当前项及余下消息。
@@ -8902,13 +8763,15 @@ async function main() {
       }
       throw error;
     }
+    if (!sessionId || !isCurrentSession(key, sessionId)) return skipWake();
     const personaReady = persistSessionMapForPersona() && isLoopbackBaseUrl(cfg.dsh.baseUrl)
       && await probeQqPersona(cfg.dsh.baseUrl, sessionId, key, (url, init) => api.doFetch(url, init));
-    if (!isCurrentSession(key, sessionId) || wakeBlocked()) return skipWake();
+    if (!isCurrentSession(key, sessionId) || !mayDeliver() || wakeBlocked()) return skipWake();
     if (!personaReady) {
       const code = 'persona.section-unavailable';
       const error = 'DSH 暂时无法确认 QQ 人格注入';
       const hint = '确认本机 DSH 已加载与桥接同版本的 Amadeus 插件，并能读取会话映射';
+      if (queueOnlyWake) return skipWake();
       if (opts.fromRetryQueue) throw Object.assign(new Error(`${error}。${hint}`), { code });
       if (!opts.wakeReason && !opts.ownerMessage) return { ok: false, code, error, hint };
       log(`[persona] ${error}，已保留消息待重试 (${key})。 ${hint}`);
@@ -8916,29 +8779,24 @@ async function main() {
       return { ok: true, queued: true, code, hint };
     }
     let wakeState;
-    let wakeToken;
-    let wakeSnapshot;
+    let wakeBatch;
+    let lastQueuedSeq;
     if (opts.wakeReason) {
       if (wakeBlocked()) return skipWake();
       // Build only after session creation: retries may rotate the token, and an
       // offline queue may have received more messages since this wake was queued.
       wakeState = getSocialV2State(key);
-      wakeToken = wakeState.agentToken;
       // 向量记忆检索是异步的（要调本机 Embedding 服务）；失败只记日志，不阻塞唤醒。
       const vectorBlock = typeof opts.vectorBlock === 'string'
         ? opts.vectorBlock
         : await vectorRecallBlockForWake(key).catch(() => '');
-      if (wakeBlocked()) return skipWake();
+      if (!isCurrentSession(key, sessionId) || !mayDeliver() || wakeBlocked()) return skipWake();
+      lastQueuedSeq = continuationWake ? opts.wakeSeq : wakeState.unread.at(-1)?.seq ?? wakeState.lastUnreadSeq;
+      wakeBatch = consumeWakeBatchV2(key, continuationWake ? lastQueuedSeq : undefined);
       promptText = buildWakePromptV2(key, opts.wakeReason, vectorBlock);
-      wakeSnapshot = buildWakeSnapshotV2(key);
-      if (wakeSnapshot) {
-        promptText += `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_context_snapshot(afterSeq=readThroughSeq, include=["unread"]) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 的 throughSeq；新到消息留待处理。`;
-        // 2026-10-26：快照只装最近的一窗；更早的未读被折叠了（folded）。必须讲清楚"别回去逐条回"，
-        // 否则模型看到 partial 就以为要先补读老消息 —— 那正是"一被叫到先回老远的消息"的来源。
-        promptText += wakeFoldedNoticeV2(wakeSnapshot.folded);
-        const hasHistory = [...(wakeSnapshot.messages ?? []), ...(wakeSnapshot.recent ?? [])]
-          .some((message) => message && message.history === true);
-        if (hasHistory) {
+      if (wakeBatch?.messages.length) {
+        promptText += `\n\n【本次消息】\n${JSON.stringify(wakeBatch)}\n这批消息已从队列取出。unreadCount 是仍在队列中的条数，需要时用 qq_read 继续按顺序读取。`;
+        if (wakeBatch.messages.some(message => message.history === true)) {
           promptText += '\n其中 history=true 的是上线补看的历史消息（离线期间发生），只用于补上下文；不要逐条回复旧消息，也不要当成刚刚发生。';
         }
       }
@@ -8972,7 +8830,7 @@ async function main() {
           layers: {
             ...(lastWakePromptMeta ?? {}),
             prompt: promptText.length,
-            snapshot: wakeSnapshot ? JSON.stringify(wakeSnapshot).length : 0,
+            snapshot: wakeBatch ? JSON.stringify(wakeBatch).length : 0,
             media: Array.isArray(opts.media) ? opts.media.length : 0,
             unreadCount: Array.isArray(wakeState?.unread) ? wakeState.unread.length : 0,
             historyCount: Array.isArray(wakeState?.unread) ? wakeState.unread.filter((m) => m?.history).length : 0,
@@ -8997,21 +8855,38 @@ async function main() {
     }
     // 媒体解析成功后再标记退场，避免解析异常时残留退场标记。
     if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
-    // 构造快照可能折叠旧未读；触发序号已在折叠前核对。
+    // 触发消息已在出队前核对。
     if (wakeBlocked(false)) return skipWake();
+    if (shutdownWake && !mayDeliver()) return skipWake();
+    const continuation = !shuttingDown && wakeBatch?.messages.length && queueHeadInRange(wakeState, lastQueuedSeq)
+      ? { sessionId, lastQueuedSeq, accepted: false, completed: false }
+      : null;
+    if (wakeState) {
+      wakeState.wakeContinuation = continuation;
+      if (wakeBatch?.messages.length && wakeState.queueContinuationTimer) {
+        clearTimeout(wakeState.queueContinuationTimer);
+        wakeState.queueContinuationTimer = null;
+      }
+    }
     let accepted;
     try {
       accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content });
     } catch (error) {
+      if (continuation && wakeState.wakeContinuation === continuation) delete wakeState.wakeContinuation;
       throw error;
     }
     if (!isCurrentSession(key, sessionId)) return { ok: true, skipped: true };
     if (!accepted.result.ok) {
+      if (continuation && wakeState.wakeContinuation === continuation) delete wakeState.wakeContinuation;
       if (accepted.result.error.code === 'session/not-found') retireSession(key);
       const errText = `${accepted.result.error.code}: ${accepted.result.error.message}`;
       const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
       if (!opts.silent) await sendToQQ(key, `⚠️ 消息未被接受：${safeErrText}`);
       return { ok: false, error: safeErrText };
+    }
+    if (continuation) {
+      continuation.accepted = true;
+      advanceWakeContinuation(key, wakeState, continuation);
     }
     if (isGroupMessageWake(opts.wakeReason) && !wakeState.bootstrapSent) {
       wakeState.bootstrapSent = true;
@@ -9020,13 +8895,6 @@ async function main() {
     if (opts.ownerMessage && state.freshOwner === key) {
       delete state.freshOwner;
       saveState();
-    }
-    if (wakeSnapshot && isCurrentSession(key, sessionId)
-        && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
-        && wakeState.agentToken === wakeToken) {
-      // Acceptance grants visibility, never acknowledgement. New arrivals and
-      // rejected/stale deliveries must not be cleared by an old cursor.
-      noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent]);
     }
     if (accepted.result.value.command?.text && !opts.silent && conversationChannel(key) !== 'group') {
       await sendToQQ(key, mdToPlain(accepted.result.value.command.text), { remember: true });
@@ -9494,10 +9362,19 @@ async function main() {
 
 
   // ── 群聊唤醒调度 ──────────────────────────────────
+  function messageQueueCapacityV2() {
+    return Math.max(1, Math.min(100, Math.floor(Number(cfg.socialV2?.context?.unreadLimit) || 30)));
+  }
+
+  function enqueueMessageV2(st, message) {
+    message.seq = ++st.lastUnreadSeq;
+    st.unread.push(message);
+    st.unread.splice(0, Math.max(0, st.unread.length - messageQueueCapacityV2()));
+  }
+
   function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = []) {
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
-    const unreadLimit = Number(cfg.socialV2?.context?.unreadLimit) || 30;
     // 存储层的归一化**不能只留 kind/file/url/faceId**：群聊的图片/表情工具
     // （findMessageMedia → fetchOneBotImage / fetchMediaData）只从这里的产物取字段。
     // 丢了 emojiId/subType，fetchOneBotImage 的 isSticker 判定为假 ⇒ 市场/收藏表情会先走
@@ -9534,7 +9411,6 @@ async function main() {
       }
     }
     const msg = {
-      seq: (st.lastUnreadSeq || 0) + 1,
       messageId: messageId != null ? String(messageId) : null,
       sender,
       userId: userId != null ? String(userId) : null,
@@ -9553,12 +9429,10 @@ async function main() {
       hasForward: safeForwardIds.length > 0,
       time: Date.now()
     };
-    st.lastUnreadSeq = msg.seq;
-    st.lastIncomingAt = Date.now();
+    enqueueMessageV2(st, msg);
+    st.lastIncomingAt = msg.time;
     st.recentMessages.push(msg);
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-    st.unread.push(msg);
-    if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
     const lowerPlain = String(plainContent ?? textContent ?? '');
     for (const t of st.activeTopics || []) {
       if (!t || typeof t !== 'object') continue;
@@ -9573,14 +9447,12 @@ async function main() {
   function appendSocialV2Poke(key, { sender, userId, targetId, targetIsSelf, isOwner = false, groupId = null, action = '', suffix = '' }) {
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
-    const unreadLimit = Number(cfg.socialV2?.context?.unreadLimit) || 30;
     const actor = String(sender || userId || '未知');
     const target = targetIsSelf ? '你' : (String(targetId || '未知'));
     const actionText = action ? String(action) : '拍了拍';
     const suffixText = suffix ? ` ${String(suffix)}` : '';
     const text = `[拍一拍] ${actor} ${actionText} ${target}${suffixText}`.slice(0, 200);
     const msg = {
-      seq: (st.lastUnreadSeq || 0) + 1,
       messageId: null,
       sender: actor,
       userId: userId != null ? String(userId) : null,
@@ -9599,12 +9471,10 @@ async function main() {
       poke: { targetId: targetId != null ? String(targetId) : null, targetIsSelf: !!targetIsSelf, groupId: groupId != null ? String(groupId) : null },
       time: Date.now()
     };
-    st.lastUnreadSeq = msg.seq;
-    st.lastIncomingAt = Date.now();
+    enqueueMessageV2(st, msg);
+    st.lastIncomingAt = msg.time;
     st.recentMessages.push(msg);
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-    st.unread.push(msg);
-    if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
     saveSocialV2State();
     return msg;
   }
@@ -9825,154 +9695,59 @@ async function main() {
     return { ...tier, name: meta?.name || '', memberCount: meta?.memberCount || 0, activityCount };
   }
 
-  // Only messages actually offered to the model authorize cursor-based acknowledgement.
-  // Keep this receipt in memory: after a restart the model must fetch unread again.
-  /**
-   * 本轮「还没看过」的未读：seq 高于模型已看水位。
-   * 为什么需要它：回合进行中到的消息无法推进当前回合上下文（DSH 没有插话接口），
-   * 只能在每个工具返回里提醒模型「还有 N 条没看，想看就现在调 wait/unread」，
-   * 否则模型以为没消息，直接收尾，只能等 turn/end 再被唤醒一次（2026-10-31 用户反馈）。
-   */
-  function unseenUnreadV2(st) {
-    const through = readThroughSeqV2(st);
-    return (Array.isArray(st?.unread) ? st.unread : [])
-      .filter((m) => m && m.isSelf !== true && Number.isSafeInteger(m.seq) && m.seq > through);
-  }
-
-  function unreadNoticeV2(st) {
-    const unseen = unseenUnreadV2(st);
-    if (!unseen.length) return null;
+  function waitBatchLimitsV2() {
+    const wait = cfg.socialV2?.wait;
     return {
-      unseenCount: unseen.length,
-      unreadNotice: `还有 ${unseen.length} 条本轮还没看过的消息（seq ${unseen[0].seq}~${unseen[unseen.length - 1].seq}）。想看就现在调用 qq_wait_for_messages(purpose="messages") 或 qq_get_unread_messages，不要等下一轮。`,
+      maxMessages: Math.max(1, Math.min(50, Math.floor(Number(wait?.maxBatchMessages) || 20))),
+      maxChars: Math.max(500, Math.min(20000, Math.floor(Number(wait?.maxBatchChars) || 4000))),
     };
   }
 
-  function readThroughSeqV2(st, additional = []) {
-    const seen = new Set(st.modelSeenSeqs || []);
-    for (const msg of additional) if (Number.isSafeInteger(msg?.seq) && msg.seq > 0) seen.add(msg.seq);
-    const seqs = st.unread.map((m) => m.seq).filter((seq) => Number.isSafeInteger(seq) && seq > 0);
-    const lowestBuffered = seqs.length ? Math.min(...seqs) : Infinity;
-    const lastUnread = Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0;
-    let through = Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0;
-    // A seq may be reached only when it was offered to the model, or when the buffer
-    // no longer holds it at all (evicted by unreadLimit, so it can never be displayed
-    // again). Scoping the skip to the real buffer range is what keeps this from ever
-    // stepping over a still-pending message.
-    const reachable = (seq) => seen.has(seq) || (seq < lowestBuffered && seq <= lastUnread);
-    while (through < lastUnread && reachable(through + 1)) through += 1;
-    return through;
-  }
-
-  function noteModelMessagesV2(st, messages) {
-    // Bound receipts by the actual unread buffer; historical/self messages need no receipt.
-    const unread = new Set(st.unread.map((m) => m.seq));
-    st.modelSeenSeqs = new Set([...st.modelSeenSeqs || []].filter((seq) => unread.has(seq)));
-    for (const msg of messages) {
-      if (Number.isSafeInteger(msg?.seq) && msg.seq > 0 && unread.has(msg.seq)) st.modelSeenSeqs.add(msg.seq);
+  function consumeMessageBatchV2(st, limits) {
+    const head = st.unread[0];
+    const messages = takeMessageBatch(st.unread, limits);
+    if (messages.length) {
+      const delivered = st.deliveredMessages ??= [];
+      delivered.push(head, ...messages.slice(1));
+      delivered.splice(0, Math.max(0, delivered.length - 100));
+      saveSocialV2State();
     }
-    return readThroughSeqV2(st);
+    return messages;
   }
 
-  function requestedReadThroughSeqV2(st, body, isAgent) {
-    if (!Object.prototype.hasOwnProperty.call(body, 'throughSeq')) return null;
-    const seq = body.throughSeq;
-    const max = isAgent ? readThroughSeqV2(st) : st.lastUnreadSeq;
-    if (!Number.isSafeInteger(seq) || seq < 0 || seq > max || seq > st.lastUnreadSeq) {
-      const error = new Error('throughSeq 必须是不超过已展示连续消息水位的非负安全整数；请先读取未读消息并使用返回的 readThroughSeq');
-      error.statusCode = 400;
-      throw error;
+  function findLocalMessageV2(st, reference) {
+    const matches = message => message &&
+      (String(message.seq || '') === reference || String(message.messageId || '') === reference);
+    return st.recentMessages.find(matches) ?? st.unread.find(matches) ?? st.deliveredMessages?.find(matches);
+  }
+
+  function canInlineQueueV2() {
+    return cfg.socialV2?.context?.inlineWakeMessages !== false && v2ToolEnabled('getUnread');
+  }
+
+  function queueHeadInRange(st, lastSeq = Infinity) {
+    return Boolean(st?.unread.length && (st.unread[0].seq ?? 0) <= lastSeq);
+  }
+
+  function advanceWakeContinuation(key, st, continuation) {
+    if (!continuation.accepted || !continuation.completed || st.wakeContinuation !== continuation) return;
+    delete st.wakeContinuation;
+    if (!shuttingDown && canInlineQueueV2() && queueHeadInRange(st, continuation.lastQueuedSeq)) {
+      wakeScheduler.schedule(key, 'queueContinuation', continuation.lastQueuedSeq);
     }
-    return seq;
   }
 
-  function acknowledgeMessagesV2(st, throughSeq) {
-    const before = st.unread.length;
-    if (throughSeq === null) {
-      // Compatibility for console actions and old presets; new agents pass a cursor.
-      st.unread = [];
-      st.lastReadThroughSeq = st.lastUnreadSeq;
-    } else {
-      st.unread = st.unread.filter((m) => !Number.isSafeInteger(m.seq) || m.seq > throughSeq);
-      st.lastReadThroughSeq = Math.max(st.lastReadThroughSeq || 0, throughSeq);
-    }
-    noteModelMessagesV2(st, []);
-    return before - st.unread.length;
-  }
-
-  // 2026-10-26：唤醒快照只装"最近的一窗"，更早的未读被折叠。这段提示词必须讲清楚
-  // "别回去逐条回"，否则模型看到 partial 就以为要先补读老消息。
-  function wakeFoldedNoticeV2(folded) {
-    if (!(Number(folded?.count) > 0)) return '';
-    return `\n【更早的未读已折叠】${folded.count} 条更早的未读没有展开（本地 seq ${folded.fromSeq ?? '?'}–${folded.toSeq ?? '?'}）。它们只是背景，默认**不要**回头逐条回复；本次先跟上面快照里的最近消息走。确实需要背景时才用 qq_get_recent_messages 往前翻。`;
-  }
-
-  function buildWakeSnapshotV2(key) {
-    const context = cfg.socialV2?.context ?? {};
-    if (context.inlineWakeMessages === false || (!v2ToolEnabled('getUnread') && !v2ToolEnabled('getRecent'))) return null;
+  function consumeWakeBatchV2(key, lastSeq = Infinity) {
+    const context = cfg.socialV2?.context;
+    if (!canInlineQueueV2()) return null;
     const st = getSocialV2State(key);
-    const bounded = (name, fallback, min, max) => {
-      const value = Number(context[name] ?? fallback);
-      return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
-    };
-    const maxChars = bounded('wakeMaxChars', 6000, 500, 20000);
-    const maxUnread = bounded('wakeMessageLimit', 12, 1, 100);
-    const maxRecent = bounded('wakeRecentLimit', 4, 0, 20);
-    // 2026-10-26：**从最近往回看**（见 docs/PITFALLS.md）。
-    // 旧版是 `st.unread.slice(0, maxUnread)`（最早的在前）：群里积压一多，被 @ 叫醒时
-    // 她先看到的是十几条老消息、最新那条（也就是叫她的那条）反而进不了快照 ——
-    // 表现就是"一进来先回老远的消息"。
-    // 现在：窗口之外的**更早未读在唤醒时折叠**（从 buffer 摘掉并记进 packet.folded），
-    // 只保留最近 maxUnread 条。这样既满足"从最近往回看"，又保住 readThroughSeq 的连续回执语义
-    // （被折叠的消息低于 lowestBuffered，按既有规则可被越过，不会卡住 mark_read）。
-    // 想恢复旧行为：`socialV2.context.wakeFoldOld = false`。
-    let folded = null;
-    if (context.wakeFoldOld !== false && v2ToolEnabled('getUnread') && st.unread.length > maxUnread) {
-      const dropCount = st.unread.length - maxUnread;
-      const dropped = st.unread.slice(0, dropCount);
-      st.unread = st.unread.slice(dropCount);
-      const first = dropped[0];
-      const last = dropped[dropped.length - 1];
-      folded = {
-        count: dropCount,
-        fromSeq: Number.isSafeInteger(first?.seq) ? first.seq : null,
-        toSeq: Number.isSafeInteger(last?.seq) ? last.seq : null,
-        fromAt: first?.at ?? first?.time ?? null,
-        toAt: last?.at ?? last?.time ?? null,
-      };
-    }
-    const groupMatch = /^group:(\d+)$/.exec(String(key ?? ''));
-    const groupName = groupMatch ? String(groupProfile(key, st).name || '') : '';
-    const packet = { conversationKey: key, groupName, messages: [], recent: [], unreadCount: st.unread.length, includedUnreadCount: 0, readThroughSeq: readThroughSeqV2(st), partial: st.unread.length > 0, folded };
-    const tryAdd = (field, msg) => {
-      const previousThrough = packet.readThroughSeq;
-      packet[field].push(compactModelMessage(msg));
-      packet.includedUnreadCount = packet.messages.length;
-      packet.readThroughSeq = readThroughSeqV2(st, [...packet.messages, ...packet.recent]);
-      packet.partial = packet.messages.length < st.unread.length;
-      if (JSON.stringify(packet).length <= maxChars) return true;
-      packet[field].pop();
-      packet.includedUnreadCount = packet.messages.length;
-      packet.readThroughSeq = previousThrough;
-      packet.partial = packet.messages.length < st.unread.length;
-      return false;
-    };
-    if (v2ToolEnabled('getUnread')) {
-      // Oldest unread first: a budget cutoff must not silently acknowledge unseen messages.
-      for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
-    }
-    if (v2ToolEnabled('getRecent') && maxRecent > 0) {
-      const unread = new Set(st.unread.map((m) => m.seq));
-      // 折叠掉的更早未读不能从这里"绕回来"（它们还留在 recentMessages 里）。
-      // 只补比折叠范围更新的、且不在未读里的消息（= 已经读过的上下文）。
-      const floorSeq = Number.isSafeInteger(folded?.toSeq) ? folded.toSeq : 0;
-      const recent = st.recentMessages
-        .filter((m) => !Number.isSafeInteger(m.seq) || (!unread.has(m.seq) && m.seq > floorSeq))
-        .slice(-maxRecent);
-      for (const msg of recent.reverse()) if (!tryAdd('recent', msg)) break;
-      packet.recent.reverse();
-    }
-    return packet;
+    const boundary = st.unread.findIndex(message => (message.seq ?? 0) > lastSeq);
+    const messages = consumeMessageBatchV2(st, {
+      maxMessages: Math.min(boundary < 0 ? Infinity : boundary,
+        Math.max(1, Math.min(100, Math.floor(Number(context?.wakeMessageLimit) || 12)))),
+      maxChars: Math.max(500, Math.min(20000, Math.floor(Number(context?.wakeMaxChars) || 6000))),
+    });
+    return { messages: messages.map(compactModelMessage), unreadCount: st.unread.length };
   }
 
   function replyTimingV2(st) {
@@ -10115,15 +9890,18 @@ async function main() {
       return `${base}【回复检查】${key}\n原因：你刚刚发送过消息，现在回来检查是否有人回复。\n先看有没有人回。如果没人回，这段对话可能已经自然结束：直接判断，还有想说的就回，没有就 qq_close_conversation 自然收尾。如果有人回你，先看【对话收尾判断】再决定接不接；需要确认对方是否说完，用 qq_wait_for_messages(purpose="reply")。`;
     }
     if (reason === 'proactiveCheck') {
-      return `${base}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，再安静收尾（qq_mark_read）。`;
+      return `${base}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，直接结束本轮。`;
     }
     if (reason === 'history') {
-      return `${base}【上线补历史】${key}\n原因：你刚上线，桥接用 QQ 历史记录把离线期间错过的消息补进了未读（消息带 history=true；若本次快照没内联，可调用 qq_get_context_snapshot(include=["unread"]) 查看）。\n先快速扫一遍补上下文；这些是已经发生的旧消息，除非仍然相关，不要逐条回复或引用，也不要当成刚刚发生。看完可以用 qq_mark_read 安静收尾。`;
+      return `${base}【上线补历史】${key}\n原因：桥接将离线期间错过的消息加入队列（history=true）。先看本次消息，需要补读时用 qq_read。只回应仍然相关的内容。`;
     }
     if (reason === 'backlog') {
       return `${base}【启动补唤醒】${key}
 原因：桥接重启后，这个会话还积压着重启前的未读消息（之前没人唤醒它们）。
-先调用 qq_get_context_snapshot(include=["unread"]) 看一遍，判断是否还需要回应；如果只是旧话题，用 qq_mark_read 清掉即可，不用逐条回应。`;
+先看本次消息，未内联或需要补读时用 qq_read。判断是否还需要回应，旧话题无需逐条回应。`;
+    }
+    if (reason === 'queueContinuation' || reason === 'shutdownDrain') {
+      return `${base}【队列补投】按顺序处理本次消息，仍需补读时用 qq_read。`;
     }
     return `${base}【唤醒】${key}\n原因：${reason}\n【行动前】先判断：群里在聊什么？热闹还是冷清？有没有人直接找你？对方说完了吗？你有没有真正想说的？\n如果群聊正热但没人叫你，可以插一句有趣的/相关的，插不上再看情况潜水；不要一上来就划走。\n【引用：只在必要时用】只有你这条消息指向的人或消息并非最新一条别人的消息，或者你连续的几句话中不同消息指代的是不同的消息或人时，才用 qq_reply 或 qq_send_message 的 replyToMessageId 指向具体那条；其他情况不要引用，别让对方猜。\n你可以调用工具查看未读消息、人设、状态，自行决定是否发言。开口前先看【对话收尾判断】：判断这段已自然结束时，不用再补一句，直接 qq_close_conversation 收尾。`;
   }
@@ -10142,7 +9920,10 @@ async function main() {
     activity.lastSpeechWake = wakeId;
   }
 
-  async function dispatchWakePrompt(key, reason, wakeSeq) {
+  async function dispatchWakePrompt(key, reason, wakeSeq, retried = false) {
+    const shutdownWake = reason === 'shutdownDrain';
+    const continuationWake = reason === 'queueContinuation';
+    if (shutdownWake ? !shuttingDown || Date.now() >= shutdownDeadline : shuttingDown) return;
     if (cfg.socialV2?.enabled === false) return;
     if (conversationChannel(key) !== 'group' || socialV2.paused) return;
     const stForGuard = getSocialV2State(key);
@@ -10169,6 +9950,18 @@ async function main() {
       return;
     }
     const st = stForGuard;
+    if ((shutdownWake || continuationWake) &&
+        (!dshReady || !canInlineQueueV2() || !queueHeadInRange(st, wakeSeq) || readQqMode() === 'silent')) return;
+    const deferContinuation = (delay) => {
+      if (retried || !(delay > 0) || st.queueContinuationTimer) return;
+      st.queueContinuationTimer = setTimeout(() => {
+        st.queueContinuationTimer = null;
+        if (socialV2.conversations.get(key) !== st) return;
+        void dispatchWakePrompt(key, reason, wakeSeq, true)
+          .catch(error => log(`[会话] 队列续投失败 ${key}：${error?.message ?? error}`));
+      }, delay + 50);
+      st.queueContinuationTimer.unref?.();
+    };
     // 鱼群保护：定时器/主动机会在保护期内不唤醒；只有人类 @/名字/提问/拍一拍且已记录 bypass 才放行。
     const bypass = st.fishGuardBypass && Number(st.fishGuardBypass.until) > Date.now()
       && Date.now() - Number(st.fishGuardBypass.at || 0) < 10 * 60 * 1000
@@ -10188,7 +9981,7 @@ async function main() {
     const directWake = groupProfileNow.large
       ? (isHardDirectWakeReason(reason) || hasStrictDirectUnread(st.unread, { selfNickname }))
       : (isSmallGroupDirectWake(reason) || fishGuardDirectUnread(st) || fishGuardOwnerUnread(st) || Boolean(bypass));
-    const tokenWake = policyWake ? null : tokenGuardWakeBlock(key, st, { direct: directWake, reason });
+    const tokenWake = policyWake ? null : tokenGuardWakeBlock(key, st, { direct: directWake && !shutdownWake && !continuationWake, reason });
     if (tokenWake) {
       // 记下最近一次硬拦（额度用完这类）：以前只写日志，界面上什么都看不到。
       st.lastWakeBlock = {
@@ -10200,6 +9993,11 @@ async function main() {
         maxDay: tokenWake.maxDay ?? null,
       };
       logThrottled(`token-guard:${key}`, 10 * 60_000, `[token-guard] 跳过唤醒 ${key}（${reason}）：${tokenWake.error}`);
+      if (shutdownWake) return;
+      if (continuationWake) {
+        if (tokenWake.reason === 'gap') deferContinuation(tokenWake.retryAfterMs);
+        return;
+      }
       if (tokenWake.retryAfterMs > 0 && !st.tokenRetryTimer) {
         const cap = tokenWake.reason === 'day' ? 10 * 60_000 : 60_000;
         const waitMs = Math.min(cap, Math.max(1000, Math.round(tokenWake.retryAfterMs)));
@@ -10226,7 +10024,8 @@ async function main() {
     const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
     // 被直接 @ / 叫到 / 引用 / 拍一拍时，强制实时唤醒：越过 2 分钟间隔和旧的 1 分钟/12 小时限频。
     // 仍然受 Token 的每日次数与近 24h 花费上限约束，不能靠 @ 无限烧。
-    const directBypass = directWake && tokenGuardCfg().enabled !== false && tokenGuardCfg().directBypassGap !== false;
+    const directBypass = !shutdownWake && !continuationWake && directWake
+      && tokenGuardCfg().enabled !== false && tokenGuardCfg().directBypassGap !== false;
     if (!policyWake && !directBypass && ((maxPerMinute > 0 && recentMinute >= maxPerMinute) || (maxPerHour > 0 && recentHour >= maxPerHour))) {
       let retryAfterMs = 0;
       if (maxPerMinute > 0 && recentMinute >= maxPerMinute) {
@@ -10236,6 +10035,11 @@ async function main() {
       if (maxPerHour > 0 && recentHour >= maxPerHour) {
         const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
         if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
+      }
+      if (shutdownWake) return;
+      if (continuationWake) {
+        deferContinuation(retryAfterMs);
+        return;
       }
       // 每次只等一小段（最长 60s）：小时级限频不会一次性睡满一小时而错过中途可用的窗口。
       const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
@@ -10297,11 +10101,14 @@ async function main() {
         // 不能在这里删除，否则补投的唤醒回合会丢失“未设置唤醒配置”的安全兜底。
         log(`[会话] 唤醒已入队 ${key}（${reason}），等待 DSH 恢复后补投`);
       }
+      if ((shutdownWake || continuationWake) && result?.skipped) rollbackWakeTime();
+      return result;
     } catch (error) {
       pendingWakeKeys.delete(key);
       disarmPendingWakeLease(key);
       rollbackWakeTime();
       log(`[会话] 唤醒投递失败 ${key}: ${error?.message ?? error}`);
+      return { ok: false };
     }
   }
 
@@ -10482,7 +10289,6 @@ async function main() {
   function appendHistoryCatchupV2(key, candidates, { trigger = 'online', watermark = 0, maxAgeMs, fetched = 0 } = {}) {
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
-    const unreadLimit = Number(cfg.socialV2?.context?.unreadLimit) || 30;
     const existingIds = new Set();
     for (const message of [...(st.recentMessages || []), ...(st.unread || [])]) {
       const id = String(message?.messageId ?? '').trim();
@@ -10524,13 +10330,10 @@ async function main() {
         st.recentMessages.push(msg);
         continue;
       }
-      msg.seq = (st.lastUnreadSeq || 0) + 1;
-      st.lastUnreadSeq = msg.seq;
+      enqueueMessageV2(st, msg);
       st.recentMessages.push(msg);
-      st.unread.push(msg);
     }
     if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-    if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
     // 水位按「本次看到的最新历史消息」推进（而不是 now）：历史接口返回后、下一次检查前
     // 到达的消息时间一定更大，不会被误跳；同一批消息也不会二次灌入。
     // 未来时间（时钟漂移/异常网关）不参与水位，否则会把之后正常的消息全跳过去。
@@ -10553,6 +10356,7 @@ async function main() {
   }
 
   async function catchUpHistoryForConversation({ key, kind, id }, conf, trigger) {
+    if (shuttingDown) return { key, ok: false, skipped: 'shutdown' };
     const st = getSocialV2State(key);
     const maxAgeMs = conf.maxAgeMinutes * 60_000;
     // 水位必须在 fetch 之前算：fetch 期间可能来实时消息，把 lastIncomingAt 推到现在；
@@ -10565,6 +10369,7 @@ async function main() {
       const candidate = await historyCandidateFromRaw(item);
       if (candidate) candidates.push(candidate);
     }
+    if (shuttingDown) return { key, ok: false, skipped: 'shutdown' };
     if (!candidates.length) {
       return { key, ok: true, fetched: 0, incoming: 0, self: 0, total: 0, wakeScheduled: false };
     }
@@ -10581,6 +10386,7 @@ async function main() {
   }
 
   async function runHistoryCatchUp(trigger = 'online', { force = false } = {}) {
+    if (shuttingDown) return { ok: true, skipped: 'shutdown', results: [] };
     const conf = historyCatchUpConfig();
     if (!conf.enabled) return { ok: true, disabled: true, results: [] };
     if (cfg.socialV2?.enabled === false) {
@@ -10693,6 +10499,9 @@ async function main() {
       clearTimeout(st.tokenRetryTimer);
       st.tokenRetryTimer = null;
     }
+    if (st.queueContinuationTimer) clearTimeout(st.queueContinuationTimer);
+    st.queueContinuationTimer = null;
+    delete st.wakeContinuation;
     if (Array.isArray(st.pendingWakeReasons)) st.pendingWakeReasons.length = 0;
   }
 
@@ -10787,6 +10596,7 @@ async function main() {
 
   // QQ 消息 → DSH prompt
   async function handleIncoming(kind, id, event, cfg) {
+    if (shuttingDown) return;
     const key = convKey(kind, id);
     const arrivalGeneration = sessions.generation(key);
     // 群画像：成员数缓存用于小群/大群分层；失败不影响消息处理。
@@ -10807,6 +10617,7 @@ async function main() {
       resolveReply: messageId => resolveReplyInfo(kind, id, messageId, event.self_id ?? selfUserId),
     });
     const quoteTargetIsSelf = quoteTarget.isSelf;
+    if (shuttingDown) return;
     // 引用和群名片查询可能挂起，写入前复查准入权限和会话代次。
     if (!isSessionAllowed(key)) {
       logThrottled(`drop:${key}`, 10 * 60_000, `[通道] 丢弃 ${key}（不是主人私聊、也不在白名单群）`);
@@ -11095,7 +10906,7 @@ async function main() {
 
   // 二代拍一拍（notify/poke）事件处理：写入消息流并按需唤醒。
   async function handlePokeNotice(event) {
-    if (!event || event.sub_type !== 'poke') return;
+    if (shuttingDown || !event || event.sub_type !== 'poke') return;
     const selfId = event.self_id;
     const groupId = event.group_id ?? event.groupId ?? null;
     const senderIdRaw = event.sender_id ?? event.user_id ?? event.sender?.user_id ?? null;
@@ -11136,6 +10947,7 @@ async function main() {
         sender = await resolveGroupMemberName(Number(id), senderId) || senderId;
       } catch {}
     }
+    if (shuttingDown) return;
     const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
     const isOwner = String(senderId) === String(cfg.ownerQQ ?? '');
     const msg = appendSocialV2Poke(key, {
@@ -11405,6 +11217,58 @@ async function main() {
     reconnect: true
   });
 
+  function shutdown(reason, timeoutMs = 10_000) {
+    if (shutdownPromise) return shutdownPromise;
+    shuttingDown = true;
+    shutdownDeadline = Date.now() + timeoutMs;
+    for (const key of socialV2.conversations.keys()) clearSocialV2Timers(key);
+    shutdownPromise = finishShutdown();
+    return shutdownPromise;
+
+    async function finishShutdown() {
+      log(`[退出] ${reason}，停止接收 QQ 消息，交付已排队的批次`);
+      const candidates = [...socialV2.conversations].flatMap(([key, st]) => {
+        const sessionId = state.sessions[key];
+        return st.unread.length && sessionId && conversationChannel(key) === 'group' && isCurrentSession(key, sessionId)
+          ? [{ key, st, sessionId }] : [];
+      });
+      let timer;
+      const deadline = new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); });
+      const drain = async () => {
+        while (Date.now() < shutdownDeadline && dshReady && canInlineQueueV2() && !socialV2.paused) {
+          const entry = candidates.shift();
+          if (!entry) return;
+          const { key, st, sessionId } = entry;
+          while (Date.now() < shutdownDeadline && dshReady &&
+            socialV2.conversations.get(key) === st && isCurrentSession(key, sessionId)) {
+            if (isConversationBusyV2(key, st)) {
+              await sleep(50);
+              continue;
+            }
+            if (!st.unread.length) break;
+            const result = await dispatchWakePrompt(key, 'shutdownDrain');
+            if (!result?.ok || result.skipped || result.command) break;
+          }
+        }
+      };
+      try {
+        await Promise.race([deadline, Promise.all(Array.from({ length: Math.min(candidates.length, 3) }, drain))]);
+      } catch (error) {
+        log(`[退出] 消息交付异常：${error?.message ?? error}`);
+      } finally {
+        shutdownDeadline = 0;
+        clearTimeout(timer);
+        const remaining = [...socialV2.conversations.values()].reduce((count, st) => count + st.unread.length, 0);
+        log(`[退出] ${remaining} 条消息仍在队列，保存会话状态`);
+        try { saveState(); } catch (error) { log('退出前保存会话映射失败:', error?.message ?? error); }
+        saveSocialV2State();
+        try { bot.close(1000, 'bridge shutdown'); } catch (error) { log('退出时关闭 QQ 连接失败:', error?.message ?? error); }
+        releaseLock();
+        process.exit(0);
+      }
+    }
+  }
+
   bot.onPrivateMessage(async (event) => {
     // 统一按字符串比较：网关可能把 id 序列化成 number/string 混用，
     // 用 `===` 漏掉自己发的消息会进入正常处理（可能触发自回复循环）。
@@ -11465,6 +11329,7 @@ async function main() {
   }
 
   bot.on('open', () => {
+    if (shuttingDown) return;
     // 用实际连接地址（自愈后可能与 config 里的初值不同，别打印过期的那个）
     const connectedUrl = bot.url ?? cfg.snowluma.wsUrl;
     snowlumaHealth.connected = true;
@@ -11595,6 +11460,7 @@ async function main() {
 
   bot.on('close', (info) => {
     snowlumaHealth.connected = false;
+    if (shuttingDown) return;
     log(`SnowLuma 连接断开（code=${info?.code ?? '?'}），重连中…`);
     // 1006 在每次启动/短暂抖动都会出现，重连通常几百毫秒；先给 15 秒观察窗口，
     // 窗口内重连成功就不记 L2、不弹窗（2026-10-31：用户明明连着却收到“通道断开”）。
@@ -11612,6 +11478,7 @@ async function main() {
     void healTokenIfStale(`close code=${info?.code ?? '?'}`);
   });
   bot.on('error', (error) => {
+    if (shuttingDown) return;
     // SDK 在 WS 升级被拒（401 / 建连失败）时可能**只 emit error、不 emit close**，
     // 于是挂在 close 上的 token 自愈永远不会触发 —— 表现为「桥接活着但收发全废」，
     // 用户只能靠手工改 token 绕过去（issue #19）。这里同样尝试一次（内部有 10s 节流）。
@@ -11623,6 +11490,7 @@ async function main() {
   });
 
   // SnowLuma 尚未就绪时不阻塞桥接启动：SDK 自带后台重连，DSH 侧照常连接。
+  shutdownBridge = shutdown;
   bot.connect().catch((error) => {
     // 说明为什么"第一次连不上"在这里几乎是**必然**的，避免用户把它当成故障：
     // SnowLuma 的 **HTTP token（默认 3000）与 WS token（默认 3001）是两个不同的值**
@@ -11641,17 +11509,17 @@ async function main() {
   await pumpMux();
 }
 
-process.on('SIGINT', () => {
-  log('退出中…');
+function requestBridgeShutdown(signal) {
+  if (shutdownBridge) {
+    void shutdownBridge(signal);
+    return;
+  }
   saveState();
   releaseLock();
   process.exit(0);
-});
-process.on('SIGTERM', () => {
-  saveState();
-  releaseLock();
-  process.exit(0);
-});
+}
+process.on('SIGINT', () => requestBridgeShutdown('SIGINT'));
+process.on('SIGTERM', () => requestBridgeShutdown('SIGTERM'));
 process.on('unhandledRejection', (error) => {
   // 打出 stack：只记 message 的话，「偶发一次」和「已经坏了六小时」看起来一模一样。
   log('未处理异常:', error?.stack ?? error?.message ?? error);

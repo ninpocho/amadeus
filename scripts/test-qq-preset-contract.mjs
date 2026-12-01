@@ -41,16 +41,13 @@ test('local/admin tool restrictions and existing compaction budgets stay intact'
   }
 });
 
-test('snapshots are optional, partial snapshots require reading, and watermarks are not message IDs', () => {
-  assert.match(prefix, /可能附带【本次消息快照】/);
-  assert.match(prefix, /partial=true[^。]*继续读取/);
-  assert.match(prefix, /readThroughSeq 是桥接本地的 seq，不是 QQ messageId/);
-  assert.match(prefix, /引用和看图用消息的 messageId/);
-  assert.match(prefix, /没有水位[^。]*省略 throughSeq/);
-});
-
-test('one closing action can acknowledge the read watermark', () => {
-  assert.match(prefix, /qq_mark_read\(throughSeq=/);
+test('the preset describes FIFO consumption and read-only history', () => {
+  assert.match(prefix, /可能附带【本次消息】/);
+  assert.match(prefix, /qq_read 和 qq_wait_for_messages 都从当前会话队头按顺序取出消息/);
+  assert.match(prefix, /unreadCount 表示队列剩余条数/);
+  assert.match(prefix, /历史和详情查询不会消耗队列/);
+  assert.match(prefix, /引用、查看详情和看图用消息的 messageId/);
+  assert.doesNotMatch(prefix, /qq_mark_read|throughSeq|afterSeq/);
 });
 
 test('pre-reply quiet checks, waiting for replies have distinct instructions', () => {

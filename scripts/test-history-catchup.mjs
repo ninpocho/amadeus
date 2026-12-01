@@ -124,7 +124,6 @@ const savedState = {
       unread: [],
       lastIncomingAt: now - 3600_000,
       lastUnreadSeq: 1,
-      lastReadThroughSeq: 1,
     },
   },
 };
@@ -162,7 +161,7 @@ try {
   assert.equal(st.unread.length, 2, '只把群友消息放进未读');
   assert.deepEqual(Array.from(st.unread, (m) => m.messageId), ['9001', '9003']);
   assert.ok(st.unread.every((m) => m.history === true), '补回来的消息必须带 history=true');
-  assert.ok(st.unread.every((m) => m.history === true && m.seq > 0), '历史消息必须有本地 seq，才能被 qq_mark_read 处理');
+  assert.ok(st.unread.every((m) => m.history === true && m.seq > 0), '入队后分配本地 seq');
   assert.ok(st.recentMessages.some((m) => m.messageId === '9002' && m.isSelf === true), '自己的旧消息只进 recent');
   assert.equal(st.recentMessages.some((m) => m.messageId === '9002' && st.unread.includes(m)), false);
   assert.equal(st.recentMessages.some((m) => m.messageId === '9004'), false, '黑名单用户的消息不得入库');
@@ -172,11 +171,9 @@ try {
   assert.equal(st.pendingWakeTimer, null, '群历史消息不能触发实时参与');
 
   // 快照与唤醒提示必须让模型看出这是历史消息。
-  const snapshot = h.buildWakeSnapshotV2(GROUP);
-  assert.ok(snapshot.messages.some((m) => m.messageId === '9001' && m.history === true), '唤醒快照必须带 history 标记');
   const prompt = h.buildWakePromptV2(GROUP, 'history');
   assert.ok(prompt.includes('【上线补历史】'), 'history 唤醒原因必须有自己的提示词');
-  assert.ok(prompt.includes('不要当成刚刚发生'), '提示词必须告诉模型不要当新消息');
+  assert.ok(prompt.includes('只回应仍然相关的内容'), '提示词必须告诉模型不要当新消息');
 
   // 再跑一次：同一批消息不得重复灌入，也不应再次唤醒。
   const again = await h.runHistoryCatchUp('test', { force: true });

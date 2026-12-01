@@ -11,7 +11,7 @@ export function createTurnCompletion(ops) {
             ops.log(`摘要投喂 turn 结束，静默 (${key})`);
             return;
         }
-        ops.finishWake(key);
+        ops.finishWake(key, sessionId, turn);
         const channel = ops.channel(key);
         if (turn.reason.kind === 'error') {
             const message = ops.errorForDisplay(key, turn.reason.error?.message ?? '未知错误');

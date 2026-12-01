@@ -29,8 +29,6 @@ function seedChat(h, key = 'private:123') {
     isOwner: false, media: [], hasMedia: false, time: now - 30 * 1000,
   });
   st.lastAiReplyAt = now - 30 * 1000;
-  // 模拟「这些消息已经通过唤醒快照展示给模型」；close 只确认展示过的水位。
-  st.modelSeenSeqs = new Set(st.unread.map((m) => m.seq));
   return st;
 }
 
@@ -44,8 +42,8 @@ await test('收尾接口：写结束点、保持唤醒配置、返回冷却，�
   });
   assert.equal(r.ok, true);
   assert.equal(r.wakeKept, true);
-  assert.equal(r.markedCount, beforeUnread);
-  assert.equal(r.unreadCount, 0);
+  assert.equal(st.unread.length, beforeUnread);
+  assert.equal(r.unreadCount, beforeUnread);
   assert.ok(r.cooldownUntil > now);
   assert.equal(st.closure.summary, '聊到扯平这件事');
   assert.equal(st.closure.nextOpening, '问问她周末去不去看展');

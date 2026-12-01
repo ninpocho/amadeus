@@ -45,7 +45,7 @@ function messageItem(message, caps) {
         ].filter(Boolean),
     };
 }
-export function buildContextSnapshot({ key = '', st, include, caps, afterSeq = 0, now = Date.now(), groupName = '', } = {}) {
+export function buildContextSnapshot({ key = '', st, include, caps, now = Date.now(), groupName = '', } = {}) {
     const state = isRecord(st) ? st : {};
     const limits = isRecord(caps) ? caps : {};
     const c = {
@@ -57,15 +57,12 @@ export function buildContextSnapshot({ key = '', st, include, caps, afterSeq = 0
     const wanted = new Set(Array.isArray(include) && include.length
         ? SECTIONS.filter(section => include.includes(section))
         : SECTIONS);
-    const cursor = Number(afterSeq) || 0;
     const unreadAll = records(state.unread).filter(message => !message.isSelf);
-    const unreadFiltered = cursor > 0 ? unreadAll.filter(message => Number(message.seq) > cursor) : unreadAll;
-    const unreadSlice = unreadFiltered.slice(-c.unread);
+    const unreadSlice = unreadAll.slice(0, c.unread);
     const unread = {
         items: unreadSlice.map(message => messageItem(message, c)),
-        total: unreadFiltered.length,
-        truncated: unreadFiltered.length > unreadSlice.length,
-        nextAfterSeq: messageSequence(unreadSlice.at(-1)?.seq) ?? cursor,
+        total: unreadAll.length,
+        truncated: unreadAll.length > unreadSlice.length,
     };
     const recentAll = records(state.recentMessages);
     const recentSlice = recentAll.slice(-c.recent);
@@ -122,7 +119,6 @@ export function buildContextSnapshot({ key = '', st, include, caps, afterSeq = 0
         caps: c,
         counts: {
             unread: unreadAll.length,
-            unreadAfterSeq: unreadFiltered.length,
             recent: recentAll.length,
             activeMembers: activeMembers.length,
         },

@@ -284,10 +284,10 @@ const server = new McpServer({ name: 'snowluma-safe', version: '0.2.0-r4' });
 // 所以这三个仍然只在调用时由桥接校验。
 const TOOL_CONFIG_FLAGS = {
   qq_get_context_snapshot: 'getSnapshot',
+  qq_read: 'getUnread',
   qq_get_unread_messages: 'getUnread',
   qq_get_recent_messages: 'getRecent',
   qq_social_state: 'socialState',
-  qq_mark_read: 'markRead',
   qq_close_conversation: 'closeConversation',
   qq_send_burst: 'sendBurst',
   qq_send_message: 'sendMessage',
@@ -438,23 +438,21 @@ server.tool(
 // ── 群聊工具 ─────────────────────────────────────────
 server.tool(
   'qq_get_context_snapshot',
-  '一次读取会话上下文：未读 + 最近 + 会话状态 + 活跃成员。默认只返回最近少量摘要，带 truncated/refs；需要精确正文再用 qq_get_message_detail。避免连续调用 unread/recent/social/activeMembers。',
+  '只读查看会话上下文：待处理队列预览、最近历史、会话状态与活跃成员。用 qq_read 取出排队消息，用 qq_get_message_detail 查看精确正文。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     include: z.array(z.enum(['unread', 'recent', 'social', 'activeMembers'])).optional().describe('默认四类都取；只取需要的可减少结果'),
     unreadLimit: z.number().int().min(1).max(100).optional().describe('未读最多返回条数，默认 12'),
     recentLimit: z.number().int().min(1).max(100).optional().describe('最近消息最多返回条数，默认 10'),
-    afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('只取本地 seq 大于该水位的未读；用于补读'),
     textChars: z.number().int().min(40).max(2000).optional().describe('每条正文最多字符，默认 200'),
   },
-  async ({ key, token, include, unreadLimit, recentLimit, afterSeq, textChars }) => {
+  async ({ key, token, include, unreadLimit, recentLimit, textChars }) => {
     try {
       const q = new URLSearchParams({ key });
       if (Array.isArray(include) && include.length) q.set('include', include.join(','));
       if (unreadLimit) q.set('unreadLimit', String(unreadLimit));
       if (recentLimit) q.set('recentLimit', String(recentLimit));
-      if (afterSeq) q.set('afterSeq', String(afterSeq));
       if (textChars) q.set('textChars', String(textChars));
       const data = await agentApi('/api/socialV2/snapshot?' + q.toString(), { headers: { 'x-agent-token': token } });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
@@ -464,26 +462,6 @@ server.tool(
   }
 );
 server.tool(
-  'qq_read',
-  '一次读全当前会话（2026-11-04 复合工具）：等于 qq_get_context_snapshot 的常用形态，一次调用就能拿到未读 + 最近 + 社交状态 + 活跃成员。**优先用它**，不要连着调 unread + recent + social + activeMembers —— 每多调一次就多付一遍整段上下文。部分未读被截断（partial=true）时，用 afterSeq=返回里的 readThroughSeq 继续补读。',
-  {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('只取本地 seq 大于该水位的未读；补读时传上一条返回的 readThroughSeq'),
-  },
-  async ({ key, token, afterSeq }) => {
-    try {
-      const q = new URLSearchParams({ key });
-      if (afterSeq !== undefined) q.set('afterSeq', String(afterSeq));
-      const data = await agentApi('/api/socialV2/snapshot?' + q.toString(), { headers: { 'x-agent-token': token } });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: '读取失败：' + String(error?.message ?? error) }], isError: true };
-    }
-  }
-);
-
-server.tool(
   'qq_reply_and_finish',
   '一次做完「回话 + 收尾」（2026-11-04 复合工具）：发完消息顺手把这段对话收掉，省掉单独调 qq_close_conversation 的那一步（少一步就少付一遍上下文）。适合：你回完这句就该结束的情况（对方说完收尾语、话题闭环、道别）。还在聊、要等对方补充时不要用它，改用 qq_send_message。对方明确在提问/求助时先用 qq_send_message 回完，桥接也会拒绝这种收尾。',
   {
@@ -492,9 +470,8 @@ server.tool(
     messages: z.union([z.array(z.string()).min(1), z.string()]).describe('要发送的内容：字符串=一条，数组=多条（一次最多 8 条）'),
     summary: z.string().max(200).optional().describe('这次收在哪（一句话，给下次的自己看）'),
     nextOpening: z.string().max(120).optional().describe('下次可以怎么自然接（一句话，可选）'),
-    throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('已读水位，用已查看结果里的 readThroughSeq')
   },
-  async ({ key, token, messages, summary, nextOpening, throughSeq }) => {
+  async ({ key, token, messages, summary, nextOpening }) => {
     try {
       let finalMessages = messages;
       if (typeof finalMessages === 'string') {
@@ -518,7 +495,7 @@ server.tool(
       try {
         closed = await agentApi('/api/socialV2/close', {
           method: 'POST',
-          body: JSON.stringify({ key, throughSeq, summary, nextOpening }),
+          body: JSON.stringify({ key, summary, nextOpening }),
           headers: { 'x-agent-token': token }
         });
       } catch (error) {
@@ -532,18 +509,19 @@ server.tool(
   }
 );
 
-server.tool(
-  'qq_get_unread_messages',
-  '查看未读消息，不自动标记已读。大量积压或快照 partial=true 时，用 afterSeq=readThroughSeq 从水位后按时间顺序补读；从最早未读开始传 0。',
+for (const name of ['qq_read', 'qq_get_unread_messages']) server.tool(
+  name,
+  '从当前会话队头按入队顺序取出一批消息，返回 messages 和队列剩余条数 unreadCount。消息在读取时出队，需要更多时可继续读取。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    limit: z.number().optional().describe('最多返回条数，默认 30，最大 100'),
-    afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('读取本地 seq 大于此水位的最早一页；省略则沿用返回最新一页的旧行为')
+    limit: z.number().int().min(1).max(100).optional().describe('本次最多取出的条数，同时受后台批次上限约束'),
   },
-  async ({ key, token, limit, afterSeq }) => {
+  async ({ key, token, limit }) => {
     try {
-      const data = await agentApi(`/api/socialV2/unread?key=${encodeURIComponent(key)}&limit=${limit ?? 30}${afterSeq === undefined ? '' : `&afterSeq=${afterSeq}`}`, { headers: { 'x-agent-token': token } });
+      const data = await agentApi('/api/socialV2/unread', {
+        method: 'POST', body: JSON.stringify({ key, limit }), headers: { 'x-agent-token': token },
+      });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `获取未读消息失败：${error?.message ?? error}` }], isError: true };
@@ -585,39 +563,20 @@ server.tool(
 );
 
 server.tool(
-  'qq_mark_read',
-  '将指定会话已查看的未读消息标记为已读。throughSeq 使用最近读取结果的 readThroughSeq，避免清除读取后才到达的新消息；省略 throughSeq 会按旧行为清空当前全部未读，因此推荐始终带上水位。',
-  {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('本次确认已读的消息水位，使用已查看结果中的 readThroughSeq；不会清除更晚到达的消息')
-  },
-  async ({ key, token, throughSeq }) => {
-    try {
-      const data = await agentApi('/api/socialV2/mark-read', { method: 'POST', body: JSON.stringify({ key, throughSeq }), headers: { 'x-agent-token': token } });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `标记已读失败：${error?.message ?? error}` }], isError: true };
-    }
-  }
-);
-
-server.tool(
   'qq_close_conversation',
-  '自然结束当前这段对话：不再发消息，只记下这次收在哪、下次可以怎么接。结束后仍保持唤醒。适合：双方都已收尾、没有新内容、或你不想硬接一句。对方明确在提问/求助时不要用它逃避，先用 qq_send_message 回完；桥接也会直接拒绝。和 qq_mark_read 的区别：mark_read 只是划走消息，close 会留下结束点，让下次接得自然。不要每轮都收尾。',
+  '自然结束当前这段对话，记录这次收在哪、下次怎么接。结束后仍能唤醒，排队消息留待读取。对方明确在提问或求助时先回复，桥接会拒绝过早收尾。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('可同时确认已读水位：使用已查看结果中的 readThroughSeq；不传则只确认已经展示给你的那部分'),
     reason: z.enum(['natural', 'topic-done', 'explicit-end', 'busy', 'tired', 'other']).optional().describe('收尾原因：natural=自然收尾 / topic-done=话题聊完 / explicit-end=对方道别 / busy=各自去忙 / tired=聊累了 / other=其它'),
     summary: z.string().max(200).optional().describe('这次收在哪（一句话，给下次的自己看）'),
     nextOpening: z.string().max(120).optional().describe('下次可以怎么自然接（一句话，可选）')
   },
-  async ({ key, token, throughSeq, reason, summary, nextOpening }) => {
+  async ({ key, token, reason, summary, nextOpening }) => {
     try {
       const data = await agentApi('/api/socialV2/close', {
         method: 'POST',
-        body: JSON.stringify({ key, throughSeq, reason, summary, nextOpening }),
+        body: JSON.stringify({ key, reason, summary, nextOpening }),
         headers: { 'x-agent-token': token }
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
@@ -743,11 +702,11 @@ if (cfg.socialV2?.tools?.sendPoke !== false) {
 
 server.tool(
   'qq_wait_for_messages',
-  '等待分两种用途。首答前已读消息、只想确认有没有补充：用 purpose="reply"，按最后来信时间补足 quietMs 静默，已安静足够就立即返回；读取/思考时新到的消息（含本轮开始后、调用前到的）也会返回，新消息重算静默。timeoutMs 是最长预算，不要求等满；预算到但 quiet=false 不代表对方已说完。等对方继续说、等回复：用默认 purpose="messages"；已有本轮没看过的消息会立即返回，没有才等新消息，收到后才按 quietMs 等静默，没有新消息会等到 timeoutMs，单传 quietMs 不会缩短总等待。静默下限由后台配置，默认 10000ms。直接看 newMessages、unreadCount 和 readThroughSeq，返回消息无需重复查询；仍有未展示未读才补读。积压消息按配置有界交付（默认最多 20 条/4000 字）；超出部分用 foldedCount/foldedPreview 标记，不要要求一次性倒出全部历史。',
+  '从当前会话队头取出一批消息，返回 newMessages 与队列剩余数 unreadCount。默认 purpose="messages"，有足够积压即返回，否则等待来信与静默。首答前只确认对方是否说完，用 purpose="reply"，按最后来信补足 quietMs。timeoutMs 是最长预算，预算到也会取出当时可用的消息。未取出的消息保留在队列。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    purpose: z.enum(['messages', 'reply']).optional().describe('默认 messages：等新消息/回复/睡前观察；reply：回复前短静默，计入最后来信后已过去的时间，绝不授予睡前观察资格'),
+    purpose: z.enum(['messages', 'reply']).optional().describe('默认 messages：等新消息或回复；reply：回复前补足最后来信后的静默'),
     timeoutMs: z.number().optional().describe('等待预算毫秒数，默认 30000、最大 600000；reply 达到静默即返回，不必等满'),
     minNewMessages: z.number().optional().describe('仅 messages 用途：至少等到多少条新消息才进入静默窗口，默认 1；reply 用途会忽略它'),
     quietMs: z.number().optional().describe('静默窗口毫秒数，建议 10000~12000；reply 从最后来信开始计时，messages 只在等到新消息后计时；后台默认至少 10000')

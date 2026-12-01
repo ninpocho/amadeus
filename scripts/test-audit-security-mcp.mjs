@@ -140,7 +140,7 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
           res.statusCode = 200;
           res.complete = false;
           callback(res);
-          res.end(JSON.stringify({ ok: true, newMessages: [], readThroughSeq: 7 }));
+          res.end(JSON.stringify({ ok: true, newMessages: [], unreadCount: 7 }));
         });
       };
       return req;
@@ -159,7 +159,7 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
   assert.equal(requested.hostname, '127.0.0.1');
   assert.ok(Number(requested.port) > 0, '必须打到控制台端口');
   assert.match(String(requested.body), /"timeoutMs":300000/);
-  assert.equal(JSON.parse(result.content[0].text).readThroughSeq, 7, '长轮询响应必须原样返回给模型');
+  assert.equal(JSON.parse(result.content[0].text).unreadCount, 7, '长轮询响应必须原样返回给模型');
 });
 
 // 回归：桥接个别分支会把 error 回成**对象**。直接 `new Error(obj)` 会变成

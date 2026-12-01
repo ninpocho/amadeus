@@ -1,13 +1,17 @@
 const priority = {
     ownerMention: 110, private: 100, atMention: 90,
     replyCheck: 40,
-    history: 25, backlog: 22, proactiveCheck: 20,
+    history: 25, backlog: 22, proactiveCheck: 20, queueContinuation: 10,
 };
 const timerReasons = new Set(['replyCheck', 'proactiveCheck', 'bootstrap', 'admin', 'history', 'backlog']);
 export function isTimerWakeReason(reason) {
     return timerReasons.has(reason.split(':')[0]);
 }
 function relevant(st, wake) {
+    if (wake.reason === 'queueContinuation') {
+        const head = st.unread[0];
+        return Boolean(head && (head.seq ?? 0) <= wake.seq);
+    }
     return isTimerWakeReason(wake.reason) || st.unread.some(message => message.seq === wake.seq);
 }
 function strongest(items) {
@@ -42,7 +46,7 @@ export function createWakeScheduler(ops) {
             return;
         const st = ops.state(key);
         const source = seq ?? st.lastUnreadSeq;
-        if (!st.pendingWakeTimer && ops.busy(key, st)) {
+        if (!st.pendingWakeTimer && reason !== 'queueContinuation' && ops.busy(key, st)) {
             defer(st, reason, source);
             return;
         }
@@ -52,12 +56,19 @@ export function createWakeScheduler(ops) {
         if (st.pendingWakeTimer)
             return;
         st.pendingWakeTimer = ops.startBatch(key, st, () => {
-            const wake = strongest(batch.filter(item => relevant(st, item)));
+            const eligible = batch.filter(item => relevant(st, item));
+            const wake = strongest(eligible);
             cancelBatch(st);
             if (!wake || !ops.allowed(key))
                 return;
+            const continuation = eligible.find(item => item.reason === 'queueContinuation');
             const sourceSeq = isTimerWakeReason(wake.reason) ? undefined : wake.seq;
-            void ops.dispatch(key, wake.reason, sourceSeq).catch(error => ops.log(`唤醒投递失败 ${key} (${wake.reason})：${error}`));
+            void ops.dispatch(key, wake.reason, sourceSeq).then(result => {
+                if (continuation && continuation !== wake && (!result || result.skipped) && ops.allowed(key)
+                    && ops.state(key) === st && relevant(st, continuation)) {
+                    return ops.dispatch(key, continuation.reason, continuation.seq);
+                }
+            }).catch(error => ops.log(`唤醒投递失败 ${key} (${wake.reason})：${error}`));
         }, ops.delay(key, reason, st));
     }
     function onTurnEnd(key) {

@@ -18,7 +18,7 @@ try {
       user_id: userId, message_id: userId, message: '测试群消息', sender: { nickname: '同一个群昵称' },
     }, harness.cfg);
   }
-  const [member, owner] = harness.buildWakeSnapshotV2(group).messages;
+  const [member, owner] = harness.consumeWakeBatchV2(group).messages;
   assert.equal(member.isOwner, undefined);
   assert.equal(member.ownerLabel, undefined);
   assert.equal(owner.isOwner, true);

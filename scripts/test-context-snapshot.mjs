@@ -35,9 +35,9 @@ assert.equal(snap.recent.items.some((m) => m.isSelf), true);
 assert.equal(snap.activeMembers[0].name, 'B');
 assert.equal(snap.social.lastWakeReason, 'question');
 
-const after = buildContextSnapshot({ key: 'group:1', st, caps: { unread: 10 }, afterSeq: 1, now: 1 });
-assert.equal(after.unread.total, 2);
-assert.equal(after.unread.items[0].seq, 2);
+const preview = buildContextSnapshot({ key: 'group:1', st, caps: { unread: 1 }, now: 1 });
+assert.equal(preview.unread.total, 3);
+assert.equal(preview.unread.items[0].seq, 1);
 
 const only = buildContextSnapshot({ key: 'group:1', st, include: ['social'], now: 1 });
 assert.ok(only.social && !only.unread && !only.recent);
