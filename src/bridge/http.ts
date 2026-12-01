@@ -45,12 +45,89 @@ type Response = {
 export type Caller = { kind: 'console' } | { kind: 'session'; token: string; key: string };
 export type CallerKind = Caller['kind'];
 
-type RouteRequest = { caller: Caller; url: URL; readBody(): Promise<Record<string, unknown>> };
-type Reply = { status: number; body: unknown };
+type RouteRequest = {
+  caller: Caller;
+  url: URL;
+  key?: string;
+  signal?: AbortSignal;
+  readBody(): Promise<Record<string, unknown>>;
+};
+export type Reply = { status: number; body: unknown };
+type Guard = (request: RouteRequest) => Reply | void | Promise<Reply | void>;
 export type Route = {
   callers: readonly CallerKind[];
-  handle(request: RouteRequest): Reply | Promise<Reply>;
+  allowPaused?: boolean;
+  guards?: readonly Guard[];
+  handle(request: RouteRequest): Reply | undefined | Promise<Reply | undefined>;
 };
+
+export function rejectRequest(status: number, error: string): Reply {
+  return { status, body: { ok: false, error } };
+}
+
+type AgentAccess = {
+  agentTokenOk(key: string, token: string): boolean;
+  isSessionAllowed(key: string): boolean;
+  sessionToolEnabled(key: string, flag: string): boolean;
+};
+type ToolScope = { toolFlag: string; toolName: string };
+
+export function checkAgentScope(
+  access: AgentAccess, caller: Caller, key: string, scope?: ToolScope,
+): Reply | undefined {
+  if (caller.kind === 'console') return;
+  if (!access.agentTokenOk(key, caller.token)) return rejectRequest(403, 'agent token 无效');
+  if (!access.isSessionAllowed(key)) return rejectRequest(403, '目标不在当前模式允许范围内');
+  if (scope && !access.sessionToolEnabled(key, scope.toolFlag)) {
+    return rejectRequest(403, '工具未启用：' + scope.toolName);
+  }
+}
+
+export function agentScope(
+  access: AgentAccess, { keySource, ...scope }: ToolScope & { keySource: 'body' | 'query' },
+): Guard {
+  return async request => {
+    const rawKey = keySource === 'body' ? (await request.readBody()).key : request.url.searchParams.get('key');
+    const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+    if (!key) return rejectRequest(400, 'key 不能为空');
+    const denied = checkAgentScope(access, request.caller, key, scope);
+    if (denied) return denied;
+    request.key = key;
+  };
+}
+
+export function requireWritable(storeName: string, isWritable: () => boolean): Guard {
+  return () => {
+    if (!isWritable()) {
+      return rejectRequest(503, `${storeName}处于只读降级状态（启动时加载失败，未覆盖原文件），本次修改不会落盘；请修复 state/ 下的对应文件后重启桥接`);
+    }
+  };
+}
+
+export async function runRoute(route: Route, request: RouteRequest, sessionAvailable: (key: string) => boolean) {
+  if (request.caller.kind === 'session' && !route.allowPaused && !sessionAvailable(request.caller.key)) {
+    return rejectRequest(403, '群聊 AI 已暂停或关闭');
+  }
+  for (const guard of route.guards ?? []) {
+    const denied = await guard(request);
+    if (denied) return denied;
+  }
+  return route.handle(request);
+}
+
+export function jsonRoute(
+  callers: readonly CallerKind[], guards: readonly Guard[],
+  handle: (request: RouteRequest, sendJson: (body: unknown, status?: number) => void) => void | Promise<void>,
+): Route {
+  return {
+    callers, guards,
+    async handle(request) {
+      let reply: Reply | undefined;
+      await handle(request, (body, status = 200) => { reply = { body, status }; });
+      return reply;
+    },
+  };
+}
 
 export const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
@@ -122,9 +199,8 @@ export function openHttpRequest(
   auth: {
     consoleTokenMatches(token: string): boolean;
     sessionKeyForToken(token: string): string | undefined;
-    allowsSessionRoute(route: string): boolean;
   },
-  routes: ReadonlyMap<string, Route>
+  findRoute: (method: string | undefined, pathname: string) => Route | undefined,
 ) {
   let url;
   try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
@@ -158,8 +234,7 @@ export function openHttpRequest(
     }
     return;
   }
-  const routeKey = req.method + ' ' + url.pathname;
-  const route = routes.get(routeKey);
+  const route = findRoute(req.method, url.pathname);
   const token = req.headers['x-agent-token'];
   let caller: Caller = { kind: 'console' };
   if (token !== undefined || req.headers['x-agent-call'] !== undefined) {
@@ -170,8 +245,7 @@ export function openHttpRequest(
     }
     caller = { kind: 'session', token, key };
   }
-  if (route ? !route.callers.includes(caller.kind)
-    : caller.kind === 'session' && !auth.allowsSessionRoute(routeKey)) {
+  if (route ? !route.callers.includes(caller.kind) : caller.kind === 'session') {
     if (caller.kind === 'session') {
       sendJson({ ok: false, code: 'CONSOLE_ONLY', error: '该接口仅控制台可用', hint: '请用设置页/控制台（x-console-token）；AI 请走对应的 v2 工具面' }, 403);
       return;

@@ -1911,7 +1911,6 @@ button:active:not(:disabled) {
       <div class="row" style="margin-top:10px">
         <button id="v2PauseBtn" class="danger">暂停二代 AI</button>
         <button id="v2ResumeBtn">恢复二代 AI</button>
-        <button id="v2ResetBtn" class="danger">重置二代状态</button>
         <button id="v2ConfigSaveTop" style="font-weight:bold;padding:6px 14px">保存当前参数</button>
         <span class="meta" id="v2ActivityStatus">读取中…</span>
       </div>
@@ -3260,16 +3259,6 @@ document.getElementById('v2PauseBtn').addEventListener('click', async () => {
 document.getElementById('v2ResumeBtn').addEventListener('click', async () => {
   await api('/api/socialV2/activity', 'POST', { paused: false });
   refreshV2Activity();
-});
-document.getElementById('v2ResetBtn').addEventListener('click', async () => {
-  if (!confirm('确定重置二代 AI 状态？\n将清空所有二代会话、未读消息和定时器；工具调用日志会保留。')) return;
-  const r = await api('/api/socialV2/reset', 'POST', {});
-  const msg = document.getElementById('v2ConfigMsg');
-  msg.textContent = r.ok ? '✅ 已重置二代状态' : ('❌ ' + (r.error || '失败'));
-  msg.className = r.ok ? 'meta ok' : 'meta err';
-  refreshV2Activity();
-  document.getElementById('v2AllStatesOutput').textContent = '（全部会话状态：空）';
-  document.getElementById('v2StateOutput').textContent = '（空）';
 });
 document.getElementById('v2StateView').addEventListener('click', viewV2State);
 document.getElementById('v2ForceWake').addEventListener('click', async () => {

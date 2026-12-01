@@ -14,7 +14,6 @@ let activeCard;
 let rejectPersonaWrite = false;
 const layered = await bridgeHarness({
   config: { admin: { displayName: '测试主人称呼' } },
-  savedState: { sessions: {}, groupPersonaSessions: { [group]: 'obsolete' } },
   files: {
     'fixtures/persona.md': '# 角色包\n角色包核心\n\n## 回复示例\n好呀 行吧',
     'dsh/surfcore/characters/fixture/memory/memory-card-prompt-qq-groups.json': { blocks: { [ownerKey]: '历史记忆探针' } },
@@ -67,7 +66,6 @@ try {
     const key = new Headers(init.headers).get(QQ_PERSONA_KEY_HEADER);
     const state = JSON.parse(fs.readFileSync(path.join(stateDir, 'sessions.json'), 'utf8'));
     assert.equal(state.sessions[key], id);
-    assert.equal('groupPersonaSessions' in state, false);
     if (key === ownerKey && privateProbe) await privateProbe();
     return hostAvailable ? Response.json(provider.health(id, key)) : new Response(null, { status: 503 });
   };

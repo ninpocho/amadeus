@@ -51,7 +51,7 @@
 加载角色（`POST /dsh-surfcore/api/characters {action:'load', id}`）按固定顺序：
 
 1. `memoryCardIdle()` + `vectorMemoryIdle()`：等记忆卡维护/压缩与向量编码的异步链清空，避免半截写盘；
-2. 若 QQ 桥接在跑：先 `stopAllBridgeSessions()` 逐个 reset 会话 + `/api/socialV2/reset`，再停进程；
+2. 若 QQ 桥接在跑，先调用 `POST /api/sessions/retire-all` 撤销映射和会话令牌并等待 DSH 清理，成功后停进程。清理失败时取消角色切换或回档，并显示失败原因。
    桥接停不下来 → 直接失败，**不切换**；
 3. 给旧角色拍 `before-switch` 快照；
 4. 原子写 `current.json`（`epoch + 1`），更新 manifest / `index.json`；

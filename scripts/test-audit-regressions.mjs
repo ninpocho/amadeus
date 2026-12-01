@@ -42,6 +42,8 @@ async function test(name, run) {
 
 function call(port, pathname, { method = 'GET', headers = {}, body, token } = {}) {
   const h = { 'content-type': 'application/json', ...CONSOLE, ...headers };
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  if (payload !== undefined) h['content-length'] = Buffer.byteLength(payload);
   if (token) h['x-agent-token'] = token;
   return new Promise((resolve, reject) => {
     const request = http.request({ host: '127.0.0.1', port, path: pathname, method, headers: h }, (response) => {
@@ -55,7 +57,7 @@ function call(port, pathname, { method = 'GET', headers = {}, body, token } = {}
     });
     request.on('error', reject);
     request.setTimeout(15000, () => request.destroy(new Error('request hung')));
-    request.end(body === undefined ? undefined : JSON.stringify(body));
+    request.end(payload);
   });
 }
 
@@ -67,6 +69,110 @@ async function withServer(h, run) {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+await test('批量退役立即撤权，等待远端清理，失败后仍可重试', async () => {
+  const h = await bridgeHarness({ files: { 'state/qq-activity.log': '保留活动记录\n' } });
+  try {
+    const group = 'group:456';
+    const owner = 'private:123';
+    const groupId = await h.ensureSession(group);
+    const ownerId = await h.ensureSession(owner);
+    h.calls.cancelled.length = 0;
+    const groupToken = h.getSocialV2State(group).agentToken;
+    const stop = h.api.stopSessionWork;
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    h.api.stopSessionWork = async id => {
+      if (id === groupId) {
+        entered.resolve();
+        await release.promise;
+        throw new Error('模拟停止失败');
+      }
+      return stop(id);
+    };
+    await withServer(h, async port => {
+      const endpoint = '/api/sessions/retire-all';
+      assert.equal((await call(port, endpoint, { method: 'POST', token: groupToken })).json.code, 'CONSOLE_ONLY');
+      assert.equal((await call(port, '/api/socialV2/reset', { method: 'POST' })).status, 404);
+      const retiring = call(port, endpoint, { method: 'POST' });
+      try {
+        await Promise.race([entered.promise, retiring.then(result => { throw new Error(result.body); })]);
+        assert.deepEqual(Object.keys(h.state.sessions), []);
+        assert.deepEqual(new Set(h.calls.forgotten), new Set([groupId, ownerId]));
+        assert.equal((await call(port, '/api/status', { token: groupToken })).status, 403);
+        assert.equal((await call(port, endpoint, { method: 'POST' })).status, 409);
+        await assert.rejects(h.ensureSession(group));
+      } finally {
+        release.resolve();
+      }
+      const failure = await retiring;
+      assert.equal(failure.status, 502, failure.body);
+      assert.match(failure.json.error, /模拟停止失败/);
+      h.api.stopSessionWork = stop;
+      const retry = await call(port, endpoint, { method: 'POST' });
+      assert.equal(retry.status, 200, retry.body);
+      assert.equal(retry.json.stoppedCount, 1);
+      assert.deepEqual(h.calls.cancelled, [ownerId, groupId]);
+      await assert.rejects(h.ensureSession(group));
+    });
+    assert.match(fs.readFileSync(path.join(h.temp, 'state/qq-activity.log'), 'utf8'), /保留活动记录/);
+  } finally { await h.close(); }
+});
+
+await test('清空工作区去重已映射会话并排除无关会话', async () => {
+  const h = await bridgeHarness({ files: { 'state/qq-activity.log': '旧活动记录\n' } });
+  try {
+    const id = await h.ensureSession('group:456');
+    h.calls.cancelled.length = 0;
+    const directory = path.join(h.temp, 'state', 'agents');
+    h.api.sessions.list = async () => ({ result: { ok: true, value: { items: [
+      { sessionId: id, cwd: directory },
+      { sessionId: 'unmapped', cwd: directory },
+      { sessionId: 'child', cwd: directory, parentSessionId: id },
+      { sessionId: 'external', cwd: h.temp },
+    ] } } });
+    await withServer(h, async port => {
+      const result = await call(port, '/api/workspace/reset', { method: 'POST' });
+      assert.equal(result.status, 200, result.body);
+      assert.deepEqual(result.json, { ok: true, stoppedCount: 2, archivedCount: 2 });
+      assert.deepEqual(h.calls.cancelled, [id, 'unmapped']);
+      assert.deepEqual(h.calls.forgotten, [id]);
+    });
+    assert.equal(fs.readFileSync(path.join(h.temp, 'state/qq-activity.log'), 'utf8'), '');
+    assert.notEqual(await h.ensureSession('group:456'), id);
+  } finally { await h.close(); }
+});
+
+await test('路由守卫保留目标校验和只读状态反馈', async () => {
+  const h = await bridgeHarness({ files: { 'state/slang.json': '无效 JSON' } });
+  try {
+    await h.ensureSession('group:456');
+    const token = h.getSocialV2State('group:456').agentToken;
+    await withServer(h, async port => {
+      const missing = await call(port, '/api/socialV2/state', { token });
+      assert.equal(missing.status, 400);
+      assert.deepEqual(missing.json, { ok: false, error: 'key 不能为空' });
+      const denied = await call(port, '/api/socialV2/state?key=private:123', { token });
+      assert.equal(denied.status, 403);
+      assert.deepEqual(denied.json, { ok: false, error: 'agent token 无效' });
+      for (const [method, endpoint] of [
+        ['POST', '/api/slang'],
+        ['POST', '/api/slang/batch-delete'],
+        ['POST', '/api/socialV2/slang/submit'],
+        ['PATCH', '/api/slang/item'],
+        ['DELETE', '/api/slang/item'],
+        ['POST', '/api/slang/item/confirm'],
+        ['POST', '/api/slang/item/reject'],
+      ]) {
+        const readonly = await call(port, endpoint, { method, body: {} });
+        assert.equal(readonly.status, 503, `${method} ${endpoint}: ${readonly.body}`);
+        assert.match(readonly.json.error, /^黑话库处于只读降级状态/);
+      }
+      assert.equal((await call(port, '/api/slang')).json.writable, false);
+    });
+    assert.equal(fs.readFileSync(path.join(h.temp, 'state/slang.json'), 'utf8'), '无效 JSON');
+  } finally { await h.close(); }
+});
 
 // ── R1. 主人私聊必须有当前会话令牌 ────────────────────────────
 await test('给主人投递当前令牌，发送绑定会话且绕过群聊开关', async () => {

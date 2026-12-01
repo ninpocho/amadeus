@@ -64,7 +64,7 @@ import { resolvePriceTable, isPeakAt } from './model-prices.js';
 import { catalogChoices, findCatalogModel, pickCatalogFallback } from './model-options.js';
 import { sendOneBotOnce, textSegments } from './bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from './bridge/qq-send.js';
-import { openHttpRequest, SECURITY_HEADERS, startConsoleListener } from './bridge/http.js';
+import { agentScope, checkAgentScope, jsonRoute, openHttpRequest, requireWritable, runRoute, SECURITY_HEADERS, startConsoleListener } from './bridge/http.js';
 import { createTextRoutes } from './bridge/text-routes.js';
 import { createStatusRoutes } from './bridge/status-routes.js';
 import { createMessageRoutes } from './bridge/message-routes.js';
@@ -84,6 +84,7 @@ import { isOwnerOnlyFrame, canConsumePending, buildQuestionAnswers } from './que
 import { createOwnerAudit } from './owner-audit.js';
 import { createTokenLedger } from './token-ledger.js';
 import { createSessionRegistry } from './bridge/session-registry.js';
+import { createLifecycle, stopAndArchiveSession } from './bridge/lifecycle.js';
 import { createWakeScheduler, isTimerWakeReason } from './bridge/wake-scheduler.js';
 import { batchWindowFor } from './wake-batch.js';
 import { createTurnGuard } from './turn-guard.js';
@@ -478,10 +479,13 @@ const sessionStore = createJsonStore({
   file: STATE_FILE,
   defaultValue: defaultSessionState,
   normalize(loaded) {
-    const state = loaded?.sessions && typeof loaded.sessions === 'object' ? loaded : defaultSessionState();
-    if (!state.sessionPolicies || typeof state.sessionPolicies !== 'object' || Array.isArray(state.sessionPolicies)) state.sessionPolicies = {};
-    delete state.groupPersonaSessions;
-    return state;
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    return {
+      sessions: record(loaded?.sessions) ? loaded.sessions : {},
+      sessionPolicies: record(loaded?.sessionPolicies) ? loaded.sessionPolicies : {},
+      ...(typeof loaded?.freshOwner === 'string' ? { freshOwner: loaded.freshOwner } : {}),
+      ...(record(loaded?.ownerResetBoundary) ? { ownerResetBoundary: loaded.ownerResetBoundary } : {}),
+    };
   },
 });
 
@@ -616,6 +620,7 @@ let shutdownBridge;
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
 async function main() {
+  const lifecycle = createLifecycle();
   let shutdownPromise;
   let shuttingDown = false;
   let shutdownDeadline = 0;
@@ -694,6 +699,20 @@ async function main() {
   const slangExtractionCooldowns = new Map(); // key -> timestamp
   const slangSubmitTimes = new Map();   // key -> [timestamp]：AI 提交黑话候选限频（内存态）
   const feedbackTimes = new Map();      // key -> [timestamp]：AI 反馈限频（内存态）
+  lifecycle.on('session:retired', ({ key, reason }) => {
+    slangSubmitTimes.delete(key);
+    feedbackTimes.delete(key);
+    if (reason !== 'policy') {
+      slangWindows.delete(key);
+      slangExtractionCooldowns.delete(key);
+    }
+  });
+  lifecycle.on('workspace:reset', () => {
+    slangSubmitTimes.clear();
+    feedbackTimes.clear();
+    slangWindows.clear();
+    slangExtractionCooldowns.clear();
+  });
   const slangResearchingIds = new Set(); // 正在研究中的候选 id，防止重复排队
   const learnerTurns = createLearnerTurns(() => createTurnCollector({ tolerantStart: true }));
   let slangLearnerSessionId = null;
@@ -1669,6 +1688,18 @@ async function main() {
   // 每次 wait 都正常返回，回合就永远不结束，侧边栏一直显示“运行中”，还白烧 token。
   // 这里按会话限制：同一回合连续等待超过 2 次，就返回一条收尾提示，让它去设置唤醒/结束回合。
   const waitStreaks = new Map(); // leaseKey -> { count, lastAt }
+  lifecycle.on('session:retired', ({ key }) => {
+    activeWaits.delete(key);
+    waitStreaks.delete(key);
+    pendingWakeKeys.delete(key);
+    disarmPendingWakeLease(key);
+  });
+  lifecycle.on('workspace:reset', () => {
+    activeWaits.clear();
+    waitStreaks.clear();
+    pendingWakeKeys.clear();
+    clearAllPendingWakeLeases();
+  });
   const WAIT_STREAK_LIMIT = 2;
   const WAIT_STREAK_RESET_MS = 10 * 60 * 1000;
   /**
@@ -1700,12 +1731,13 @@ async function main() {
         dedupeKey: 'session-map-duplicate',
       });
     } catch {}
-    for (const item of sessionAudit.duplicates) {
-      try { void api.workspace.archiveSession({ sessionId: item.sessionId }).catch?.(() => {}); } catch {}
-    }
   }
 
   const sessions = createSessionRegistry(state);
+  let resettingWorkspace = false;
+  let retiredForCharacterSwitch = false;
+  const remoteRetirements = new Map();
+  const failedRetirements = new Set();
   // 新版 DSH 事件流需要显式 follow；启动时为已持久化的 QQ 会话补上。
   for (const sessionId of Object.values(state.sessions)) api.events.follow(sessionId);
   const promptQueue = createPromptQueue(deliverPromptNow);
@@ -1844,6 +1876,20 @@ async function main() {
   const QUEUE_MAX = 50;
   const QUEUE_HINT_COOLDOWN_MS = 30_000;
   const queueRetries = new Map(); // key -> 连续补投失败次数（用于退避/暂停恢复）
+  lifecycle.on('session:retired', ({ key, reason }) => {
+    queuedHintAt.delete(key);
+    if (reason === 'owner-reset') {
+      promptQueue.reset(key, '会话已重置');
+      queued.delete(key);
+      queueRetries.delete(key);
+    }
+  });
+  lifecycle.on('workspace:reset', () => {
+    promptQueue.resetAll('工作区已清空');
+    queued.clear();
+    queuedHintAt.clear();
+    queueRetries.clear();
+  });
 
   function queuePendingPrompt(key, promptText, opts) {
     const items = queued.get(key) ?? [];
@@ -1977,6 +2023,7 @@ async function main() {
 
   /** 判断一个会话 key 是否仍被当前模式/白名单允许（供唤醒调度与 HTTP 路由共用）。 */
   function isSessionAllowed(key) {
+    if (resettingWorkspace || retiredForCharacterSwitch) return false;
     const channel = channelOfKey(key, cfg.ownerQQ);
     if (channel === 'drop') return false;
     if (channel === 'owner-private') return true;
@@ -1994,105 +2041,128 @@ async function main() {
       && state.sessionPolicies[key] === sessionPolicy(key);
   }
 
-  /**
-   * 让 DSH 停下一个已经不再属于桥接的会话：先清队列再取消在途 turn，最后归档。
-   * 拆出来是因为所有「撤销映射」的路径都必须做同样的事（retireSession / session-reset /
-   * workspace-reset / reset，以及控制台的二代状态重置）—— 少一处就会留下
-   * 「DSH 还在烧 token、桥接已经收不到也发不出」的静默黑洞。
-   */
-  function stopRetiredSessionWork(sessionId, key = '') {
-    void (async () => {
-      try { await withTimeout(api.stopSessionWork(sessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
-      catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；本地映射已撤销，请在 DSH 检查旧任务`); }
-      try { await withTimeout(api.workspace.archiveSession({ sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); }
-      catch (error) { log(`归档失效会话失败 ${key}: ${error?.message ?? error}`); }
-    })();
-  }
-
-  /**
-   * 清掉「按会话 key 记账」的内存态。
-   *
-   * 为什么单独抽出来：这些 Map/Set 分散在文件各处，退役路径（retireSession）、
-   * 手动重置（/api/session/reset、/reset、workspace reset）、二代状态重置
-   * 各自只清了其中一部分 —— 于是「哪个 key 清哪个不清」完全靠人记。
-   * 结果是有界但真实的慢性泄漏：被移出白名单的会话，其 lastSendFailed、
-   * 限流时间戳会一直留在内存里。所有撤销会话映射的路径都必须调用这里。
-   */
-  function forgetConversationCaches(key) {
-    lastSendFailed.delete(key);
-    activeWaits.delete(key);
-    queuedHintAt.delete(key);
-    slangSubmitTimes.delete(key);
-    feedbackTimes.delete(key);
-  }
-
-  function retireSession(key, stopRemote = true, reason = '停用会话') {
+  function detachSession(key, reason) {
     const sessionId = sessions.detach(key);
-    // 按 key 记账的内存态在**有映射和无映射时都要清**：一条被移出白名单、
-    // 但从未成功建过会话的 key 同样会留下限流时间戳与失败标记。
-    forgetConversationCaches(key);
-    if (!sessionId) return;
-    turnTracker.discardSession(sessionId);
-    sessionModels.delete(sessionId);
-    modelAppliedSessions.delete(sessionId);
-    modelAppliedKeys.delete(sessionId);
-    silentTurns.delete(sessionId);
-    // 退役的会话要退订：否则 _desiredFollows 只增不减，每次重连都会为它重开一条
-    // follow 流并重发一整份历史快照（内存与重连延迟都随会话数线性增长）。
-    api.events.forget?.(sessionId);
-    const entry = pending.get(key);
-    if (entry) { clearTimeout(entry.timer); void cancelPendingEntry(entry).catch(() => {}); }
-    pending.delete(key);
-    clearSocialV2Timers(key);
-    disarmPendingWakeLease(key);
-    pendingWakeKeys.delete(key);
-    const st = socialV2.conversations.get(key);
-    if (st) {
-      // 保留旧 token 在脱敏集合中，但撤销它的调用权限。
-      st.agentToken = crypto.randomBytes(24).toString('hex');
-      tokenRedactor.remember(key, st.agentToken);
-      st.bootstrapSent = false;
-    }
+    if (sessionId) api.events.forget?.(sessionId);
+    lifecycle.emit('session:retired', { key, sessionId, reason });
+    return sessionId;
+  }
+
+  function cleanupRemoteSession(sessionId) {
+    if (remoteRetirements.has(sessionId)) return remoteRetirements.get(sessionId);
+    const cleanup = stopAndArchiveSession(sessionId, {
+      stop: id => withTimeout(api.stopSessionWork(id), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'),
+      archive: async id => unwrap(await withTimeout(api.workspace.archiveSession({ sessionId: id }),
+        DSH_CONTROL_TIMEOUT_MS, 'archiveSession'), 'archiveSession'),
+    }).then(result => {
+      remoteRetirements.delete(sessionId);
+      if (result.errors.length) {
+        failedRetirements.add(sessionId);
+        log(`旧会话 ${sessionId} 清理失败：${result.errors.join('；')}；请在 DSH 检查旧任务`);
+      } else {
+        failedRetirements.delete(sessionId);
+      }
+      return result;
+    });
+    remoteRetirements.set(sessionId, cleanup);
+    return cleanup;
+  }
+
+  function saveRetirementState() {
+    const errors = [];
     try {
-      saveState();
-      saveSocialV2State();
-    } finally {
-      if (stopRemote) stopRetiredSessionWork(sessionId, key);
+      if (!saveState()) errors.push('会话映射处于只读状态');
+    } catch (error) {
+      errors.push('保存会话映射失败：' + (error?.message ?? error));
     }
-    log(`${reason}，停用旧映射 ${key} -> ${sessionId}`);
+    if (!saveSocialV2State()) errors.push('保存 QQ 会话状态失败');
+    return errors;
+  }
+
+  function retireSession(key) {
+    const sessionId = detachSession(key, 'policy');
+    if (!sessionId) return;
+    const errors = saveRetirementState();
+    if (errors.length) log(errors.join('；'));
+    void cleanupRemoteSession(sessionId);
+    log(`停用旧映射 ${key} -> ${sessionId}`);
   }
 
   async function resetOwnerSession(key) {
     if (channelOfKey(key, cfg.ownerQQ) !== 'owner-private') {
       return { ok: false, code: 'session.owner-only', error: '只能重置主人私聊', hint: '群聊会在原会话中自动压缩上下文。' };
     }
-    const id = state.sessions[key];
+    if (resettingWorkspace || retiredForCharacterSwitch) {
+      return { ok: false, code: 'session.reset-in-progress', error: '工作区正在清理会话' };
+    }
     sessions.invalidate(key);
-    promptQueue.reset(key, '会话已重置');
-    queued.delete(key);
-    queueRetries.delete(key);
-    retireSession(key, false, '主人重置私聊');
-    clearSocialV2Timers(key);
-    tokenRedactor.forget(key, true);
-    socialV2.conversations.delete(key);
-    messageMediaStore.delete(key);
-    seenForwardIds.delete(key);
-    slangWindows.delete(key);
-    slangExtractionCooldowns.delete(key);
+    const id = detachSession(key, 'owner-reset');
     state.freshOwner = key;
     state.ownerResetBoundary = { key, time: Date.now() };
-    saveSocialV2State();
-    saveState();
-    const errors = [];
-    if (id) {
-      try { await withTimeout(api.stopSessionWork(id), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
-      catch (e) { errors.push('停止旧任务：' + e.message); }
-      try { unwrap(await withTimeout(api.workspace.archiveSession({ sessionId: id }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'), 'archiveSession'); }
-      catch (e) { errors.push('归档：' + e.message); }
-    }
+    const errors = saveRetirementState();
+    if (id) errors.push(...(await cleanupRemoteSession(id)).errors);
     if (errors.length) return { ok: false, code: 'session.cleanup', error: '私聊已重置；' + errors.join('；'), hint: '请在 DSH 检查旧会话 ' + id };
     return { ok: true, key, archived: id ?? null };
   }
+
+  async function resetWorkspace(reason) {
+    if (resettingWorkspace) {
+      return { ok: false, code: 'session.reset-in-progress', error: '工作区正在清理会话' };
+    }
+    resettingWorkspace = true;
+    try {
+      sessions.invalidateAll();
+      const ids = new Set([...remoteRetirements.keys(), ...failedRetirements]);
+      for (const key of Object.keys(state.sessions)) {
+        const id = detachSession(key, reason);
+        if (id) ids.add(id);
+      }
+      lifecycle.emit('workspace:reset', { reason });
+      delete state.freshOwner;
+      delete state.ownerResetBoundary;
+      const errors = saveRetirementState();
+      if (reason === 'workspace-reset') {
+        try {
+          const list = unwrap(await withTimeout(api.sessions.list({}), DSH_CONTROL_TIMEOUT_MS, 'sessions.list'), 'session.list');
+          const prefix = path.resolve(STATE_DIR) + path.sep;
+          for (const item of list.items ?? []) {
+            if (item.origin === 'subagent' || item.parentSessionId) continue;
+            const cwd = path.normalize(String(item.cwd ?? ''));
+            const underState = process.platform === 'win32'
+              ? cwd.toLowerCase().startsWith(prefix.toLowerCase())
+              : cwd.startsWith(prefix);
+            if (underState) ids.add(item.sessionId);
+          }
+        } catch (error) {
+          errors.push(`查找工作区会话失败：${error?.message ?? error}`);
+        }
+      }
+      let stoppedCount = 0;
+      let archivedCount = 0;
+      const sessionIds = [...ids];
+      for (let offset = 0; offset < sessionIds.length; offset += 8) {
+        const batch = await Promise.all(sessionIds.slice(offset, offset + 8).map(cleanupRemoteSession));
+        for (const result of batch) {
+          stoppedCount += Number(result.stopped);
+          archivedCount += Number(result.archived);
+          errors.push(...result.errors);
+        }
+      }
+      if (reason === 'workspace-reset') {
+        try { await fs.promises.writeFile(ACTIVITY_LOG, ''); }
+        catch (error) { if (error.code !== 'ENOENT') errors.push('清空活动日志失败：' + error.message); }
+      }
+      if (errors.length) {
+        return { ok: false, code: 'session.cleanup', error: errors.join('；'), stoppedCount, archivedCount };
+      }
+      if (reason === 'character-switch') retiredForCharacterSwitch = true;
+      return { ok: true, stoppedCount, archivedCount };
+    } finally {
+      resettingWorkspace = false;
+    }
+  }
+
+  for (const { sessionId } of sessionAudit.duplicates) void cleanupRemoteSession(sessionId);
 
   function reconcileSessionPolicies() {
     // 等 DSH 给出预设清单，再比较完整指纹。
@@ -2155,7 +2225,7 @@ async function main() {
         drainingPromptGenerations.delete(key);
         if (queued.has(key) && failed === 0) flushQueueAgain = true;
         log(`已补投 ${key}: 成功 ${sent} 条，失败 ${failed} 条`);
-        if (failed > 0) {
+        if (failed > 0 && generation === sessions.generation(key)) {
           const retries = (queueRetries.get(key) ?? 0) + 1;
           queueRetries.set(key, retries);
           if (retries > 5) {
@@ -2951,8 +3021,6 @@ async function main() {
     if (!consoleToken) throw new Error('控制台令牌为空：拒绝以无鉴权方式启动控制台 API');
     if (!tokenValid && configuredToken) log(`控制台 config.consoleToken 长度/字符不合法，已忽略并回退到自动生成令牌`);
     if (!configuredToken) log('控制台令牌已自动生成并保存在 state/console-token');
-    // 二代会话工具必须仍命中当前模式的白名单/准入；避免白名单移除后旧 agentToken 继续读状态。
-    const v2SessionAllowed = isSessionAllowed;
     // 语音包服务实例：按 config.json 的 mtime 缓存（既热生效，又保住安装进度）。
     // 必须放在请求回调**外面**：每次请求新建实例会把 activeInstalls（进度）随实例丢掉，
     // 前端就只看到"开始安装…"、永远没有进度条（2026-10-28 用户反馈）。
@@ -2975,29 +3043,1155 @@ async function main() {
       ...createMessageRoutes({ agentTokenOk, isSessionAllowed, sessionToolEnabled, readSnapshot, consumeUnread, readRecent }),
       ...createTextRoutes(sendToolText),
       ...createStatusRoutes(readAgentStatus, readConsoleStatus),
-      ...createSessionRoutes({ listSessions, listPending, resetOwnerSession }),
+      ...createSessionRoutes({ listSessions, listPending, resetOwnerSession, resetWorkspace }),
+      ...createAllowlistRoutes(readAllowlist, updateAllowlist),
     ]);
-    const allowlistRoutes = createAllowlistRoutes(readAllowlist, updateAllowlist);
-    const sessionRoutes = new Set([
-      'GET /api/socialV2/state',
-      'POST /api/socialV2/close',
-      'POST /api/socialV2/send-poke',
-      'POST /api/socialV2/send-voice',
-      'GET /api/socialV2/voices',
-      'POST /api/socialV2/wait',
-      'POST /api/socialV2/feedback',
-      'GET /api/socialV2/my-recent',
-      'GET /api/socialV2/message-detail',
-      'GET /api/socialV2/forward-message',
-      'GET /api/socialV2/active-members',
-      'POST /api/socialV2/memory-append',
-      'GET /api/socialV2/memory',
-      'POST /api/socialV2/memory-remove',
-      'POST /api/socialV2/memory-clear',
-      'GET /api/socialV2/slang/query',
-      'POST /api/socialV2/slang/submit',
-      'GET /api/images/message',
-    ]);
+    const consoleOnly = ['console'];
+    const consoleAndSession = ['console', 'session'];
+    const sessionOnly = ['session'];
+    const agentAccess = { agentTokenOk, isSessionAllowed, sessionToolEnabled };
+    const slangWritable = requireWritable('黑话库', () => slangStoreWritable);
+
+    routes.set('PATCH /api/slang/:id', jsonRoute(consoleOnly, [slangWritable], async ({ url, readBody }, sendJson) => {
+      const id = url.pathname.split('/')[3];
+      const idx = slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
+      const body = await readBody();
+      const entry = { ...slangEntries[idx] };
+      if (body.content !== undefined) entry.content = String(body.content ?? '').trim();
+      if (body.content !== undefined && slangEntries.some((e) => e.id !== id && e.content === entry.content)) {
+        sendJson({ ok: false, error: `黑话「${entry.content}」已存在` }, 400);
+        return;
+      }
+      if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
+      if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
+      if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
+      if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
+      if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
+      if (body.status !== undefined && [SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(body.status)) entry.status = body.status;
+      if (!entry.content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return; }
+      entry.updatedAt = new Date().toISOString();
+      slangEntries[idx] = entry;
+      saveSlangStore();
+      log(`控制台：更新黑话「${entry.content}」`);
+      sendJson({ ok: true, entry });
+    }));
+
+    routes.set('POST /api/slang/:id/confirm', jsonRoute(consoleOnly, [slangWritable], async ({ url, readBody }, sendJson) => {
+      const id = url.pathname.split('/')[3];
+      const idx = slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
+      const body = await readBody();
+      const entry = slangEntries[idx];
+      if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
+      if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
+      if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
+      if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
+      if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
+      if (!entry.meaning) {
+        sendJson({ ok: false, error: '请先填写含义再确认，否则不会注入 AI 上下文' }, 400);
+        return;
+      }
+      entry.status = SLANG_STATUS.CONFIRMED;
+      entry.updatedAt = new Date().toISOString();
+      saveSlangStore();
+      log(`控制台：确认黑话「${entry.content}」`);
+      sendJson({ ok: true, entry });
+    }));
+
+    routes.set('POST /api/slang/:id/reject', jsonRoute(consoleOnly, [slangWritable], ({ url }, sendJson) => {
+      const id = url.pathname.split('/')[3];
+      const idx = slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
+      const entry = slangEntries[idx];
+      entry.status = SLANG_STATUS.REJECTED;
+      entry.updatedAt = new Date().toISOString();
+      saveSlangStore();
+      log(`控制台：拒绝黑话「${entry.content}」`);
+      sendJson({ ok: true, entry });
+    }));
+
+    routes.set('DELETE /api/slang/:id', jsonRoute(consoleOnly, [slangWritable], ({ url }, sendJson) => {
+      const id = url.pathname.split('/')[3];
+      const idx = slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
+      const [removed] = slangEntries.splice(idx, 1);
+      saveSlangStore();
+      log(`控制台：删除黑话「${removed.content}」`);
+      sendJson({ ok: true, removed });
+    }));
+
+    routes.set('POST /api/slang', jsonRoute(consoleOnly, [slangWritable], async ({ readBody }, sendJson) => {
+      const body = await readBody();
+      const content = String(body.content ?? '').trim();
+      if (!content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return; }
+      if (slangEntries.some((e) => e.content === content)) { sendJson({ ok: false, error: `黑话「${content}」已存在` }, 400); return; }
+      const entry = createSlangEntry({
+        content,
+        meaning: String(body.meaning ?? '').trim(),
+        usage: String(body.usage ?? '').trim(),
+        example: String(body.example ?? '').trim(),
+        risk: String(body.risk ?? '').trim(),
+        sources: Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean) : [],
+        status: body.status === SLANG_STATUS.CANDIDATE ? SLANG_STATUS.CANDIDATE : SLANG_STATUS.CONFIRMED,
+        source: 'manual',
+        evidence: Array.isArray(body.evidence) ? body.evidence : []
+      });
+      slangEntries.push(entry);
+      saveSlangStore();
+      log(`控制台：新增黑话「${content}」`);
+      sendJson({ ok: true, entry });
+    }));
+
+    routes.set('POST /api/slang/clear', jsonRoute(consoleOnly, [slangWritable], async ({ readBody }, sendJson) => {
+      const body = await readBody();
+      const status = String(body.status ?? '').trim();
+      if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
+        sendJson({ ok: false, error: `无效的 status：${status}，仅支持 candidate/confirmed/rejected 或留空全部删除` }, 400);
+        return;
+      }
+      let removedCount = 0;
+      if (status) {
+        removedCount = slangEntries.filter((e) => e.status === status).length;
+        slangEntries = slangEntries.filter((e) => e.status !== status);
+      } else {
+        removedCount = slangEntries.length;
+        slangEntries = [];
+        // 清空所有时同步清掉待提取窗口和冷却，避免“删了又回来”
+        slangWindows.clear();
+        slangExtractionCooldowns.clear();
+        slangSubmitTimes.clear();
+        slangResearchingIds.clear();
+      }
+      saveSlangStore();
+      log(`控制台：清空黑话 ${removedCount} 条${status ? `（${status}）` : ''}`);
+      sendJson({ ok: true, removedCount });
+    }));
+
+    routes.set('POST /api/slang/batch-delete', jsonRoute(consoleOnly, [slangWritable], async ({ readBody }, sendJson) => {
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+      const status = String(body.status ?? '').trim();
+      if (ids.length) {
+        const idSet = new Set(ids);
+        const before = slangEntries.length;
+        slangEntries = slangEntries.filter((e) => !idSet.has(e.id));
+        const removedCount = before - slangEntries.length;
+        if (!removedCount) { sendJson({ ok: false, error: '没有匹配到要删除的黑话' }, 404); return; }
+        saveSlangStore();
+        log(`控制台：批量删除黑话 ${removedCount} 条`);
+        sendJson({ ok: true, removedCount });
+        return;
+      }
+      if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
+        sendJson({ ok: false, error: `无效的 status：${status}` }, 400);
+        return;
+      }
+      if (!status) { sendJson({ ok: false, error: '请提供 ids 或 status' }, 400); return; }
+      const removedCount = slangEntries.filter((e) => e.status === status).length;
+      slangEntries = slangEntries.filter((e) => e.status !== status);
+      saveSlangStore();
+      log(`控制台：批量删除黑话 ${removedCount} 条（${status}）`);
+      sendJson({ ok: true, removedCount });
+    }));
+
+    routes.set('POST /api/slang/batch-confirm', jsonRoute(consoleOnly, [slangWritable], async ({ readBody }, sendJson) => {
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+      if (!ids.length) { sendJson({ ok: false, error: '请选择要确认的黑话' }, 400); return; }
+      let confirmedCount = 0;
+      let skippedCount = 0;
+      const skipped = [];
+      for (const id of ids) {
+        const idx = slangEntries.findIndex((e) => e.id === id);
+        if (idx < 0) { skippedCount++; skipped.push({ id, reason: '不存在' }); continue; }
+        const entry = slangEntries[idx];
+        if (entry.status !== SLANG_STATUS.CANDIDATE) { skippedCount++; skipped.push({ id, content: entry.content, reason: '不是候选' }); continue; }
+        if (!entry.meaning || !String(entry.meaning).trim()) { skippedCount++; skipped.push({ id, content: entry.content, reason: '缺少含义' }); continue; }
+        entry.status = SLANG_STATUS.CONFIRMED;
+        entry.updatedAt = new Date().toISOString();
+        confirmedCount++;
+      }
+      if (confirmedCount) saveSlangStore();
+      log(`控制台：批量确认黑话 ${confirmedCount} 条，跳过 ${skippedCount} 条`);
+      sendJson({ ok: true, confirmedCount, skippedCount, skipped: skipped.slice(0, 20) });
+    }));
+
+    routes.set('POST /api/slang/batch-reject', jsonRoute(consoleOnly, [slangWritable], async ({ readBody }, sendJson) => {
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+      if (!ids.length) { sendJson({ ok: false, error: '请选择要拒绝的黑话' }, 400); return; }
+      let rejectedCount = 0;
+      for (const id of ids) {
+        const idx = slangEntries.findIndex((e) => e.id === id);
+        if (idx < 0) continue;
+        const entry = slangEntries[idx];
+        if (entry.status === SLANG_STATUS.REJECTED) continue;
+        entry.status = SLANG_STATUS.REJECTED;
+        entry.updatedAt = new Date().toISOString();
+        rejectedCount++;
+      }
+      if (rejectedCount) saveSlangStore();
+      log(`控制台：批量拒绝黑话 ${rejectedCount} 条`);
+      sendJson({ ok: true, rejectedCount });
+    }));
+
+    routes.set('POST /api/slang/extract', jsonRoute(consoleOnly, [slangWritable], async ({ readBody }, sendJson) => {
+      if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return; }
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      if (key && slangWindows.has(key)) {
+        queueSlangTask(() => runSlangExtraction(key));
+        sendJson({ ok: true, key });
+      } else {
+        const firstKey = slangWindows.keys().next().value;
+        if (!firstKey) { sendJson({ ok: false, error: '当前没有可学习消息窗口' }, 400); return; }
+        queueSlangTask(() => runSlangExtraction(firstKey));
+        sendJson({ ok: true, key: firstKey });
+      }
+    }));
+
+    routes.set('POST /api/slang/research', jsonRoute(consoleOnly, [slangWritable], async ({ readBody }, sendJson) => {
+      if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return; }
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      const candidates = ids.length
+        ? slangEntries.filter((e) => ids.includes(e.id) && e.status === SLANG_STATUS.CANDIDATE)
+        : slangEntries.filter((e) => e.status === SLANG_STATUS.CANDIDATE);
+      if (!candidates.length) { sendJson({ ok: false, error: '没有可研究的候选黑话' }, 400); return; }
+      queueSlangTask(() => runSlangResearch(candidates));
+      sendJson({ ok: true, count: candidates.length });
+    }));
+
+    routes.set('GET /api/socialV2/state', jsonRoute(consoleAndSession, [agentScope(agentAccess, { keySource: 'query', toolFlag: 'socialState', toolName: 'qq_social_state' })], ({ key }, sendJson) => {
+      const st = getSocialV2State(key);
+      sendJson({
+        ok: true,
+        key,
+        unreadCount: st.unread.length,
+        recentCount: st.recentMessages.length,
+        lastWakeReason: st.lastWakeReason,
+        lastAiReplyAt: st.lastAiReplyAt,
+        // 对话收尾：最近一次自然结束的位置 + 下次接法 + 是否还在冷却。
+        closure: closureStatus(st.closure, Date.now()),
+        closureAssessment: (() => {
+          const a = assessClosureV2(key, st);
+          return { verdict: a.verdict, score: a.score, reasons: a.reasons };
+        })()
+      });
+    }));
+
+    routes.set('POST /api/socialV2/close', jsonRoute(consoleAndSession, [agentScope(agentAccess, { keySource: 'body', toolFlag: 'closeConversation', toolName: 'qq_close_conversation' })], async ({ readBody, key }, sendJson) => {
+      const body = await readBody();
+      try {
+        const result = closeConversationV2(key, body);
+        sendJson(result);
+      } catch (error) {
+        sendJson({
+          ok: false,
+          error: error?.message ?? String(error),
+          code: error?.code,
+          assessment: error?.assessment,
+        }, Number(error?.statusCode) || 400);
+      }
+    }));
+
+    routes.set('POST /api/socialV2/send-poke', jsonRoute(sessionOnly, [], async ({ caller, readBody }, sendJson) => {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      const targetUserId = String(body.targetUserId ?? body.userId ?? '').trim();
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+      if (conversationChannel(key) === 'drop') { sendJson({ ok: false, error: '该接口仅对群聊和主人私聊开放' }, 403); return; }
+      const denied = checkAgentScope(agentAccess, caller, key, { toolFlag: 'sendPoke', toolName: 'qq_send_poke' });
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      if (socialV2.paused) { sendJson({ ok: false, error: '二代 AI 已暂停，不能发送拍一拍' }, 403); return; }
+      const keyMatch = /^(group|private):(\d+)$/.exec(key);
+      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+      const kind = keyMatch[1];
+      const id = Number(keyMatch[2]);
+      if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationChannel(key))) {
+        sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
+        return;
+      }
+      if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许拍一拍' }, 403); return; }
+      if (kind === 'group' && !targetUserId) {
+        sendJson({ ok: false, error: '群聊拍一拍必须指定 targetUserId（要拍的群友 QQ 号）' }, 400);
+        return;
+      }
+      if (targetUserId && !/^[1-9]\d*$/.test(targetUserId)) {
+        sendJson({ ok: false, error: 'targetUserId 必须是正整数 QQ 号' }, 400);
+        return;
+      }
+      // 群聊必须确认目标确实是本群成员（私聊天然只有双方，无需校验）。
+      if (kind === 'group') {
+        const memberError = await assertGroupMember(id, targetUserId);
+        if (memberError) { sendJson({ ok: false, error: memberError }, 403); return; }
+      }
+      const st = getSocialV2State(key);
+      const fishBlock = fishGuardSendBlock(key, st);
+      if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
+      const tokenBlock = tokenGuardSendBlock(key, st, 1);
+      if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
+      const sendCfg = cfg.socialV2?.send ?? {};
+      const now = Date.now();
+      const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
+      const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
+      const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
+      const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
+      const rateLimit = sendRateLimitInfo(key, st, sendCfg, 1);
+      if (rateLimit) { reportLimitEvent(key, rateLimit); sendJson(rateLimit, 429); return; }
+      st.sendTimes.push(now);
+      if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+      // 成员校验是异步的（要问 OneBot）；期间操作者可能切模式/改白名单/开静默。
+      // 拍一拍此前完全没有发送守卫，这里补上：真正发之前再确认一次。
+      const sendGuard = captureSendGuard(key);
+      try {
+        sendGuard();
+        if (shouldBlockSilentReply(key)) {
+          const blocked = new Error('静默模式已开启，当前不允许拍一拍');
+          blocked.statusCode = 403;
+          throw blocked;
+        }
+        if (kind === 'group') {
+          await bot.raw('group_poke', { group_id: id, user_id: Number(targetUserId) });
+        } else {
+          // 私聊拍一拍：send_poke 自动路由到当前私聊对象
+          await bot.raw('send_poke', { user_id: id });
+        }
+        st.lastActionAt = now;
+        noteGroupSend(key, st, Date.now());
+        st.lastAiReplyAt = now;
+        const pokeText = kind === 'group'
+          ? `[拍一拍] 我拍了拍 ${targetUserId}`
+          : '[拍一拍] 我拍了拍你';
+        st.recentMessages.push({
+          messageId: null,
+          sender: '我',
+          text: pokeText,
+          plain: pokeText,
+          tail: pokeText,
+          kind: 'poke',
+          quoteTargetIsSelf: false,
+          isOwner: false,
+          ownerLabel: '我',
+          isSelf: true,
+          media: [],
+          hasMedia: false,
+          forwardIds: [],
+          hasForward: false,
+          poke: { targetId: targetUserId || String(id), targetIsSelf: false, groupId: kind === 'group' ? String(id) : null },
+          time: Date.now()
+        });
+        const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
+        if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
+        saveSocialV2State();
+        log(`[会话] 工具拍一拍 ${key}${kind === 'group' ? ' -> ' + targetUserId : ''}`);
+        appendActivity(`${key} [会话] 工具拍一拍${kind === 'group' ? ' -> ' + targetUserId : ''}`);
+        sendJson({ ok: true, key, kind, targetUserId: targetUserId || String(id) });
+      } catch (error) {
+        const idx = st.sendTimes.indexOf(now);
+        if (idx >= 0) st.sendTimes.splice(idx, 1);
+        if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+        log(`[会话] 工具拍一拍失败 ${key}:`, error?.message ?? error);
+        sendJson({ ok: false, error: `拍一拍失败：${error?.message ?? error}` }, error?.statusCode ?? 500);
+      }
+    }));
+
+    routes.set('POST /api/socialV2/send-voice', jsonRoute(sessionOnly, [], async ({ caller, readBody }, sendJson) => {
+      const agentToken = caller.kind === 'session' ? caller.token : undefined;
+      const body = await readBody();
+      const token = agentToken;
+      const key = String(body.key ?? body.target ?? '').trim();
+      const voice = voiceCfg();
+      if (!voice.enabled) {
+        sendJson({
+          ok: false, code: 'VOICE_DISABLED',
+          error: '语音功能已关闭（总闸）',
+          hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH',
+        }, 403);
+        return;
+      }
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空（格式 group:群号 或 private:QQ号）' }, 400); return; }
+      if (conversationChannel(key) === 'drop') { sendJson({ ok: false, error: '该接口仅对群聊和主人私聊开放' }, 403); return; }
+      if (!agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+      const checkSession = captureSendGuard(key);
+      const guard = () => {
+        checkSession();
+        if (!agentTokenOk(key, token) || !voiceCfg().enabled || !sessionToolEnabled(key, 'sendVoice')
+          || (conversationChannel(key) === 'group' && !groupToolsAvailable()) || shouldBlockSilentReply(key)) {
+          throw new Error('发送已取消：发送权限已变化');
+        }
+      };
+      if (!sessionToolEnabled(key, 'sendVoice')) {
+        sendJson({
+          ok: false, code: 'VOICE_TOOL_DISABLED',
+          error: '工具开关未启用：qq_send_voice',
+          hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
+        }, 403);
+        return;
+      }
+      if (!isSessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+      if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
+      {
+        const m = /^(group|private):(\d+)$/.exec(key);
+        const block = m ? voiceTriggerBlock(key, m[1], Number(m[2])) : 'key 格式不对';
+        if (block) { sendJson({ ok: false, error: block }, 403); return; }
+        // 语音触发是 owner 授权的特权操作：过闸即记审计（实际发送失败不影响这条授权记录）。
+        auditOwner('voice.trigger', {
+          actor: { id: String(cfg.ownerQQ ?? ''), isOwner: true },
+          rule: 'voice.trigger',
+          decision: 'allow',
+          ref: { session: key },
+        });
+      }
+      const keyMatch = /^(group|private):(\d+)$/.exec(key);
+      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+      const kind = keyMatch[1];
+      const id = Number(keyMatch[2]);
+      if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationChannel(key))) {
+        sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+        return;
+      }
+      const st = getSocialV2State(key);
+      const fishBlock = fishGuardSendBlock(key, st);
+      if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
+      const tokenBlock = body.dryRun === true ? null : tokenGuardSendBlock(key, st, 1);
+      if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
+      // 两条来源：text（现场合成，需要本地 voxd）与 voice/file（语音库现成音频）。二选一。
+      const sayText = String(body.text ?? '').trim();
+      const libRef = body.voice ?? body.file ?? '';
+      if ([sayText, String(body.label ?? ''), String(libRef)].some(value => tokenRedactor.containsKnownToken(value))) {
+        sendJson({ ok: false, error: '发送内容包含会话令牌' }, 403);
+        return;
+      }
+      if (sayText && libRef) { sendJson({ ok: false, error: 'text 和 voice 只能传一个' }, 400); return; }
+      if (!sayText && !libRef) { sendJson({ ok: false, error: '缺少 text 或 voice（二选一）' }, 400); return; }
+
+      let resolved = null;
+      if (sayText) {
+        // 先查额度再合成：超限就别白烧一次 GPU
+        try {
+          voiceBudgetCheck(key, voice);
+          resolved = await synthesizeVoiceText(sayText, {
+            character: body.character ? String(body.character) : '',
+            route: body.route ? String(body.route) : ''
+          });
+        } catch (error) {
+          const msg = error?.message ?? String(error);
+          const code = /频率超限/.test(msg) ? 429 : /语音合成|TTS/.test(msg) ? 502 : 400;
+          sendJson({ ok: false, code: error?.code || '', hint: error?.hint || '', error: msg }, code);
+          return;
+        }
+      } else {
+        try {
+          resolved = resolveVoicePathForV2(libRef);
+        } catch (error) {
+          sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
+          return;
+        }
+      }
+      try {
+        voiceBudgetCheck(key, voice);
+        if (body.dryRun === true) {
+          const probe = await inspectAudio(resolved.path, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
+          if (!probe.ok) { sendJson({ ok: false, error: probe.error }, 400); return; }
+          sendJson({ ok: true, dryRun: true, key, file: path.basename(resolved.path), detail: describeAudio(probe) });
+          return;
+        }
+        const sent = await sendVoiceForV2(key, libRef || sayText, {
+          guard,
+          label: body.label ? String(body.label).slice(0, 100) : '',
+          verify: body.verify,
+          readback: body.readback === true,
+          resolved,
+          // AI 也可以调音量（默认走 config 的 defaultVolume）
+          audio: (body.volume !== undefined || body.normalize === true || body.loudness !== undefined)
+            ? { volume: body.volume, normalize: body.normalize === true, loudness: body.loudness }
+            : null
+        });
+        voiceLastSentAt.set(String(key), Date.now());
+        sendJson({
+          ok: true,
+          key,
+          messageId: sent.messageId,
+          file: path.basename(sent.file),
+          source: sayText ? 'tts' : 'library',
+          tts: sayText ? { cached: resolved.ttsCached, durationMs: resolved.ttsDurationMs } : null,
+          detail: sent.detail,
+          audioProcessing: sent.audioProcessing,
+          // verified=true 表示已用 get_msg 回读到这条消息的 record 段（"真的发出去了"的硬证据）
+          verified: sent.verification?.confirmed === true,
+          readback: sent.readback,
+          warnings: sent.warnings
+        });
+      } catch (error) {
+        // 额度只在真正发出后才记账（voiceBudgetCommit），所以失败路径无需回滚。
+        sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+      }
+    }));
+
+    const listVoices = async ({ caller, url }, sendJson) => {
+      const agentToken = caller.kind === 'session' ? caller.token : undefined;
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      const voice = voiceCfg();
+      const agentCall = Boolean(agentToken);
+      // 与发送接口同样的分层：voice.enabled 只关 AI 通道；操作者（控制台面板）仍可列语音库。
+      if (agentCall && !voice.enabled) {
+        sendJson({
+          ok: false,
+          code: 'VOICE_DISABLED',
+          error: '语音功能已关闭（总闸）',
+          hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH，工具列表才会刷新',
+        }, 403);
+        return;
+      }
+      if (agentCall && !key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+      const denied = checkAgentScope(agentAccess, caller, key);
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      if (agentCall && !v2ToolEnabled('sendVoice')) {
+        sendJson({
+          ok: false,
+          code: 'VOICE_TOOL_DISABLED',
+          error: '工具未启用：qq_list_voices / qq_send_voice',
+          hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
+        }, 403);
+        return;
+      }
+      const wantProbe = url.searchParams.get('probe') !== '0';
+      try {
+        const files = listAudioFiles(voice.dir);
+        const items = [];
+        for (const f of files.slice(0, 100)) {
+          const entry = { name: path.relative(voice.dir, f).split(path.sep).join('/') };
+          if (wantProbe) {
+            const info = await inspectAudio(f, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
+            entry.ok = info.ok;
+            entry.bytes = info.size;
+            entry.detail = info.ok ? describeAudio(info) : null;
+            entry.seconds = info.duration ?? null;
+            if (!info.ok) entry.error = info.error;
+          }
+          items.push(entry);
+        }
+        sendJson({
+          ok: true,
+          key: key || null,
+          dir: agentCall ? undefined : voice.dir,
+          count: items.length,
+          voices: items,
+          limits: { maxSeconds: voice.maxSeconds, maxBytes: voice.maxBytes, maxPerMinute: voice.maxPerMinute, maxPerHour: voice.maxPerHour },
+          // ⚠️ 提示语里也不能出现绝对路径：AI 通道下同样要脱敏（dir 字段已经抑制了，
+          // 但这里的模板字符串曾无条件插值 voice.dir —— 等于从旁边的字段又漏出去一次）。
+          hint: items.length
+            ? '用 qq_send_voice 传 name 即可把其中一个当语音发出去'
+            : (agentCall ? '语音库为空：请让管理员先把音频放进语音库' : `语音库为空：把音频文件放进 ${voice.dir} 后重试`)
+        });
+      } catch (error) {
+        sendJson({ ok: false, error: `读取语音库失败：${error?.message ?? error}` }, 500);
+      }
+    };
+    routes.set('GET /api/socialV2/voices', jsonRoute(consoleAndSession, [], listVoices));
+    routes.set('GET /api/voice/list', jsonRoute(consoleOnly, [], listVoices));
+
+    routes.set('POST /api/socialV2/wait', jsonRoute(consoleAndSession, [], async ({ caller, readBody, signal }, sendJson) => {
+      const agentToken = caller.kind === 'session' ? caller.token : undefined;
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+      if (body.purpose !== undefined && !['messages', 'reply'].includes(body.purpose)) {
+        sendJson({ ok: false, error: 'purpose 必须是 messages（等后续消息）或 reply（回复前短静默）' }, 400);
+        return;
+      }
+      const replyWait = body.purpose === 'reply';
+      const denied = checkAgentScope(agentAccess, caller, key);
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      if (agentToken && conversationChannel(key) !== 'group') { sendJson({ ok: false, error: '队列等待仅群聊通道可用' }, 403); return; }
+      if (agentToken && (!v2ToolEnabled('waitMessages') || !v2ToolEnabled('getUnread'))) { sendJson({ ok: false, error: '等待或消息队列读取未启用' }, 403); return; }
+      if (socialV2.paused) {
+        const st = getSocialV2State(key);
+        sendJson({ ok: true, key, paused: true, arrived: false, timeout: false, waitedMs: 0, newMessages: [], unreadCount: st.unread.length });
+        return;
+      }
+      const waitCfg = cfg.socialV2?.wait ?? {};
+      const minNew = Math.max(1, Math.round(Number(body.minNewMessages) || 1));
+      const defaultMs = Number(waitCfg.defaultMs) || 30000;
+      const minMs = Math.max(100, Number(waitCfg.minMs) || 5000);
+      const maxMs = Math.max(minMs, Number(waitCfg.maxMs) || 600000);
+      const timeoutMs = Math.min(maxMs, Math.max(minMs, Math.round(Number(body.timeoutMs) || defaultMs)));
+      const st = getSocialV2State(key);
+      // 同一会话只允许一个长轮询等待，避免并发挂起耗尽 HTTP handler。
+      // 租约按**归一后的** key 记账：`group:0123` 与 `group:123` 是同一个会话，
+      // 用原始 key 会给出两个租约槽（同一会话并发多个 5~10 分钟等待）。
+      // 租约过期则视为残留（handler 异常退出没清干净），允许接管而不是永久 429。
+      const leaseKey = canonicalV2Key(key) ?? key;
+      // 连续等待上限：第三次直接回一条「别等了，收尾」，不进入长轮询。
+      {
+        const now = Date.now();
+        const prev = waitStreaks.get(leaseKey);
+        const count = prev && now - prev.lastAt < WAIT_STREAK_RESET_MS ? prev.count : 0;
+        // 只拦「长轮询」型等待；短等待（<5s，测试/探针常用）不参与计数，
+        // 否则会把「等待中权限被撤销」这类用例的 403 语义挡掉。
+        if (timeoutMs >= 5000 && count >= WAIT_STREAK_LIMIT) {
+          sendJson({
+            ok: true,
+            key,
+            purpose: replyWait ? 'reply' : 'messages',
+            arrived: false,
+            quiet: false,
+            timeout: false,
+            waitedMs: 0,
+            stopped: true,
+            reason: 'consecutive-wait-limit',
+            message: `本回合已经连续等待 ${WAIT_STREAK_LIMIT} 次，不要再调用 qq_wait_for_messages；请设置下一次唤醒（或结束本回合）。`,
+            shouldSleep: true,
+            newMessages: [],
+            unreadCount: st.unread.length,
+          });
+          return;
+        }
+        waitStreaks.set(leaseKey, { count: count + 1, lastAt: now });
+      }
+      if (activeWaits.has(leaseKey) && Date.now() - activeWaits.get(leaseKey) < ACTIVE_WAIT_LEASE_MS) {
+        sendJson({ ok: false, error: '该会话已有一个等待中的 qq_wait_for_messages，请等待它结束' }, 429);
+        return;
+      }
+      const leaseStamp = Date.now();
+      activeWaits.set(leaseKey, leaseStamp);
+      // 只由「自己那一份租约」负责删除：超时接管后，旧等待结束时不能把新租约删掉。
+      const finishWait = () => { if (activeWaits.get(leaseKey) === leaseStamp) activeWaits.delete(leaseKey); };
+      signal?.addEventListener('abort', finishWait, { once: true });
+      const minQuietAfterNewMs = Number.isFinite(Number(waitCfg.minQuietAfterNewMs)) ? Math.max(0, Number(waitCfg.minQuietAfterNewMs)) : 10000;
+      const suggestedQuietMs = Math.max(suggestQuietMsV2(st), minQuietAfterNewMs);
+      const rawQuietMs = body.quietMs != null ? Number(body.quietMs) : suggestedQuietMs;
+      // 收到新消息后至少再等 minQuietAfterNewMs（默认 10 秒），防止抢话；
+      // 即使 AI 传了 quietMs=0，也会被抬升到最小静默窗口。
+      // 同时给 quietMs 加上限，避免被模型/群友诱导导致 HTTP handler 长时间挂起。
+      const maxQuietMs = Math.max(minQuietAfterNewMs, Math.min(120000, Number(waitCfg.maxMs) || 600000));
+      const quietMs = Math.min(maxQuietMs, Math.max(minQuietAfterNewMs, Math.round(rawQuietMs) || 0));
+      cancelReplyCheckV2(key);
+      const start = Date.now();
+      const hadBacklog = !replyWait && st.unread.length >= minNew;
+      const quietElapsed = () => Date.now() - (st.lastIncomingAt || start) >= quietMs;
+      const token = agentToken;
+      const stillAllowed = () => socialV2.conversations.get(leaseKey) === st &&
+        !socialV2.paused && (!token || (cfg.socialV2?.enabled !== false
+          && conversationChannel(key) === 'group' && agentTokenOk(key, token) && isSessionAllowed(key)
+          && v2ToolEnabled('waitMessages') && v2ToolEnabled('getUnread')));
+      try {
+        while (!signal?.aborted && stillAllowed()) {
+          const remaining = timeoutMs - (Date.now() - start);
+          const ready = replyWait ? quietElapsed()
+            : st.unread.length >= minNew && (hadBacklog || quietElapsed());
+          if (ready || remaining <= 0) break;
+          await sleep(Math.min(100, remaining));
+        }
+        if (signal?.aborted) return;
+        if (!stillAllowed()) {
+          sendJson({ ok: false, error: '等待期间会话已重置或权限已变化，请重新读取会话' }, 403);
+          return;
+        }
+        const newMessages = consumeMessageBatchV2(st, waitBatchLimitsV2());
+        const arrived = newMessages.length > 0;
+        const quiet = (replyWait || arrived) && quietElapsed();
+        const lastNew = newMessages.at(-1);
+        if (arrived) waitStreaks.delete(leaseKey);
+        sendJson({
+          ok: true,
+          key,
+          purpose: replyWait ? 'reply' : 'messages',
+          arrived,
+          quiet,
+          quietMs,
+          suggestedQuietMs,
+          speakerLikelyDone: quiet,
+          lastMessageUnfinished: Boolean(lastNew && looksLikeUnfinished(lastNew.tail || lastNew.plain || lastNew.text)),
+          timeout: replyWait ? !quiet : !arrived || (!quiet && !hadBacklog),
+          waitedMs: Date.now() - start,
+          newMessages,
+          unreadCount: st.unread.length,
+        });
+      } finally {
+        signal?.removeEventListener('abort', finishWait);
+        finishWait();
+      }
+    }));
+
+    routes.set('POST /api/socialV2/feedback', jsonRoute(consoleAndSession, [], async ({ caller, readBody }, sendJson) => {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      const level = body.level === 'warning' || body.level === 'error' ? body.level : 'info';
+      const rawMessage = String(body.message ?? '').trim();
+      if (!key || !rawMessage) { sendJson({ ok: false, error: 'key 和 message 不能为空' }, 400); return; }
+      const denied = checkAgentScope(agentAccess, caller, key, { toolFlag: 'feedback', toolName: 'qq_report_feedback' });
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      // 反馈限频：防止持有会话 token 的调用方刷磁盘/日志。
+      const fNow = Date.now();
+      const fTimes = feedbackTimes.get(key) || [];
+      const fRecentMinute = fTimes.filter((t) => fNow - t < 60000).length;
+      const fRecentHour = fTimes.filter((t) => fNow - t < 3600000).length;
+      if (fRecentMinute >= 5 || fRecentHour >= 20) {
+        sendJson({ ok: false, error: '反馈过于频繁，请稍后再试' }, 429);
+        return;
+      }
+      fTimes.push(fNow);
+      feedbackTimes.set(key, fTimes.slice(-100));
+      const maxLength = Math.max(1, Number(cfg.socialV2?.feedback?.maxLength) || 500);
+      const message = truncateText(rawMessage, maxLength);
+      appendFeedbackEntry({ id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8), key, level, message, time: new Date().toISOString() });
+      log(`[会话] AI 反馈 (${key}) [${level}]: ${message.slice(0, 80)}`);
+      appendActivity(`${key} [会话] AI 反馈 [${level}]：${message.slice(0, 80)}`);
+      if (cfg.socialV2?.feedback?.notifyOwnerOnError && level === 'error' && cfg.ownerQQ) {
+        log(`[会话] 错误级反馈，可通知 owner ${cfg.ownerQQ}（当前仅记录日志）`);
+      }
+      sendJson({ ok: true, key, level, message });
+    }));
+
+    routes.set('GET /api/socialV2/my-recent', jsonRoute(consoleAndSession, [agentScope(agentAccess, { keySource: 'query', toolFlag: 'getMyRecent', toolName: 'qq_get_my_recent_messages' })], ({ url, key }, sendJson) => {
+      const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 10));
+      const st = getSocialV2State(key);
+      const mine = st.recentMessages.filter((m) => m.isSelf).slice(-limit);
+      sendJson({ ok: true, key, messages: mine });
+    }));
+
+    routes.set('GET /api/socialV2/message-detail', jsonRoute(consoleAndSession, [], async ({ caller, url }, sendJson) => {
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      const messageId = String(url.searchParams.get('messageId') ?? '').trim();
+      if (!key || !messageId) { sendJson({ ok: false, error: 'key 和 messageId 不能为空' }, 400); return; }
+      const denied = checkAgentScope(agentAccess, caller, key, { toolFlag: 'getMessageDetail', toolName: 'qq_get_message_detail' });
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      const keyMatch = /^(group|private):(\d+)$/.exec(key);
+      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+      const kind = keyMatch[1];
+      const id = Number(keyMatch[2]);
+      try {
+        const st = getSocialV2State(key);
+        const found = findLocalMessageV2(st, messageId);
+        const forwardFields = found ? {
+          forwardIds: Array.isArray(found.forwardIds) ? found.forwardIds : [],
+          hasForward: !!found.hasForward
+        } : {};
+        let info = null;
+        // 如果入参命中本地 seq 且本地存有真实 messageId，优先按 seq 展示，避免与真实 id 冲突。
+        if (found && found.messageId && String(found.messageId) !== messageId) {
+          info = {
+            sender: String(found.sender || ''),
+            text: String(found.text || found.plain || '').slice(0, 200),
+            userId: found.userId ? String(found.userId) : null,
+            messageId: String(found.messageId),
+            seq: found.seq
+          };
+        } else {
+          info = await resolveReplyInfo(kind, id, messageId);
+          if (!info && found) {
+            info = {
+              sender: String(found.sender || ''),
+              text: String(found.text || found.plain || '').slice(0, 200),
+              userId: found.userId ? String(found.userId) : null,
+              messageId: found.messageId ? String(found.messageId) : null,
+              seq: found.seq
+            };
+          }
+        }
+        // 无论 info 来自本地还是 OneBot，只要本地有 found 就补充转发字段，避免提示词与实现不一致。
+        if (info && found) Object.assign(info, forwardFields);
+        // 正文本就是 200 字符预览；显式告知截断，避免模型把预览当成全文。
+        if (info) info.textTruncated = String(info.text ?? '').length >= 200;
+        sendJson({ ok: true, key, messageId, info });
+      } catch (error) {
+        sendJson({ ok: false, error: `获取消息详情失败：${error?.message ?? error}` }, 500);
+      }
+    }));
+
+    routes.set('GET /api/socialV2/forward-message', jsonRoute(sessionOnly, [], async ({ caller, url }, sendJson) => {
+      const agentToken = caller.kind === 'session' ? caller.token : undefined;
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      const id = String(url.searchParams.get('id') ?? '').trim();
+      const keyMatch = /^(group|private):(\d+)$/.exec(key);
+      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+      if (!id) { sendJson({ ok: false, error: 'id 不能为空' }, 400); return; }
+      // 2026-11-27：owner-private（主人私聊）也允许读合并转发；群聊需要会话令牌。
+      if (conversationChannel(key) === 'drop') {
+        sendJson({ ok: false, error: '合并转发查看仅对群聊和主人私聊开放' }, 403);
+        return;
+      }
+      if (!agentTokenOk(key, agentToken)) {
+        sendJson({ ok: false, error: 'agent token 无效' }, 403);
+        return;
+      }
+      const kind = keyMatch[1];
+      const num = Number(keyMatch[2]);
+      if (!Number.isFinite(num) || num <= 0 || !modeAllowed(key, kind, num, cfg, conversationChannel(key))) {
+        sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
+        return;
+      }
+      if (!sessionToolEnabled(key, 'getForwardMsg')) {
+        sendJson({ ok: false, error: '工具未启用：qq_get_forward_msg' }, 403);
+        return;
+      }
+      // 安全边界：只允许读取本会话确实收到过的 forward id，防止 AI 任意探测/跨会话读取
+      const st = getSocialV2State(key);
+      const seenInRecent = (st?.recentMessages || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id));
+      const seenInUnread = (st?.unread || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id));
+      const seenInMemory = seenForwardIds.get(key)?.has(id) === true;
+      if (!seenInRecent && !seenInUnread && !seenInMemory) {
+        sendJson({ ok: false, error: '该转发消息 id 不在当前会话可见范围内，拒绝读取' }, 404);
+        return;
+      }
+      try {
+        const data = await bot.raw('get_forward_msg', { id });
+        const formatted = formatForwardResponse(data);
+        const remember = (fid) => {
+          if (!fid) return;
+          let set = seenForwardIds.get(key);
+          if (!set) {
+            set = new Set();
+            seenForwardIds.set(key, set);
+          }
+          set.add(fid);
+          if (set.size > 1000) {
+            for (const old of set) {
+              set.delete(old);
+              if (set.size <= 1000) break;
+            }
+          }
+        };
+        // 把本层出现的嵌套 forward id 登记为“本会话已见过”，AI 后续可直接再次读取。
+        for (const m of formatted.messages || []) {
+          for (const fid of m.nestedForwardIds || []) remember(fid);
+        }
+        // 抓取嵌套转发的前几条作为预览，让 AI 不需要二次调用也能先看到内容。
+        const nestedPreviews = [];
+        const nestedIds = [];
+        const seenNested = new Set();
+        for (const m of formatted.messages || []) {
+          for (const fid of m.nestedForwardIds || []) {
+            if (!seenNested.has(fid) && nestedIds.length < 5) {
+              seenNested.add(fid);
+              nestedIds.push(fid);
+            }
+          }
+        }
+        for (const fid of nestedIds) {
+          try {
+            const ndata = await bot.raw('get_forward_msg', { id: fid });
+            const nfmt = formatForwardResponse(ndata, { maxMessages: 3, maxCharsPerMessage: 120 });
+            for (const nm of nfmt.messages || []) {
+              for (const nfid of nm.nestedForwardIds || []) remember(nfid);
+            }
+            nestedPreviews.push({ id: fid, ...nfmt });
+          } catch (error) {
+            log(`嵌套转发预览失败 ${key} ${fid}:`, error?.message ?? error);
+            nestedPreviews.push({ id: fid, error: error?.message ?? '嵌套转发读取失败' });
+          }
+        }
+        let images;
+        if (url.searchParams.get('images') === '1' && conversationChannel(key) === 'group') {
+          const media = new Map();
+          for (const entry of [formatted, ...nestedPreviews]) {
+            for (const message of entry.messages ?? []) {
+              for (const item of message.media ?? []) {
+                const reference = item.url || item.file || item.faceId;
+                if (reference && !media.has(reference) && media.size < 5) media.set(reference, item);
+              }
+            }
+          }
+          if (media.size && agentTokenOk(key, agentToken) && groupToolsAvailable() && v2ToolEnabled('getForwardMsg')) {
+            images = await fetchMediaData([...media.values()]);
+          }
+        }
+        if (!agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: '会话已变更' }, 403); return; }
+        sendJson({ ok: true, key, id, ...formatted, nestedPreviews, images });
+      } catch (error) {
+        log(`合并转发查询失败 ${key} ${id}: ${error?.message ?? error}`);
+        sendJson({ ok: false, error: `合并转发查询失败：${error?.message ?? error}` }, 500);
+      }
+    }));
+
+    routes.set('GET /api/socialV2/active-members', jsonRoute(consoleAndSession, [agentScope(agentAccess, { keySource: 'query', toolFlag: 'getActiveMembers', toolName: 'qq_get_active_members' })], ({ url, key }, sendJson) => {
+      const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit')) || 10));
+      const st = getSocialV2State(key);
+      const map = new Map();
+      for (const m of st.recentMessages) {
+        if (!m || m.isSelf) continue;
+        const uid = m.userId ? String(m.userId) : '';
+        const key2 = uid || String(m.sender || '未知');
+        const cur = map.get(key2) || { sender: m.sender || key2, userId: uid || undefined, count: 0, lastTime: 0, isOwner: !!m.isOwner };
+        if (!cur.userId && uid) cur.userId = uid;
+        cur.count += 1;
+        if (m.time > cur.lastTime) cur.lastTime = m.time;
+        if (m.isOwner) cur.isOwner = true;
+        map.set(key2, cur);
+      }
+      const members = [...map.values()].sort((a, b) => b.count - a.count || b.lastTime - a.lastTime).slice(0, limit);
+      sendJson({ ok: true, key, members });
+    }));
+
+    routes.set('POST /api/socialV2/memory-append', jsonRoute(consoleAndSession, [], async ({ caller, readBody }, sendJson) => {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      const category = String(body.category ?? '').trim();
+      const content = String(body.content ?? '').trim();
+      const extra = body.extra && typeof body.extra === 'object' ? body.extra : {};
+      if (!key || !category || !content) { sendJson({ ok: false, error: 'key/category/content 不能为空' }, 400); return; }
+      if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
+      if (category === 'memberImpression' && !String(extra.target || '').trim()) { sendJson({ ok: false, error: 'memberImpression 需要 extra.target 指定群友名字' }, 400); return; }
+      const denied = checkAgentScope(agentAccess, caller, key, { toolFlag: 'memory', toolName: 'qq_memory_append' });
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      const st = getSocialV2State(key);
+      appendMemoryV2(st, category, content, extra);
+      sendJson({ ok: true, key, category, content, memory: formatMemoryV2(st) });
+    }));
+
+    routes.set('GET /api/socialV2/memory', jsonRoute(consoleAndSession, [agentScope(agentAccess, { keySource: 'query', toolFlag: 'memory', toolName: 'qq_memory_query' })], ({ url, key }, sendJson) => {
+      const category = String(url.searchParams.get('category') ?? '').trim();
+      const st = getSocialV2State(key);
+      const raw = {
+        activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-20) : [],
+        pendingThoughts: Array.isArray(st.pendingThoughts) ? st.pendingThoughts.filter((t) => !t.expiresAt || Date.now() < t.expiresAt).slice(-20) : [],
+        memberImpressions: st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {}
+      };
+      if (category === 'activeTopic') {
+        raw.pendingThoughts = [];
+        raw.memberImpressions = {};
+      } else if (category === 'pendingThought') {
+        raw.activeTopics = [];
+        raw.memberImpressions = {};
+      } else if (category === 'memberImpression') {
+        raw.activeTopics = [];
+        raw.pendingThoughts = [];
+      }
+      sendJson({ ok: true, key, category, formatted: formatMemoryV2({ ...st, ...raw }), raw });
+    }));
+
+    routes.set('POST /api/socialV2/memory-remove', jsonRoute(consoleAndSession, [], async ({ caller, readBody }, sendJson) => {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      const category = String(body.category ?? '').trim();
+      const content = String(body.content ?? '').trim();
+      const target = String(body.target ?? '').trim();
+      if (!key || !category) { sendJson({ ok: false, error: 'key/category 不能为空' }, 400); return; }
+      if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
+      if (category === 'memberImpression' && !target) { sendJson({ ok: false, error: 'memberImpression 需要 target 指定群友名字' }, 400); return; }
+      if (category === 'memberImpression' && ['__proto__', 'constructor', 'prototype'].includes(target)) { sendJson({ ok: false, error: '非法的群友名字' }, 400); return; }
+      if (category !== 'memberImpression' && !content) { sendJson({ ok: false, error: '该类别需要 content 指定要删除的记忆内容' }, 400); return; }
+      const denied = checkAgentScope(agentAccess, caller, key, { toolFlag: 'memory', toolName: 'qq_memory_remove' });
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      const st = getSocialV2State(key);
+      if (category === 'activeTopic' && Array.isArray(st.activeTopics)) {
+        st.activeTopics = st.activeTopics.filter((t) => String(t?.text ?? '') !== content);
+      } else if (category === 'pendingThought' && Array.isArray(st.pendingThoughts)) {
+        st.pendingThoughts = st.pendingThoughts.filter((t) => String(t?.text ?? '') !== content);
+      } else if (category === 'memberImpression' && st.memberImpressions && typeof st.memberImpressions === 'object') {
+        delete st.memberImpressions[target];
+      }
+      saveSocialV2State();
+      sendJson({ ok: true, key, category, memory: formatMemoryV2(st) });
+    }));
+
+    routes.set('POST /api/socialV2/memory-clear', jsonRoute(consoleAndSession, [], async ({ caller, readBody }, sendJson) => {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      const category = String(body.category ?? '').trim();
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+      if (category && !['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
+      const denied = checkAgentScope(agentAccess, caller, key, { toolFlag: 'memory', toolName: 'qq_memory_clear' });
+      if (denied) { sendJson(denied.body, denied.status); return; }
+      const st = getSocialV2State(key);
+      if (!category || category === 'activeTopic') st.activeTopics = [];
+      if (!category || category === 'pendingThought') st.pendingThoughts = [];
+      if (!category || category === 'memberImpression') st.memberImpressions = {};
+      saveSocialV2State();
+      sendJson({ ok: true, key, category: category || 'all', memory: formatMemoryV2(st) });
+    }));
+
+    routes.set('GET /api/socialV2/slang/query', jsonRoute(consoleAndSession, [agentScope(agentAccess, { keySource: 'query', toolFlag: 'slangQuery', toolName: 'qq_slang_query' })], ({ url, key }, sendJson) => {
+      const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
+      const list = confirmedSlangListV2().filter((e) => {
+        if (!q) return true;
+        return e.content.toLowerCase().includes(q)
+          || e.meaning.toLowerCase().includes(q)
+          || e.usage.toLowerCase().includes(q)
+          || e.example.toLowerCase().includes(q);
+      });
+      sendJson({
+        ok: true,
+        key,
+        total: list.length,
+        entries: list,
+        block: buildSlangContext(slangEntries, cfg.slang?.injectMax ?? 8)
+      });
+    }));
+
+    routes.set('POST /api/socialV2/slang/submit', jsonRoute(consoleAndSession, [slangWritable, agentScope(agentAccess, { keySource: 'body', toolFlag: 'slangSubmit', toolName: 'qq_slang_submit' })], async ({ readBody, key }, sendJson) => {
+      const body = await readBody();
+      const content = redactKnownTokensOnly(String(body.content ?? '')).trim();
+      const context = redactKnownTokensOnly(String(body.context ?? '')).trim();
+      if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 403); return; }
+      if (!content) { sendJson({ ok: false, error: 'content 不能为空' }, 400); return; }
+      if (content.length > 50) { sendJson({ ok: false, error: '黑话词条过长（最多 50 字）' }, 400); return; }
+      if (!allowSlangSubmit(key)) { sendJson({ ok: false, error: '黑话提交过于频繁，请稍后再试' }, 429); return; }
+      const existing = slangEntries.find((e) => e.content === content);
+      if (existing) {
+        if (existing.status === SLANG_STATUS.CONFIRMED) {
+          sendJson({ ok: true, duplicate: true, status: 'confirmed', entry: publicSlangEntry(existing) });
+          return;
+        }
+        if (existing.status === SLANG_STATUS.REJECTED) {
+          sendJson({ ok: false, error: '该词已被管理员拒绝，如需重新收录请联系管理员' }, 403);
+          return;
+        }
+        // candidate：累计出现次数并追加语境证据
+        existing.count = (Number(existing.count) || 0) + 1;
+        if (context) {
+          existing.evidence = mergeEvidence(existing.evidence, [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }]);
+        }
+        existing.updatedAt = new Date().toISOString();
+        saveSlangStore();
+        if (cfg.slang?.autoResearch !== false) {
+          const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
+          if (thresholds.includes(existing.count) && existing.count > (Number(existing.lastInferenceCount) || 0)) {
+            queueSlangTask(() => runSlangResearch([existing]));
+          }
+        }
+        log(`[会话] AI 再次提交黑话候选「${content}」(${key})，累计 ${existing.count} 次`);
+        sendJson({ ok: true, duplicate: true, status: 'candidate', entry: publicSlangEntry(existing) });
+        return;
+      }
+      const entry = createSlangEntry({
+        content,
+        source: 'ai',
+        status: SLANG_STATUS.CANDIDATE,
+        evidence: context ? [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }] : []
+      });
+      slangEntries.push(entry);
+      saveSlangStore();
+      if (cfg.slang?.autoResearch !== false) {
+        queueSlangTask(() => runSlangResearch([entry]));
+      }
+      log(`[会话] AI 提交黑话候选「${content}」(${key})`);
+      appendActivity(`${key} [会话] AI 提交黑话候选：${content}${context ? '（附语境）' : ''}`);
+      sendJson({ ok: true, entry: publicSlangEntry(entry) });
+    }));
+
+    routes.set('GET /api/images/message', jsonRoute(consoleAndSession, [], async ({ caller, url }, sendJson) => {
+      const agentToken = caller.kind === 'session' ? caller.token : undefined;
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      const messageId = String(url.searchParams.get('messageId') ?? '').trim();
+      const keyMatch = /^(group|private):(\d+)$/.exec(key);
+      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+      if (!messageId) { sendJson({ ok: false, error: 'messageId 不能为空' }, 400); return; }
+      if (conversationChannel(key) === 'group' && !agentToken) {
+        sendJson({ ok: false, error: '群聊读取图片必须携带 agent token' }, 403);
+        return;
+      }
+      if (agentToken && !agentTokenOk(key, agentToken)) {
+        sendJson({ ok: false, error: 'agent token 无效' }, 403);
+        return;
+      }
+      const kind = keyMatch[1];
+      const id = Number(keyMatch[2]);
+      if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationChannel(key))) {
+        sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
+        return;
+      }
+      if (agentToken && !sessionToolEnabled(key, 'getImages')) {
+        sendJson({ ok: false, error: '工具未启用：qq_get_message_images' }, 403);
+        return;
+      }
+      if (!agentToken && conversationChannel(key) === 'owner-private' && !v2ToolEnabled('getImages')) {
+        sendJson({ ok: false, error: '工具未启用：qq_get_message_images' }, 403);
+        return;
+      }
+      const media = findMessageMedia(key, messageId);
+      if (!media.length) {
+        sendJson({ ok: true, messageId, media: [], images: [], note: '该消息没有可读取的图片/表情元数据' });
+        return;
+      }
+      try {
+        const images = await fetchMediaData(media);
+        sendJson({ ok: true, messageId, media, images });
+      } catch (error) {
+        log(`图片查询失败 ${key} ${messageId}: ${error?.message ?? error}`);
+        sendJson({ ok: false, error: `图片查询失败：${error?.message ?? error}` }, 500);
+      }
+    }));
+
+    routes.set('POST /api/notice/timeout', jsonRoute(consoleOnly, [], async ({ readBody }, sendJson) => {
+      const body = await readBody();
+      const rawCode = String(body.code ?? '').trim();
+      if (!rawCode) {
+        sendJson({ ok: false, code: 'TIMEOUT_CODE_REQUIRED', error: '超时提醒缺少 code', hint: '调用方必须带具体错误码（如 QQ_NOTIFY_TIMEOUT），否则不同来源会共用一个静音键' }, 400);
+        return;
+      }
+      const code = rawCode.slice(0, 80);
+      const message = redactKnownTokensOnly(String(body.message ?? '操作超时').trim()).slice(0, 300);
+      const hint = redactKnownTokensOnly(String(body.hint ?? '').trim()).slice(0, 300);
+      const source = String(body.source ?? '').trim().slice(0, 120);
+      const mutes = readLimitMutes();
+      if (mutes.muted?.[code]) {
+        sendJson({ ok: true, muted: true, code });
+        return;
+      }
+      const key = `timeout:${code}:${source}`;
+      const nowMs = Date.now();
+      if (nowMs - Number(mutes.lastAt?.[key] || 0) < 60 * 60 * 1000) {
+        sendJson({ ok: true, skipped: 'throttled', code });
+        return;
+      }
+      mutes.lastAt = { ...(mutes.lastAt || {}), [key]: nowMs };
+      atomicWriteJson(LIMIT_MUTE_FILE, mutes);
+      try {
+        gateEvents.record({
+          level: 'L1',
+          gate: 'timeout',
+          kind: 'fault',
+          event: code,
+          action: 'failed',
+          subject: { source },
+          reason: { code, message },
+          impact: '这次操作没有完成；如果反复出现，可能是桥接/QQ/DSH 或外部服务响应慢。',
+          recommendation: hint || '打开错误报告查看；确认桥接/QQ 在线；仍失败时重启对应进程。',
+          confidence: 'confirmed',
+          dedupeKey: key,
+          evidence: { source },
+        });
+      } catch {}
+      sendJson({ ok: true, reported: true, code });
+    }));
+
+    routes.set('POST /api/notify/owner', jsonRoute(consoleOnly, [], async ({ readBody }, sendJson) => {
+      const body = await readBody();
+      const owner = String(cfg.ownerQQ ?? '').trim();
+      if (!owner) {
+        sendJson({ ok: false, code: 'NOTIFY_OWNER_MISSING', error: '未配置管理员 QQ（ownerQQ）', hint: '先到设置页填写管理员 QQ，再重试' }, 400);
+        return;
+      }
+      const message = String(body.message ?? '').trim();
+      const title = String(body.title ?? '').trim().slice(0, 80);
+      if (!message) {
+        sendJson({ ok: false, code: 'NOTIFY_EMPTY', error: '通知正文为空', hint: '发送前检查日记摘要；空内容不推送' }, 400);
+        return;
+      }
+      if (message.length > 4000) {
+        sendJson({ ok: false, code: 'NOTIFY_TOO_LONG', error: `通知正文过长（${message.length} 字，上限 4000）`, hint: '只推摘要，不要推整篇日记' }, 400);
+        return;
+      }
+      const fullText = title && title !== '通知' ? `【${title}】\n${message}` : message;
+      try {
+        const result = await sendTextBatch(`private:${owner}`, [fullText]);
+        sendJson({ ...result, owner, messageId: result.results[0].messageId ?? null }, result.ok ? 200 : result.code === 'send.audit' ? 403 : 502);
+      } catch (error) {
+        const detail = String(error?.message ?? error);
+        log(`控制台：管理员通知发送失败：${detail}`);
+        sendJson({
+          ok: false,
+          code: 'NOTIFY_SEND_FAILED',
+          error: `QQ 推送失败：${detail}`,
+          hint: '确认 SnowLuma/QQ 在线、管理员 QQ 未把机器人拉黑；QQ 桥接未运行时先启动桥接',
+        }, 502);
+      }
+    }));
+
     const server = startConsoleListener({
       port,
       log,
@@ -3013,40 +4207,30 @@ async function main() {
       const request = openHttpRequest(req, res, server.address()?.port ?? port, {
         consoleTokenMatches: supplied => tokenEq(supplied, consoleToken),
         sessionKeyForToken,
-        allowsSessionRoute: routeKey => sessionRoutes.has(routeKey),
-      }, routes);
+      }, (method, pathname) => {
+        const exact = routes.get(method + ' ' + pathname);
+        if (exact) return exact;
+        const entry = /^\/api\/slang\/[^/]+(\/(?:confirm|reject))?$/.exec(pathname);
+        if (entry) return routes.get(method + ' /api/slang/:id' + (entry[1] ?? ''));
+      });
       if (!request) return;
       const { url, readBody, route, caller } = request;
-      const agentToken = caller.kind === 'session' ? caller.token : undefined;
-      const sendJson = (body, status) => request.sendJson(agentToken
+      const sendJson = (body, status) => request.sendJson(caller.kind === 'session'
         ? JSON.parse(redactKnownTokensOnly(JSON.stringify(body)))
         : body, status);
       try {
-        if (caller.kind === 'session' && url.pathname !== '/api/status'
-            && conversationChannel(caller.key) === 'group' && !groupToolsAvailable()) {
-          sendJson({ ok: false, error: '群聊 AI 已暂停或关闭' }, 403);
-          return;
-        }
         if (route) {
-          const response = await route.handle(request);
-          sendJson(response.body, response.status);
-          return;
-        }
-        // 只读降级：黑话库在启动时加载失败时，写接口必须**明确失败**。
-        // 旧行为是 save 函数里只打一行日志就 return，而接口照样回 {ok:true}：
-        // 控制台显示"✅ 已保存"，实际只改在内存里，重启后全部消失。
-        if (req.method !== 'GET') {
-          const readonlyStore = (!slangStoreWritable && (url.pathname === '/api/slang'
-            || url.pathname === '/api/slang/clear'
-            || url.pathname === '/api/slang/extract'
-            || url.pathname === '/api/slang/research'
-            || url.pathname.startsWith('/api/slang/batch-')
-            || url.pathname === '/api/socialV2/slang/submit')) ? '黑话库'
-              : '';
-          if (readonlyStore) {
-            sendJson({ ok: false, error: `${readonlyStore}处于只读降级状态（启动时加载失败，未覆盖原文件），本次修改不会落盘；请修复 state/ 下的对应文件后重启桥接` }, 503);
-            return;
+          const controller = new AbortController();
+          const close = () => controller.abort();
+          res.once('close', close);
+          try {
+            const response = await runRoute(route, { ...request, signal: controller.signal },
+              key => conversationChannel(key) !== 'group' || groupToolsAvailable());
+            if (response && !res.destroyed) sendJson(response.body, response.status);
+          } finally {
+            res.removeListener('close', close);
           }
+          return;
         }
         if (req.method === 'GET' && url.pathname === '/') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
@@ -3192,218 +4376,6 @@ async function main() {
           sendJson({ entries: list, config: cfg.slang, writable: slangStoreWritable });
           return;
         }
-        if (req.method === 'POST' && url.pathname === '/api/slang') {
-          const body = await readBody();
-          const content = String(body.content ?? '').trim();
-          if (!content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return; }
-          if (slangEntries.some((e) => e.content === content)) { sendJson({ ok: false, error: `黑话「${content}」已存在` }, 400); return; }
-          const entry = createSlangEntry({
-            content,
-            meaning: String(body.meaning ?? '').trim(),
-            usage: String(body.usage ?? '').trim(),
-            example: String(body.example ?? '').trim(),
-            risk: String(body.risk ?? '').trim(),
-            sources: Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean) : [],
-            status: body.status === SLANG_STATUS.CANDIDATE ? SLANG_STATUS.CANDIDATE : SLANG_STATUS.CONFIRMED,
-            source: 'manual',
-            evidence: Array.isArray(body.evidence) ? body.evidence : []
-          });
-          slangEntries.push(entry);
-          saveSlangStore();
-          log(`控制台：新增黑话「${content}」`);
-          sendJson({ ok: true, entry });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/slang/clear') {
-          const body = await readBody();
-          const status = String(body.status ?? '').trim();
-          if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
-            sendJson({ ok: false, error: `无效的 status：${status}，仅支持 candidate/confirmed/rejected 或留空全部删除` }, 400);
-            return;
-          }
-          let removedCount = 0;
-          if (status) {
-            removedCount = slangEntries.filter((e) => e.status === status).length;
-            slangEntries = slangEntries.filter((e) => e.status !== status);
-          } else {
-            removedCount = slangEntries.length;
-            slangEntries = [];
-            // 清空所有时同步清掉待提取窗口和冷却，避免“删了又回来”
-            slangWindows.clear();
-            slangExtractionCooldowns.clear();
-            slangSubmitTimes.clear();
-            slangResearchingIds.clear();
-          }
-          saveSlangStore();
-          log(`控制台：清空黑话 ${removedCount} 条${status ? `（${status}）` : ''}`);
-          sendJson({ ok: true, removedCount });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/slang/batch-delete') {
-          const body = await readBody();
-          const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
-          const status = String(body.status ?? '').trim();
-          if (ids.length) {
-            const idSet = new Set(ids);
-            const before = slangEntries.length;
-            slangEntries = slangEntries.filter((e) => !idSet.has(e.id));
-            const removedCount = before - slangEntries.length;
-            if (!removedCount) { sendJson({ ok: false, error: '没有匹配到要删除的黑话' }, 404); return; }
-            saveSlangStore();
-            log(`控制台：批量删除黑话 ${removedCount} 条`);
-            sendJson({ ok: true, removedCount });
-            return;
-          }
-          if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
-            sendJson({ ok: false, error: `无效的 status：${status}` }, 400);
-            return;
-          }
-          if (!status) { sendJson({ ok: false, error: '请提供 ids 或 status' }, 400); return; }
-          const removedCount = slangEntries.filter((e) => e.status === status).length;
-          slangEntries = slangEntries.filter((e) => e.status !== status);
-          saveSlangStore();
-          log(`控制台：批量删除黑话 ${removedCount} 条（${status}）`);
-          sendJson({ ok: true, removedCount });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/slang/batch-confirm') {
-          const body = await readBody();
-          const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
-          if (!ids.length) { sendJson({ ok: false, error: '请选择要确认的黑话' }, 400); return; }
-          let confirmedCount = 0;
-          let skippedCount = 0;
-          const skipped = [];
-          for (const id of ids) {
-            const idx = slangEntries.findIndex((e) => e.id === id);
-            if (idx < 0) { skippedCount++; skipped.push({ id, reason: '不存在' }); continue; }
-            const entry = slangEntries[idx];
-            if (entry.status !== SLANG_STATUS.CANDIDATE) { skippedCount++; skipped.push({ id, content: entry.content, reason: '不是候选' }); continue; }
-            if (!entry.meaning || !String(entry.meaning).trim()) { skippedCount++; skipped.push({ id, content: entry.content, reason: '缺少含义' }); continue; }
-            entry.status = SLANG_STATUS.CONFIRMED;
-            entry.updatedAt = new Date().toISOString();
-            confirmedCount++;
-          }
-          if (confirmedCount) saveSlangStore();
-          log(`控制台：批量确认黑话 ${confirmedCount} 条，跳过 ${skippedCount} 条`);
-          sendJson({ ok: true, confirmedCount, skippedCount, skipped: skipped.slice(0, 20) });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/slang/batch-reject') {
-          const body = await readBody();
-          const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
-          if (!ids.length) { sendJson({ ok: false, error: '请选择要拒绝的黑话' }, 400); return; }
-          let rejectedCount = 0;
-          for (const id of ids) {
-            const idx = slangEntries.findIndex((e) => e.id === id);
-            if (idx < 0) continue;
-            const entry = slangEntries[idx];
-            if (entry.status === SLANG_STATUS.REJECTED) continue;
-            entry.status = SLANG_STATUS.REJECTED;
-            entry.updatedAt = new Date().toISOString();
-            rejectedCount++;
-          }
-          if (rejectedCount) saveSlangStore();
-          log(`控制台：批量拒绝黑话 ${rejectedCount} 条`);
-          sendJson({ ok: true, rejectedCount });
-          return;
-        }
-        const slangMatch = url.pathname.match(/^\/api\/slang\/([^/]+)(?:\/(confirm|reject))?$/);
-        if (req.method === 'PATCH' && slangMatch && !slangMatch[2]) {
-          const id = slangMatch[1];
-          const idx = slangEntries.findIndex((e) => e.id === id);
-          if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
-          const body = await readBody();
-          const entry = { ...slangEntries[idx] };
-          if (body.content !== undefined) entry.content = String(body.content ?? '').trim();
-          if (body.content !== undefined && slangEntries.some((e) => e.id !== id && e.content === entry.content)) {
-            sendJson({ ok: false, error: `黑话「${entry.content}」已存在` }, 400);
-            return;
-          }
-          if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
-          if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
-          if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
-          if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
-          if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
-          if (body.status !== undefined && [SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(body.status)) entry.status = body.status;
-          if (!entry.content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return; }
-          entry.updatedAt = new Date().toISOString();
-          slangEntries[idx] = entry;
-          saveSlangStore();
-          log(`控制台：更新黑话「${entry.content}」`);
-          sendJson({ ok: true, entry });
-          return;
-        }
-        if (req.method === 'POST' && slangMatch && slangMatch[2] === 'confirm') {
-          const id = slangMatch[1];
-          const idx = slangEntries.findIndex((e) => e.id === id);
-          if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
-          const body = await readBody();
-          const entry = slangEntries[idx];
-          if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
-          if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
-          if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
-          if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
-          if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
-          if (!entry.meaning) {
-            sendJson({ ok: false, error: '请先填写含义再确认，否则不会注入 AI 上下文' }, 400);
-            return;
-          }
-          entry.status = SLANG_STATUS.CONFIRMED;
-          entry.updatedAt = new Date().toISOString();
-          saveSlangStore();
-          log(`控制台：确认黑话「${entry.content}」`);
-          sendJson({ ok: true, entry });
-          return;
-        }
-        if (req.method === 'POST' && slangMatch && slangMatch[2] === 'reject') {
-          const id = slangMatch[1];
-          const idx = slangEntries.findIndex((e) => e.id === id);
-          if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
-          const entry = slangEntries[idx];
-          entry.status = SLANG_STATUS.REJECTED;
-          entry.updatedAt = new Date().toISOString();
-          saveSlangStore();
-          log(`控制台：拒绝黑话「${entry.content}」`);
-          sendJson({ ok: true, entry });
-          return;
-        }
-        if (req.method === 'DELETE' && slangMatch && !slangMatch[2]) {
-          const id = slangMatch[1];
-          const idx = slangEntries.findIndex((e) => e.id === id);
-          if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return; }
-          const [removed] = slangEntries.splice(idx, 1);
-          saveSlangStore();
-          log(`控制台：删除黑话「${removed.content}」`);
-          sendJson({ ok: true, removed });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/slang/extract') {
-          if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return; }
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          if (key && slangWindows.has(key)) {
-            queueSlangTask(() => runSlangExtraction(key));
-            sendJson({ ok: true, key });
-          } else {
-            const firstKey = slangWindows.keys().next().value;
-            if (!firstKey) { sendJson({ ok: false, error: '当前没有可学习消息窗口' }, 400); return; }
-            queueSlangTask(() => runSlangExtraction(firstKey));
-            sendJson({ ok: true, key: firstKey });
-          }
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/slang/research') {
-          if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return; }
-          const body = await readBody();
-          const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
-          const candidates = ids.length
-            ? slangEntries.filter((e) => ids.includes(e.id) && e.status === SLANG_STATUS.CANDIDATE)
-            : slangEntries.filter((e) => e.status === SLANG_STATUS.CANDIDATE);
-          if (!candidates.length) { sendJson({ ok: false, error: '没有可研究的候选黑话' }, 400); return; }
-          queueSlangTask(() => runSlangResearch(candidates));
-          sendJson({ ok: true, count: candidates.length });
-          return;
-        }
         if (req.method === 'POST' && url.pathname === '/api/slang/config') {
           const body = await readBody();
           const oldPreset = cfg.slang?.learnerPreset;
@@ -3438,14 +4410,6 @@ async function main() {
           }
           log('控制台：黑话系统配置已更新');
           sendJson({ ok: true, config: cfg.slang });
-          return;
-        }
-        // ── 白名单可视化编辑（写 config.json + 热更新内存） ───────────────────
-        // 白名单接口沿用旧分派的鉴权与请求校验顺序。
-        const allowlistRoute = allowlistRoutes.get(req.method + ' ' + url.pathname);
-        if (allowlistRoute) {
-          const response = await allowlistRoute(request);
-          sendJson(response.body, response.status);
           return;
         }
 
@@ -3955,83 +4919,6 @@ async function main() {
           sendJson({ ok: true, paused: socialV2.paused });
           return;
         }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/reset') {
-          sessions.invalidateAll();
-          clearAllSocialV2Timers();
-          promptQueue.resetAll('二代状态已重置');
-          for (const key of [...socialV2.conversations.keys()]) {
-            const sid = state.sessions[key];
-            if (sid) {
-              sessions.detach(key);
-              // 与 retireSession / session-reset / workspace-reset 一致：先让 DSH 停下这个会话的活。
-              // 少了这一步，DSH 会继续跑完在途/排队的 turn（token 照烧、副作用照做），
-              // 而桥接这边已经把所有映射删掉 —— 输出被静默丢弃，agentToken 也已轮换（它的 MCP 发送全部 403）。
-              stopRetiredSessionWork(sid, key);
-              sessionModels.delete(sid);
-              modelAppliedSessions.delete(sid);
-              modelAppliedKeys.delete(sid);
-              turnTracker.discardSession(sid);
-              // 订阅也要退掉，否则它会在每次重连时被重新 follow 并重发整份快照。
-              api.events.forget?.(sid);
-            }
-            delete state.sessionPolicies[key];
-            tokenRedactor.forget(key);
-            socialV2.conversations.delete(key);
-            seenForwardIds.delete(key);
-          }
-          saveState();
-          pendingWakeKeys.clear();
-          clearAllPendingWakeLeases();
-          socialV2.paused = false;
-          try { atomicWriteJson(SOCIAL_V2_FILE, { conversations: {} }); } catch (error) { log('重置二代状态：写空状态文件失败:', error?.message ?? error); }
-          log('控制台：二代 AI 状态已重置（会话、定时器、唤醒配置已清空，工具日志保留）');
-          sendJson({ ok: true });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/state') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'socialState')) { sendJson({ ok: false, error: '工具未启用：qq_social_state' }, 403); return; }
-          const st = getSocialV2State(key);
-          sendJson({
-            ok: true,
-            key,
-            unreadCount: st.unread.length,
-            recentCount: st.recentMessages.length,
-            lastWakeReason: st.lastWakeReason,
-            lastAiReplyAt: st.lastAiReplyAt,
-            // 对话收尾：最近一次自然结束的位置 + 下次接法 + 是否还在冷却。
-            closure: closureStatus(st.closure, Date.now()),
-            closureAssessment: (() => {
-              const a = assessClosureV2(key, st);
-              return { verdict: a.verdict, score: a.score, reasons: a.reasons };
-            })()
-          });
-          return;
-        }
-        // 对话自然收尾：不发消息，只记「收在哪 / 下次怎么接」。
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/close') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'closeConversation')) { sendJson({ ok: false, error: '工具未启用：qq_close_conversation' }, 403); return; }
-          try {
-            const result = closeConversationV2(key, body);
-            sendJson(result);
-          } catch (error) {
-            sendJson({
-              ok: false,
-              error: error?.message ?? String(error),
-              code: error?.code,
-              assessment: error?.assessment,
-            }, Number(error?.statusCode) || 400);
-          }
-          return;
-        }
         if (url.pathname === '/api/socialV2/group-policy') {
           if (req.method === 'GET') {
             const policy = readGroupPolicy();
@@ -4203,109 +5090,6 @@ async function main() {
             updatedAt: result.entry?.updatedAt || 0,
             maxChars: initialPromptMaxChars()
           });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/send-poke') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          const targetUserId = String(body.targetUserId ?? body.userId ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (conversationChannel(key) === 'drop') { sendJson({ ok: false, error: '该接口仅对群聊和主人私聊开放' }, 403); return; }
-          if (!agentToken) { sendJson({ ok: false, error: '发送拍一拍必须携带 agent token' }, 403); return; }
-          if (!agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (!v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (!sessionToolEnabled(key, 'sendPoke')) { sendJson({ ok: false, error: '工具未启用：qq_send_poke' }, 403); return; }
-          if (socialV2.paused) { sendJson({ ok: false, error: '二代 AI 已暂停，不能发送拍一拍' }, 403); return; }
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
-          const kind = keyMatch[1];
-          const id = Number(keyMatch[2]);
-          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationChannel(key))) {
-            sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
-            return;
-          }
-          if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许拍一拍' }, 403); return; }
-          if (kind === 'group' && !targetUserId) {
-            sendJson({ ok: false, error: '群聊拍一拍必须指定 targetUserId（要拍的群友 QQ 号）' }, 400);
-            return;
-          }
-          if (targetUserId && !/^[1-9]\d*$/.test(targetUserId)) {
-            sendJson({ ok: false, error: 'targetUserId 必须是正整数 QQ 号' }, 400);
-            return;
-          }
-          // 群聊必须确认目标确实是本群成员（私聊天然只有双方，无需校验）。
-          if (kind === 'group') {
-            const memberError = await assertGroupMember(id, targetUserId);
-            if (memberError) { sendJson({ ok: false, error: memberError }, 403); return; }
-          }
-          const st = getSocialV2State(key);
-          const fishBlock = fishGuardSendBlock(key, st);
-          if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = tokenGuardSendBlock(key, st, 1);
-          if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
-          const sendCfg = cfg.socialV2?.send ?? {};
-          const now = Date.now();
-          const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-          const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-          const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-          const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-          const rateLimit = sendRateLimitInfo(key, st, sendCfg, 1);
-          if (rateLimit) { reportLimitEvent(key, rateLimit); sendJson(rateLimit, 429); return; }
-          st.sendTimes.push(now);
-          if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-          // 成员校验是异步的（要问 OneBot）；期间操作者可能切模式/改白名单/开静默。
-          // 拍一拍此前完全没有发送守卫，这里补上：真正发之前再确认一次。
-          const sendGuard = captureSendGuard(key);
-          try {
-            sendGuard();
-            if (shouldBlockSilentReply(key)) {
-              const blocked = new Error('静默模式已开启，当前不允许拍一拍');
-              blocked.statusCode = 403;
-              throw blocked;
-            }
-            if (kind === 'group') {
-              await bot.raw('group_poke', { group_id: id, user_id: Number(targetUserId) });
-            } else {
-              // 私聊拍一拍：send_poke 自动路由到当前私聊对象
-              await bot.raw('send_poke', { user_id: id });
-            }
-            st.lastActionAt = now;
-            noteGroupSend(key, st, Date.now());
-            st.lastAiReplyAt = now;
-            const pokeText = kind === 'group'
-              ? `[拍一拍] 我拍了拍 ${targetUserId}`
-              : '[拍一拍] 我拍了拍你';
-            st.recentMessages.push({
-              messageId: null,
-              sender: '我',
-              text: pokeText,
-              plain: pokeText,
-              tail: pokeText,
-              kind: 'poke',
-              quoteTargetIsSelf: false,
-              isOwner: false,
-              ownerLabel: '我',
-              isSelf: true,
-              media: [],
-              hasMedia: false,
-              forwardIds: [],
-              hasForward: false,
-              poke: { targetId: targetUserId || String(id), targetIsSelf: false, groupId: kind === 'group' ? String(id) : null },
-              time: Date.now()
-            });
-            const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
-            if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-            saveSocialV2State();
-            log(`[会话] 工具拍一拍 ${key}${kind === 'group' ? ' -> ' + targetUserId : ''}`);
-            appendActivity(`${key} [会话] 工具拍一拍${kind === 'group' ? ' -> ' + targetUserId : ''}`);
-            sendJson({ ok: true, key, kind, targetUserId: targetUserId || String(id) });
-          } catch (error) {
-            const idx = st.sendTimes.indexOf(now);
-            if (idx >= 0) st.sendTimes.splice(idx, 1);
-            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-            log(`[会话] 工具拍一拍失败 ${key}:`, error?.message ?? error);
-            sendJson({ ok: false, error: `拍一拍失败：${error?.message ?? error}` }, error?.statusCode ?? 500);
-          }
           return;
         }
         // ── 语音发送（操作者通道：CLI / 控制台，凭 consoleToken） ──────────────
@@ -4543,13 +5327,6 @@ async function main() {
           // AI 通道的开关在 /api/socialV2/send-voice 里单独判定。
           // /api/send/voice 是 AI 工具入口：带 agent token 时一律按 agent 规则走，
           // 避免 AI 借用操作者通道绕过「只能发自己会话」的限制。
-          if (url.pathname === '/api/send/voice' && agentToken) {
-            sendJson({
-              ok: false,
-              error: 'AI 请改用 /api/socialV2/send-voice（带 key + token）'
-            }, 403);
-            return;
-          }
           const key = String(body.target ?? body.key ?? '').trim();
           const parsedTarget = parseTargetKey(key);
           if (!parsedTarget) { sendJson({ ok: false, error: 'target 格式应为 group:群号 或 private:QQ号' }, 400); return; }
@@ -4653,335 +5430,13 @@ async function main() {
           return;
         }
 
-        // ── 语音发送（AI 通道：会话令牌，只能发自己那个会话） ────
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/send-voice') {
-          const body = await readBody();
-          const token = agentToken;
-          const key = String(body.key ?? body.target ?? '').trim();
-          const voice = voiceCfg();
-          if (!voice.enabled) {
-            sendJson({
-              ok: false, code: 'VOICE_DISABLED',
-              error: '语音功能已关闭（总闸）',
-              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH',
-            }, 403);
-            return;
-          }
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空（格式 group:群号 或 private:QQ号）' }, 400); return; }
-          if (conversationChannel(key) === 'drop') { sendJson({ ok: false, error: '该接口仅对群聊和主人私聊开放' }, 403); return; }
-          if (!token) { sendJson({ ok: false, error: '发送消息必须携带 agent token' }, 403); return; }
-          if (!agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          const checkSession = captureSendGuard(key);
-          const guard = () => {
-            checkSession();
-            if (!agentTokenOk(key, token) || !voiceCfg().enabled || !sessionToolEnabled(key, 'sendVoice')
-              || (conversationChannel(key) === 'group' && !groupToolsAvailable()) || shouldBlockSilentReply(key)) {
-              throw new Error('发送已取消：发送权限已变化');
-            }
-          };
-          if (!sessionToolEnabled(key, 'sendVoice')) {
-            sendJson({
-              ok: false, code: 'VOICE_TOOL_DISABLED',
-              error: '工具开关未启用：qq_send_voice',
-              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
-            }, 403);
-            return;
-          }
-          if (!v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
-          {
-            const m = /^(group|private):(\d+)$/.exec(key);
-            const block = m ? voiceTriggerBlock(key, m[1], Number(m[2])) : 'key 格式不对';
-            if (block) { sendJson({ ok: false, error: block }, 403); return; }
-            // 语音触发是 owner 授权的特权操作：过闸即记审计（实际发送失败不影响这条授权记录）。
-            auditOwner('voice.trigger', {
-              actor: { id: String(cfg.ownerQQ ?? ''), isOwner: true },
-              rule: 'voice.trigger',
-              decision: 'allow',
-              ref: { session: key },
-            });
-          }
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
-          const kind = keyMatch[1];
-          const id = Number(keyMatch[2]);
-          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationChannel(key))) {
-            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
-            return;
-          }
-          const st = getSocialV2State(key);
-          const fishBlock = fishGuardSendBlock(key, st);
-          if (fishBlock) { sendJson({ ok: false, ...fishBlock }, 403); return; }
-          const tokenBlock = body.dryRun === true ? null : tokenGuardSendBlock(key, st, 1);
-          if (tokenBlock) { sendJson({ ok: false, ...tokenBlock }, 429); return; }
-          // 两条来源：text（现场合成，需要本地 voxd）与 voice/file（语音库现成音频）。二选一。
-          const sayText = String(body.text ?? '').trim();
-          const libRef = body.voice ?? body.file ?? '';
-          if ([sayText, String(body.label ?? ''), String(libRef)].some(value => tokenRedactor.containsKnownToken(value))) {
-            sendJson({ ok: false, error: '发送内容包含会话令牌' }, 403);
-            return;
-          }
-          if (sayText && libRef) { sendJson({ ok: false, error: 'text 和 voice 只能传一个' }, 400); return; }
-          if (!sayText && !libRef) { sendJson({ ok: false, error: '缺少 text 或 voice（二选一）' }, 400); return; }
-
-          let resolved = null;
-          if (sayText) {
-            // 先查额度再合成：超限就别白烧一次 GPU
-            try {
-              voiceBudgetCheck(key, voice);
-              resolved = await synthesizeVoiceText(sayText, {
-                character: body.character ? String(body.character) : '',
-                route: body.route ? String(body.route) : ''
-              });
-            } catch (error) {
-              const msg = error?.message ?? String(error);
-              const code = /频率超限/.test(msg) ? 429 : /语音合成|TTS/.test(msg) ? 502 : 400;
-              sendJson({ ok: false, code: error?.code || '', hint: error?.hint || '', error: msg }, code);
-              return;
-            }
-          } else {
-            try {
-              resolved = resolveVoicePathForV2(libRef);
-            } catch (error) {
-              sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
-              return;
-            }
-          }
-          try {
-            voiceBudgetCheck(key, voice);
-            if (body.dryRun === true) {
-              const probe = await inspectAudio(resolved.path, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
-              if (!probe.ok) { sendJson({ ok: false, error: probe.error }, 400); return; }
-              sendJson({ ok: true, dryRun: true, key, file: path.basename(resolved.path), detail: describeAudio(probe) });
-              return;
-            }
-            const sent = await sendVoiceForV2(key, libRef || sayText, {
-              guard,
-              label: body.label ? String(body.label).slice(0, 100) : '',
-              verify: body.verify,
-              readback: body.readback === true,
-              resolved,
-              // AI 也可以调音量（默认走 config 的 defaultVolume）
-              audio: (body.volume !== undefined || body.normalize === true || body.loudness !== undefined)
-                ? { volume: body.volume, normalize: body.normalize === true, loudness: body.loudness }
-                : null
-            });
-            voiceLastSentAt.set(String(key), Date.now());
-            sendJson({
-              ok: true,
-              key,
-              messageId: sent.messageId,
-              file: path.basename(sent.file),
-              source: sayText ? 'tts' : 'library',
-              tts: sayText ? { cached: resolved.ttsCached, durationMs: resolved.ttsDurationMs } : null,
-              detail: sent.detail,
-              audioProcessing: sent.audioProcessing,
-              // verified=true 表示已用 get_msg 回读到这条消息的 record 段（"真的发出去了"的硬证据）
-              verified: sent.verification?.confirmed === true,
-              readback: sent.readback,
-              warnings: sent.warnings
-            });
-          } catch (error) {
-            // 额度只在真正发出后才记账（voiceBudgetCommit），所以失败路径无需回滚。
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
-          }
-          return;
-        }
 
         // 语音库列表。两条通道共用：
         //   - 带 agent token（AI 的 qq_list_voices）→ 必须带 key，校验会话白名单/工具开关；
         //   - 不带 agent token（控制台调试面板 / CLI）→ 只需控制台令牌，不需要 key。
-        // 返回一律只有文件名/大小/时长，**不含绝对路径**（AI 侧防路径外泄，控制台侧由试发接口解析）。
-        if (req.method === 'GET' && (url.pathname === '/api/socialV2/voices' || url.pathname === '/api/voice/list')) {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const voice = voiceCfg();
-          const agentCall = Boolean(agentToken);
-          // 与发送接口同样的分层：voice.enabled 只关 AI 通道；操作者（控制台面板）仍可列语音库。
-          if (agentCall && !voice.enabled) {
-            sendJson({
-              ok: false,
-              code: 'VOICE_DISABLED',
-              error: '语音功能已关闭（总闸）',
-              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开总闸；保存后重启 DSH，工具列表才会刷新',
-            }, 403);
-            return;
-          }
-          if (agentCall && !key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentCall && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentCall && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentCall && !v2ToolEnabled('sendVoice')) {
-            sendJson({
-              ok: false,
-              code: 'VOICE_TOOL_DISABLED',
-              error: '工具未启用：qq_list_voices / qq_send_voice',
-              hint: '设置 → Amadeus → 语音 → 页顶「语音开关」打开「发语音」工具（或 socialV2.tools.sendVoice=true），保存后重启 DSH',
-            }, 403);
-            return;
-          }
-          const wantProbe = url.searchParams.get('probe') !== '0';
-          try {
-            const files = listAudioFiles(voice.dir);
-            const items = [];
-            for (const f of files.slice(0, 100)) {
-              const entry = { name: path.relative(voice.dir, f).split(path.sep).join('/') };
-              if (wantProbe) {
-                const info = await inspectAudio(f, { maxBytes: voice.maxBytes, maxSeconds: voice.maxSeconds });
-                entry.ok = info.ok;
-                entry.bytes = info.size;
-                entry.detail = info.ok ? describeAudio(info) : null;
-                entry.seconds = info.duration ?? null;
-                if (!info.ok) entry.error = info.error;
-              }
-              items.push(entry);
-            }
-            sendJson({
-              ok: true,
-              key: key || null,
-              dir: agentCall ? undefined : voice.dir,
-              count: items.length,
-              voices: items,
-              limits: { maxSeconds: voice.maxSeconds, maxBytes: voice.maxBytes, maxPerMinute: voice.maxPerMinute, maxPerHour: voice.maxPerHour },
-              // ⚠️ 提示语里也不能出现绝对路径：AI 通道下同样要脱敏（dir 字段已经抑制了，
-              // 但这里的模板字符串曾无条件插值 voice.dir —— 等于从旁边的字段又漏出去一次）。
-              hint: items.length
-                ? '用 qq_send_voice 传 name 即可把其中一个当语音发出去'
-                : (agentCall ? '语音库为空：请让管理员先把音频放进语音库' : `语音库为空：把音频文件放进 ${voice.dir} 后重试`)
-            });
-          } catch (error) {
-            sendJson({ ok: false, error: `读取语音库失败：${error?.message ?? error}` }, 500);
-          }
-          return;
-        }
 
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/wait') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (body.purpose !== undefined && !['messages', 'reply'].includes(body.purpose)) {
-            sendJson({ ok: false, error: 'purpose 必须是 messages（等后续消息）或 reply（回复前短静默）' }, 400);
-            return;
-          }
-          const replyWait = body.purpose === 'reply';
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && conversationChannel(key) !== 'group') { sendJson({ ok: false, error: '队列等待仅群聊通道可用' }, 403); return; }
-          if (agentToken && (!v2ToolEnabled('waitMessages') || !v2ToolEnabled('getUnread'))) { sendJson({ ok: false, error: '等待或消息队列读取未启用' }, 403); return; }
-          if (socialV2.paused) {
-            const st = getSocialV2State(key);
-            sendJson({ ok: true, key, paused: true, arrived: false, timeout: false, waitedMs: 0, newMessages: [], unreadCount: st.unread.length });
-            return;
-          }
-          const waitCfg = cfg.socialV2?.wait ?? {};
-          const minNew = Math.max(1, Math.round(Number(body.minNewMessages) || 1));
-          const defaultMs = Number(waitCfg.defaultMs) || 30000;
-          const minMs = Math.max(100, Number(waitCfg.minMs) || 5000);
-          const maxMs = Math.max(minMs, Number(waitCfg.maxMs) || 600000);
-          const timeoutMs = Math.min(maxMs, Math.max(minMs, Math.round(Number(body.timeoutMs) || defaultMs)));
-          const st = getSocialV2State(key);
-          // 同一会话只允许一个长轮询等待，避免并发挂起耗尽 HTTP handler。
-          // 租约按**归一后的** key 记账：`group:0123` 与 `group:123` 是同一个会话，
-          // 用原始 key 会给出两个租约槽（同一会话并发多个 5~10 分钟等待）。
-          // 租约过期则视为残留（handler 异常退出没清干净），允许接管而不是永久 429。
-          const leaseKey = canonicalV2Key(key) ?? key;
-          // 连续等待上限：第三次直接回一条「别等了，收尾」，不进入长轮询。
-          {
-            const now = Date.now();
-            const prev = waitStreaks.get(leaseKey);
-            const count = prev && now - prev.lastAt < WAIT_STREAK_RESET_MS ? prev.count : 0;
-            // 只拦「长轮询」型等待；短等待（<5s，测试/探针常用）不参与计数，
-            // 否则会把「等待中权限被撤销」这类用例的 403 语义挡掉。
-            if (timeoutMs >= 5000 && count >= WAIT_STREAK_LIMIT) {
-              sendJson({
-                ok: true,
-                key,
-                purpose: replyWait ? 'reply' : 'messages',
-                arrived: false,
-                quiet: false,
-                timeout: false,
-                waitedMs: 0,
-                stopped: true,
-                reason: 'consecutive-wait-limit',
-                message: `本回合已经连续等待 ${WAIT_STREAK_LIMIT} 次，不要再调用 qq_wait_for_messages；请设置下一次唤醒（或结束本回合）。`,
-                shouldSleep: true,
-                newMessages: [],
-                unreadCount: st.unread.length,
-              });
-              return;
-            }
-            waitStreaks.set(leaseKey, { count: count + 1, lastAt: now });
-          }
-          if (activeWaits.has(leaseKey) && Date.now() - activeWaits.get(leaseKey) < ACTIVE_WAIT_LEASE_MS) {
-            sendJson({ ok: false, error: '该会话已有一个等待中的 qq_wait_for_messages，请等待它结束' }, 429);
-            return;
-          }
-          const leaseStamp = Date.now();
-          activeWaits.set(leaseKey, leaseStamp);
-          // 只由「自己那一份租约」负责删除：超时接管后，旧等待结束时不能把新租约删掉。
-          const finishWait = () => { if (activeWaits.get(leaseKey) === leaseStamp) activeWaits.delete(leaseKey); };
-          // 响应关闭也兜底清租约：handler 中途抛错时由外层 catch 回一个 JSON，
-          // 那条路径不会经过下面的 finishWait()，会留下 15 分钟的假 429。
-          res.on('close', finishWait);
-          const minQuietAfterNewMs = Number.isFinite(Number(waitCfg.minQuietAfterNewMs)) ? Math.max(0, Number(waitCfg.minQuietAfterNewMs)) : 10000;
-          const suggestedQuietMs = Math.max(suggestQuietMsV2(st), minQuietAfterNewMs);
-          const rawQuietMs = body.quietMs != null ? Number(body.quietMs) : suggestedQuietMs;
-          // 收到新消息后至少再等 minQuietAfterNewMs（默认 10 秒），防止抢话；
-          // 即使 AI 传了 quietMs=0，也会被抬升到最小静默窗口。
-          // 同时给 quietMs 加上限，避免被模型/群友诱导导致 HTTP handler 长时间挂起。
-          const maxQuietMs = Math.max(minQuietAfterNewMs, Math.min(120000, Number(waitCfg.maxMs) || 600000));
-          const quietMs = Math.min(maxQuietMs, Math.max(minQuietAfterNewMs, Math.round(rawQuietMs) || 0));
-          cancelReplyCheckV2(key);
-          const start = Date.now();
-          const hadBacklog = !replyWait && st.unread.length >= minNew;
-          const quietElapsed = () => Date.now() - (st.lastIncomingAt || start) >= quietMs;
-          const token = agentToken;
-          const stillAllowed = () => socialV2.conversations.get(leaseKey) === st &&
-            !socialV2.paused && (!token || (cfg.socialV2?.enabled !== false
-              && conversationChannel(key) === 'group' && agentTokenOk(key, token) && isSessionAllowed(key)
-              && v2ToolEnabled('waitMessages') && v2ToolEnabled('getUnread')));
-          try {
-            while (!res.destroyed && stillAllowed()) {
-              const remaining = timeoutMs - (Date.now() - start);
-              const ready = replyWait ? quietElapsed()
-                : st.unread.length >= minNew && (hadBacklog || quietElapsed());
-              if (ready || remaining <= 0) break;
-              await sleep(Math.min(100, remaining));
-            }
-            if (res.destroyed) return;
-            if (!stillAllowed()) {
-              sendJson({ ok: false, error: '等待期间会话已重置或权限已变化，请重新读取会话' }, 403);
-              return;
-            }
-            const newMessages = consumeMessageBatchV2(st, waitBatchLimitsV2());
-            const arrived = newMessages.length > 0;
-            const quiet = (replyWait || arrived) && quietElapsed();
-            const lastNew = newMessages.at(-1);
-            if (arrived) waitStreaks.delete(leaseKey);
-            sendJson({
-              ok: true,
-              key,
-              purpose: replyWait ? 'reply' : 'messages',
-              arrived,
-              quiet,
-              quietMs,
-              suggestedQuietMs,
-              speakerLikelyDone: quiet,
-              lastMessageUnfinished: Boolean(lastNew && looksLikeUnfinished(lastNew.tail || lastNew.plain || lastNew.text)),
-              timeout: replyWait ? !quiet : !arrived || (!quiet && !hadBacklog),
-              waitedMs: Date.now() - start,
-              newMessages,
-              unreadCount: st.unread.length,
-            });
-          } finally {
-            finishWait();
-          }
-          return;
-        }
         // ── Token 用量 / 花费（控制台专用） ──────────────────────────────────
-        // 路径刻意不放在 /api/socialV2/ 下：那一整个前缀对持有 x-agent-token 的
-        // 操作员端点，包含跨群用量。
-        // 不应让某个群里的 AI 读到别的群烧了多少钱。这里再显式拒绝一次做双保险。
         if (url.pathname === '/api/tokens/summary' || url.pathname.startsWith('/api/tokens/')) {
-          if (agentToken) { sendJson({ ok: false, error: '该接口仅控制台可用' }, 403); return; }
           if (req.method === 'GET' && url.pathname === '/api/tokens/summary') {
             const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 200));
             // since：会话页要"今天谁在烧钱"，所以默认按本地零点；显式传 0 = 看累计。
@@ -5045,270 +5500,24 @@ async function main() {
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/tool-log/clear') {
-          if (agentToken) { sendJson({ ok: false, error: '该接口仅控制台可用' }, 403); return; }
           try { fs.writeFileSync(TOOL_LOG_FILE, '', 'utf8'); } catch {}
           log('控制台：工具调用日志已清空');
           sendJson({ ok: true });
           return;
         }
-        // ── 反馈 / 自己消息 / 消息详情 / 活跃成员 ────────────────────────────
         if (req.method === 'GET' && url.pathname === '/api/socialV2/feedback') {
           sendJson({ ok: true, entries: readFeedbackEntries() });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/feedback-clear') {
-          if (agentToken) { sendJson({ ok: false, error: '该接口仅控制台可用' }, 403); return; }
           atomicWriteJson(FEEDBACK_FILE, []);
           log('控制台：清空 AI 反馈');
           sendJson({ ok: true });
           return;
         }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/feedback') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          const level = body.level === 'warning' || body.level === 'error' ? body.level : 'info';
-          const rawMessage = String(body.message ?? '').trim();
-          if (!key || !rawMessage) { sendJson({ ok: false, error: 'key 和 message 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'feedback')) { sendJson({ ok: false, error: '工具未启用：qq_report_feedback' }, 403); return; }
-          // 反馈限频：防止持有会话 token 的调用方刷磁盘/日志。
-          const fNow = Date.now();
-          const fTimes = feedbackTimes.get(key) || [];
-          const fRecentMinute = fTimes.filter((t) => fNow - t < 60000).length;
-          const fRecentHour = fTimes.filter((t) => fNow - t < 3600000).length;
-          if (fRecentMinute >= 5 || fRecentHour >= 20) {
-            sendJson({ ok: false, error: '反馈过于频繁，请稍后再试' }, 429);
-            return;
-          }
-          fTimes.push(fNow);
-          feedbackTimes.set(key, fTimes.slice(-100));
-          const maxLength = Math.max(1, Number(cfg.socialV2?.feedback?.maxLength) || 500);
-          const message = truncateText(rawMessage, maxLength);
-          appendFeedbackEntry({ id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8), key, level, message, time: new Date().toISOString() });
-          log(`[会话] AI 反馈 (${key}) [${level}]: ${message.slice(0, 80)}`);
-          appendActivity(`${key} [会话] AI 反馈 [${level}]：${message.slice(0, 80)}`);
-          if (cfg.socialV2?.feedback?.notifyOwnerOnError && level === 'error' && cfg.ownerQQ) {
-            log(`[会话] 错误级反馈，可通知 owner ${cfg.ownerQQ}（当前仅记录日志）`);
-          }
-          sendJson({ ok: true, key, level, message });
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/my-recent') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 10));
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'getMyRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_my_recent_messages' }, 403); return; }
-          const st = getSocialV2State(key);
-          const mine = st.recentMessages.filter((m) => m.isSelf).slice(-limit);
-          sendJson({ ok: true, key, messages: mine });
-          return;
-        }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/record-sent') {
           // 内部接口不对外开放：防止持有会话 token 的调用方伪造“我说过…”的历史记录。
           sendJson({ ok: false, error: '该接口仅桥接内部使用，不接受外部调用' }, 403);
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/message-detail') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const messageId = String(url.searchParams.get('messageId') ?? '').trim();
-          if (!key || !messageId) { sendJson({ ok: false, error: 'key 和 messageId 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'getMessageDetail')) { sendJson({ ok: false, error: '工具未启用：qq_get_message_detail' }, 403); return; }
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
-          const kind = keyMatch[1];
-          const id = Number(keyMatch[2]);
-          try {
-            const st = getSocialV2State(key);
-            const found = findLocalMessageV2(st, messageId);
-            const forwardFields = found ? {
-              forwardIds: Array.isArray(found.forwardIds) ? found.forwardIds : [],
-              hasForward: !!found.hasForward
-            } : {};
-            let info = null;
-            // 如果入参命中本地 seq 且本地存有真实 messageId，优先按 seq 展示，避免与真实 id 冲突。
-            if (found && found.messageId && String(found.messageId) !== messageId) {
-              info = {
-                sender: String(found.sender || ''),
-                text: String(found.text || found.plain || '').slice(0, 200),
-                userId: found.userId ? String(found.userId) : null,
-                messageId: String(found.messageId),
-                seq: found.seq
-              };
-            } else {
-              info = await resolveReplyInfo(kind, id, messageId);
-              if (!info && found) {
-                info = {
-                  sender: String(found.sender || ''),
-                  text: String(found.text || found.plain || '').slice(0, 200),
-                  userId: found.userId ? String(found.userId) : null,
-                  messageId: found.messageId ? String(found.messageId) : null,
-                  seq: found.seq
-                };
-              }
-            }
-            // 无论 info 来自本地还是 OneBot，只要本地有 found 就补充转发字段，避免提示词与实现不一致。
-            if (info && found) Object.assign(info, forwardFields);
-            // 正文本就是 200 字符预览；显式告知截断，避免模型把预览当成全文。
-            if (info) info.textTruncated = String(info.text ?? '').length >= 200;
-            sendJson({ ok: true, key, messageId, info });
-          } catch (error) {
-            sendJson({ ok: false, error: `获取消息详情失败：${error?.message ?? error}` }, 500);
-          }
-          return;
-        }
-        // ── 合并转发消息查询端点（MCP qq_get_forward_msg 走这里） ────────────
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/forward-message') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const id = String(url.searchParams.get('id') ?? '').trim();
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
-          if (!id) { sendJson({ ok: false, error: 'id 不能为空' }, 400); return; }
-          // 2026-11-27：owner-private（主人私聊）也允许读合并转发；群聊需要会话令牌。
-          if (conversationChannel(key) === 'drop') {
-            sendJson({ ok: false, error: '合并转发查看仅对群聊和主人私聊开放' }, 403);
-            return;
-          }
-          if (conversationChannel(key) === 'group' && !agentToken) {
-            sendJson({ ok: false, error: '群聊读取合并转发必须携带 agent token' }, 403);
-            return;
-          }
-          if (!agentTokenOk(key, agentToken)) {
-            sendJson({ ok: false, error: 'agent token 无效' }, 403);
-            return;
-          }
-          const kind = keyMatch[1];
-          const num = Number(keyMatch[2]);
-          if (!Number.isFinite(num) || num <= 0 || !modeAllowed(key, kind, num, cfg, conversationChannel(key))) {
-            sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
-            return;
-          }
-          if (!sessionToolEnabled(key, 'getForwardMsg')) {
-            sendJson({ ok: false, error: '工具未启用：qq_get_forward_msg' }, 403);
-            return;
-          }
-          // 安全边界：只允许读取本会话确实收到过的 forward id，防止 AI 任意探测/跨会话读取
-          const st = getSocialV2State(key);
-          const seenInRecent = (st?.recentMessages || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id));
-          const seenInUnread = (st?.unread || []).some((m) => Array.isArray(m?.forwardIds) && m.forwardIds.includes(id));
-          const seenInMemory = seenForwardIds.get(key)?.has(id) === true;
-          if (!seenInRecent && !seenInUnread && !seenInMemory) {
-            sendJson({ ok: false, error: '该转发消息 id 不在当前会话可见范围内，拒绝读取' }, 404);
-            return;
-          }
-          try {
-            const data = await bot.raw('get_forward_msg', { id });
-            const formatted = formatForwardResponse(data);
-            const remember = (fid) => {
-              if (!fid) return;
-              let set = seenForwardIds.get(key);
-              if (!set) {
-                set = new Set();
-                seenForwardIds.set(key, set);
-              }
-              set.add(fid);
-              if (set.size > 1000) {
-                for (const old of set) {
-                  set.delete(old);
-                  if (set.size <= 1000) break;
-                }
-              }
-            };
-            // 把本层出现的嵌套 forward id 登记为“本会话已见过”，AI 后续可直接再次读取。
-            for (const m of formatted.messages || []) {
-              for (const fid of m.nestedForwardIds || []) remember(fid);
-            }
-            // 抓取嵌套转发的前几条作为预览，让 AI 不需要二次调用也能先看到内容。
-            const nestedPreviews = [];
-            const nestedIds = [];
-            const seenNested = new Set();
-            for (const m of formatted.messages || []) {
-              for (const fid of m.nestedForwardIds || []) {
-                if (!seenNested.has(fid) && nestedIds.length < 5) {
-                  seenNested.add(fid);
-                  nestedIds.push(fid);
-                }
-              }
-            }
-            for (const fid of nestedIds) {
-              try {
-                const ndata = await bot.raw('get_forward_msg', { id: fid });
-                const nfmt = formatForwardResponse(ndata, { maxMessages: 3, maxCharsPerMessage: 120 });
-                for (const nm of nfmt.messages || []) {
-                  for (const nfid of nm.nestedForwardIds || []) remember(nfid);
-                }
-                nestedPreviews.push({ id: fid, ...nfmt });
-              } catch (error) {
-                log(`嵌套转发预览失败 ${key} ${fid}:`, error?.message ?? error);
-                nestedPreviews.push({ id: fid, error: error?.message ?? '嵌套转发读取失败' });
-              }
-            }
-            let images;
-            if (url.searchParams.get('images') === '1' && conversationChannel(key) === 'group') {
-              const media = new Map();
-              for (const entry of [formatted, ...nestedPreviews]) {
-                for (const message of entry.messages ?? []) {
-                  for (const item of message.media ?? []) {
-                    const reference = item.url || item.file || item.faceId;
-                    if (reference && !media.has(reference) && media.size < 5) media.set(reference, item);
-                  }
-                }
-              }
-              if (media.size && agentTokenOk(key, agentToken) && groupToolsAvailable() && v2ToolEnabled('getForwardMsg')) {
-                images = await fetchMediaData([...media.values()]);
-              }
-            }
-            if (!agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: '会话已变更' }, 403); return; }
-            sendJson({ ok: true, key, id, ...formatted, nestedPreviews, images });
-          } catch (error) {
-            log(`合并转发查询失败 ${key} ${id}: ${error?.message ?? error}`);
-            sendJson({ ok: false, error: `合并转发查询失败：${error?.message ?? error}` }, 500);
-          }
-          return;
-        }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/active-members') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit')) || 10));
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'getActiveMembers')) { sendJson({ ok: false, error: '工具未启用：qq_get_active_members' }, 403); return; }
-          const st = getSocialV2State(key);
-          const map = new Map();
-          for (const m of st.recentMessages) {
-            if (!m || m.isSelf) continue;
-            const uid = m.userId ? String(m.userId) : '';
-            const key2 = uid || String(m.sender || '未知');
-            const cur = map.get(key2) || { sender: m.sender || key2, userId: uid || undefined, count: 0, lastTime: 0, isOwner: !!m.isOwner };
-            if (!cur.userId && uid) cur.userId = uid;
-            cur.count += 1;
-            if (m.time > cur.lastTime) cur.lastTime = m.time;
-            if (m.isOwner) cur.isOwner = true;
-            map.set(key2, cur);
-          }
-          const members = [...map.values()].sort((a, b) => b.count - a.count || b.lastTime - a.lastTime).slice(0, limit);
-          sendJson({ ok: true, key, members });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-append') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          const category = String(body.category ?? '').trim();
-          const content = String(body.content ?? '').trim();
-          const extra = body.extra && typeof body.extra === 'object' ? body.extra : {};
-          if (!key || !category || !content) { sendJson({ ok: false, error: 'key/category/content 不能为空' }, 400); return; }
-          if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
-          if (category === 'memberImpression' && !String(extra.target || '').trim()) { sendJson({ ok: false, error: 'memberImpression 需要 extra.target 指定群友名字' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_append' }, 403); return; }
-          const st = getSocialV2State(key);
-          appendMemoryV2(st, category, content, extra);
-          sendJson({ ok: true, key, category, content, memory: formatMemoryV2(st) });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-update') {
@@ -5331,9 +5540,6 @@ async function main() {
           if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
           if (category === 'memberImpression' && !target) { sendJson({ ok: false, error: 'memberImpression 需要 target 指定原群友名字' }, 400); return; }
           if (category !== 'memberImpression' && !oldContent) { sendJson({ ok: false, error: '该类别需要 oldContent 指定要编辑的记忆内容' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_*' }, 403); return; }
           const st = getSocialV2State(key);
           if (category === 'activeTopic' && Array.isArray(st.activeTopics)) {
             const idx = st.activeTopics.findIndex((t) => String(t?.text ?? '') === oldContent);
@@ -5378,345 +5584,9 @@ async function main() {
           sendJson({ ok: true, key, category, memory: formatMemoryV2(st) });
           return;
         }
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/memory') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const category = String(url.searchParams.get('category') ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_query' }, 403); return; }
-          const st = getSocialV2State(key);
-          const raw = {
-            activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-20) : [],
-            pendingThoughts: Array.isArray(st.pendingThoughts) ? st.pendingThoughts.filter((t) => !t.expiresAt || Date.now() < t.expiresAt).slice(-20) : [],
-            memberImpressions: st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {}
-          };
-          if (category === 'activeTopic') {
-            raw.pendingThoughts = [];
-            raw.memberImpressions = {};
-          } else if (category === 'pendingThought') {
-            raw.activeTopics = [];
-            raw.memberImpressions = {};
-          } else if (category === 'memberImpression') {
-            raw.activeTopics = [];
-            raw.pendingThoughts = [];
-          }
-          sendJson({ ok: true, key, category, formatted: formatMemoryV2({ ...st, ...raw }), raw });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-remove') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          const category = String(body.category ?? '').trim();
-          const content = String(body.content ?? '').trim();
-          const target = String(body.target ?? '').trim();
-          if (!key || !category) { sendJson({ ok: false, error: 'key/category 不能为空' }, 400); return; }
-          if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
-          if (category === 'memberImpression' && !target) { sendJson({ ok: false, error: 'memberImpression 需要 target 指定群友名字' }, 400); return; }
-          if (category === 'memberImpression' && ['__proto__', 'constructor', 'prototype'].includes(target)) { sendJson({ ok: false, error: '非法的群友名字' }, 400); return; }
-          if (category !== 'memberImpression' && !content) { sendJson({ ok: false, error: '该类别需要 content 指定要删除的记忆内容' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_remove' }, 403); return; }
-          const st = getSocialV2State(key);
-          if (category === 'activeTopic' && Array.isArray(st.activeTopics)) {
-            st.activeTopics = st.activeTopics.filter((t) => String(t?.text ?? '') !== content);
-          } else if (category === 'pendingThought' && Array.isArray(st.pendingThoughts)) {
-            st.pendingThoughts = st.pendingThoughts.filter((t) => String(t?.text ?? '') !== content);
-          } else if (category === 'memberImpression' && st.memberImpressions && typeof st.memberImpressions === 'object') {
-            delete st.memberImpressions[target];
-          }
-          saveSocialV2State();
-          sendJson({ ok: true, key, category, memory: formatMemoryV2(st) });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-clear') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          const category = String(body.category ?? '').trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (category && !['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_clear' }, 403); return; }
-          const st = getSocialV2State(key);
-          if (!category || category === 'activeTopic') st.activeTopics = [];
-          if (!category || category === 'pendingThought') st.pendingThoughts = [];
-          if (!category || category === 'memberImpression') st.memberImpressions = {};
-          saveSocialV2State();
-          sendJson({ ok: true, key, category: category || 'all', memory: formatMemoryV2(st) });
-          return;
-        }
-        // ── 群聊黑话学习：AI 查询/提交黑话候选 ─────────────────
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/slang/query') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'slangQuery')) { sendJson({ ok: false, error: '工具未启用：qq_slang_query' }, 403); return; }
-          const list = confirmedSlangListV2().filter((e) => {
-            if (!q) return true;
-            return e.content.toLowerCase().includes(q)
-              || e.meaning.toLowerCase().includes(q)
-              || e.usage.toLowerCase().includes(q)
-              || e.example.toLowerCase().includes(q);
-          });
-          sendJson({
-            ok: true,
-            key,
-            total: list.length,
-            entries: list,
-            block: buildSlangContext(slangEntries, cfg.slang?.injectMax ?? 8)
-          });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/slang/submit') {
-          const body = await readBody();
-          const key = String(body.key ?? '').trim();
-          const content = redactKnownTokensOnly(String(body.content ?? '')).trim();
-          const context = redactKnownTokensOnly(String(body.context ?? '')).trim();
-          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
-          if (agentToken && !agentTokenOk(key, agentToken)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
-          if (agentToken && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
-          if (agentToken && !sessionToolEnabled(key, 'slangSubmit')) { sendJson({ ok: false, error: '工具未启用：qq_slang_submit' }, 403); return; }
-          if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 403); return; }
-          if (!content) { sendJson({ ok: false, error: 'content 不能为空' }, 400); return; }
-          if (content.length > 50) { sendJson({ ok: false, error: '黑话词条过长（最多 50 字）' }, 400); return; }
-          if (!allowSlangSubmit(key)) { sendJson({ ok: false, error: '黑话提交过于频繁，请稍后再试' }, 429); return; }
-          const existing = slangEntries.find((e) => e.content === content);
-          if (existing) {
-            if (existing.status === SLANG_STATUS.CONFIRMED) {
-              sendJson({ ok: true, duplicate: true, status: 'confirmed', entry: publicSlangEntry(existing) });
-              return;
-            }
-            if (existing.status === SLANG_STATUS.REJECTED) {
-              sendJson({ ok: false, error: '该词已被管理员拒绝，如需重新收录请联系管理员' }, 403);
-              return;
-            }
-            // candidate：累计出现次数并追加语境证据
-            existing.count = (Number(existing.count) || 0) + 1;
-            if (context) {
-              existing.evidence = mergeEvidence(existing.evidence, [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }]);
-            }
-            existing.updatedAt = new Date().toISOString();
-            saveSlangStore();
-            if (cfg.slang?.autoResearch !== false) {
-              const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
-              if (thresholds.includes(existing.count) && existing.count > (Number(existing.lastInferenceCount) || 0)) {
-                queueSlangTask(() => runSlangResearch([existing]));
-              }
-            }
-            log(`[会话] AI 再次提交黑话候选「${content}」(${key})，累计 ${existing.count} 次`);
-            sendJson({ ok: true, duplicate: true, status: 'candidate', entry: publicSlangEntry(existing) });
-            return;
-          }
-          const entry = createSlangEntry({
-            content,
-            source: 'ai',
-            status: SLANG_STATUS.CANDIDATE,
-            evidence: context ? [{ key, sender: 'AI提交', text: context.slice(0, 200), time: Date.now() }] : []
-          });
-          slangEntries.push(entry);
-          saveSlangStore();
-          if (cfg.slang?.autoResearch !== false) {
-            queueSlangTask(() => runSlangResearch([entry]));
-          }
-          log(`[会话] AI 提交黑话候选「${content}」(${key})`);
-          appendActivity(`${key} [会话] AI 提交黑话候选：${content}${context ? '（附语境）' : ''}`);
-          sendJson({ ok: true, entry: publicSlangEntry(entry) });
-          return;
-        }
-        // ── 图片/表情查询端点（MCP qq_get_message_images 走这里） ────────────
-        if (req.method === 'GET' && url.pathname === '/api/images/message') {
-          const key = String(url.searchParams.get('key') ?? '').trim();
-          const messageId = String(url.searchParams.get('messageId') ?? '').trim();
-          const keyMatch = /^(group|private):(\d+)$/.exec(key);
-          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
-          if (!messageId) { sendJson({ ok: false, error: 'messageId 不能为空' }, 400); return; }
-          if (conversationChannel(key) === 'group' && !agentToken) {
-            sendJson({ ok: false, error: '群聊读取图片必须携带 agent token' }, 403);
-            return;
-          }
-          if (agentToken && !agentTokenOk(key, agentToken)) {
-            sendJson({ ok: false, error: 'agent token 无效' }, 403);
-            return;
-          }
-          const kind = keyMatch[1];
-          const id = Number(keyMatch[2]);
-          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, conversationChannel(key))) {
-            sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
-            return;
-          }
-          if (agentToken && !sessionToolEnabled(key, 'getImages')) {
-            sendJson({ ok: false, error: '工具未启用：qq_get_message_images' }, 403);
-            return;
-          }
-          if (!agentToken && conversationChannel(key) === 'owner-private' && !v2ToolEnabled('getImages')) {
-            sendJson({ ok: false, error: '工具未启用：qq_get_message_images' }, 403);
-            return;
-          }
-          const media = findMessageMedia(key, messageId);
-          if (!media.length) {
-            sendJson({ ok: true, messageId, media: [], images: [], note: '该消息没有可读取的图片/表情元数据' });
-            return;
-          }
-          try {
-            const images = await fetchMediaData(media);
-            sendJson({ ok: true, messageId, media, images });
-          } catch (error) {
-            log(`图片查询失败 ${key} ${messageId}: ${error?.message ?? error}`);
-            sendJson({ ok: false, error: `图片查询失败：${error?.message ?? error}` }, 500);
-          }
-          return;
-        }
 
-        // ── 超时提醒（L1，可永久静音）────────────────────────────────────────
-        // 工具进程超时后 POST 到这里，不再只能 toast 一句。
-        if (req.method === 'POST' && url.pathname === '/api/notice/timeout') {
-          if (agentToken) {
-            sendJson({ ok: false, code: 'TIMEOUT_NOTICE_CONSOLE_ONLY', error: '超时提醒只允许控制台调用', hint: '由工具进程携带 x-console-token 调用；AI 不应使用该接口' }, 403);
-            return;
-          }
-          const body = await readBody();
-          const rawCode = String(body.code ?? '').trim();
-          if (!rawCode) {
-            sendJson({ ok: false, code: 'TIMEOUT_CODE_REQUIRED', error: '超时提醒缺少 code', hint: '调用方必须带具体错误码（如 QQ_NOTIFY_TIMEOUT），否则不同来源会共用一个静音键' }, 400);
-            return;
-          }
-          const code = rawCode.slice(0, 80);
-          const message = redactKnownTokensOnly(String(body.message ?? '操作超时').trim()).slice(0, 300);
-          const hint = redactKnownTokensOnly(String(body.hint ?? '').trim()).slice(0, 300);
-          const source = String(body.source ?? '').trim().slice(0, 120);
-          const mutes = readLimitMutes();
-          if (mutes.muted?.[code]) {
-            sendJson({ ok: true, muted: true, code });
-            return;
-          }
-          const key = `timeout:${code}:${source}`;
-          const nowMs = Date.now();
-          if (nowMs - Number(mutes.lastAt?.[key] || 0) < 60 * 60 * 1000) {
-            sendJson({ ok: true, skipped: 'throttled', code });
-            return;
-          }
-          mutes.lastAt = { ...(mutes.lastAt || {}), [key]: nowMs };
-          atomicWriteJson(LIMIT_MUTE_FILE, mutes);
-          try {
-            gateEvents.record({
-              level: 'L1',
-              gate: 'timeout',
-              kind: 'fault',
-              event: code,
-              action: 'failed',
-              subject: { source },
-              reason: { code, message },
-              impact: '这次操作没有完成；如果反复出现，可能是桥接/QQ/DSH 或外部服务响应慢。',
-              recommendation: hint || '打开错误报告查看；确认桥接/QQ 在线；仍失败时重启对应进程。',
-              confidence: 'confirmed',
-              dedupeKey: key,
-              evidence: { source },
-            });
-          } catch {}
-          sendJson({ ok: true, reported: true, code });
-          return;
-        }
 
-        // ── 管理员私聊通知（外部推送 / 控制台测试）──────────────────────────
-        // 只允许控制台调用，只发给 ownerQQ，不接受任意收件人；AI（x-agent-token）不能拿它当群发通道。
-        if (req.method === 'POST' && url.pathname === '/api/notify/owner') {
-          if (agentToken) {
-            sendJson({ ok: false, code: 'NOTIFY_CONSOLE_ONLY', error: '管理员通知只允许控制台调用', hint: '在设置页测试，或由外部推送进程携带控制台令牌调用' }, 403);
-            return;
-          }
-          const body = await readBody();
-          const owner = String(cfg.ownerQQ ?? '').trim();
-          if (!owner) {
-            sendJson({ ok: false, code: 'NOTIFY_OWNER_MISSING', error: '未配置管理员 QQ（ownerQQ）', hint: '先到设置页填写管理员 QQ，再重试' }, 400);
-            return;
-          }
-          const message = String(body.message ?? '').trim();
-          const title = String(body.title ?? '').trim().slice(0, 80);
-          if (!message) {
-            sendJson({ ok: false, code: 'NOTIFY_EMPTY', error: '通知正文为空', hint: '发送前检查日记摘要；空内容不推送' }, 400);
-            return;
-          }
-          if (message.length > 4000) {
-            sendJson({ ok: false, code: 'NOTIFY_TOO_LONG', error: `通知正文过长（${message.length} 字，上限 4000）`, hint: '只推摘要，不要推整篇日记' }, 400);
-            return;
-          }
-          const fullText = title && title !== '通知' ? `【${title}】\n${message}` : message;
-          try {
-            const result = await sendTextBatch(`private:${owner}`, [fullText]);
-            sendJson({ ...result, owner, messageId: result.results[0].messageId ?? null }, result.ok ? 200 : result.code === 'send.audit' ? 403 : 502);
-          } catch (error) {
-            const detail = String(error?.message ?? error);
-            log(`控制台：管理员通知发送失败：${detail}`);
-            sendJson({
-              ok: false,
-              code: 'NOTIFY_SEND_FAILED',
-              error: `QQ 推送失败：${detail}`,
-              hint: '确认 SnowLuma/QQ 在线、管理员 QQ 未把机器人拉黑；QQ 桥接未运行时先启动桥接',
-            }, 502);
-          }
-          return;
-        }
 
-        // ── 清除上下文 / 清空工作区 ──────────────────────────────────────────
-        if (req.method === 'POST' && url.pathname === '/api/workspace/reset') {
-          sessions.invalidateAll();
-          let archivedCount = 0;
-          let stoppedCount = 0;
-          try {
-            // 新版 DSH 不再提供 workspace.list；改为扫描本桥接创建的会话目录并归档。
-            // 只处理 cwd 位于 qq-bridge state/ 下的根会话；子代理会话由父会话管理，不能误归档。
-            const list = unwrap(await withTimeout(api.sessions.list({}), DSH_CONTROL_TIMEOUT_MS, 'sessions.list'), 'session.list');
-            const stateDir = path.resolve(STATE_DIR);
-            const statePrefix = path.normalize(stateDir + path.sep);
-            const normPath = (p) => path.normalize(String(p ?? '').replace(/\//g, path.sep));
-            const isUnderState = (cwd) => process.platform === 'win32'
-              ? cwd.toLowerCase().startsWith(statePrefix.toLowerCase())
-              : cwd.startsWith(statePrefix);
-            for (const item of list.items ?? []) {
-              if (item.origin === 'subagent' || item.parentSessionId) continue;
-              const cwd = normPath(item.cwd);
-              if (isUnderState(cwd)) {
-                // 归档只隐藏会话；必须先把 DSH 侧排队的工作清掉并取消当前回合。
-                try { await withTimeout(api.stopSessionWork(item.sessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); stoppedCount += 1; }
-                catch (error) { log(`⚠️ 停止旧会话失败 ${item.sessionId}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
-                try { await withTimeout(api.workspace.archiveSession({ sessionId: item.sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); archivedCount += 1; } catch {}
-              }
-            }
-          } catch {}
-          for (const entry of pending.values()) {
-            clearTimeout(entry.timer);
-            cancelPendingEntry(entry).catch(() => {});
-          }
-          pending.clear();
-          queued.clear();
-          queuedHintAt.clear();
-          promptQueue.resetAll('工作区已清空');
-          messageMediaStore.clear();
-          seenForwardIds.clear();
-          silentTurns.clear();
-          slangWindows.clear();
-          slangExtractionCooldowns.clear();
-          slangSubmitTimes.clear();
-          clearAllSocialV2Timers();
-          // 清空工作区 = 所有会话连同 token 一起作废，两张表整体清掉（比逐会话摘除更不容易漏）。
-          socialV2.conversations.clear();
-          tokenRedactor.clear();
-          saveSocialV2State();
-          for (const key of Object.keys(state.sessions)) sessions.detach(key);
-          delete state.freshOwner;
-          delete state.ownerResetBoundary;
-          state.sessionPolicies = {};
-          turnTracker.clear();
-          saveState();
-          try { fs.writeFileSync(ACTIVITY_LOG, ''); } catch {}
-          log(`控制台：已清空 QQ 聊天工作区（停止 ${stoppedCount} 个、归档 ${archivedCount} 个会话，映射与活动日志已清空）`);
-          sendJson({ ok: true, archivedCount, stoppedCount });
-          return;
-        }
         // ── 重启桥接（守护模式下 5 秒后自动拉起） ──────────────────────────────
         if (req.method === 'POST' && url.pathname === '/api/restart') {
           res.once('finish', () => { void shutdown('控制台重启'); });
@@ -5768,6 +5638,17 @@ async function main() {
 
   // 待应答的提问/审批：convKey -> pending
   const pending = new Map(); // key -> { kind, rpcId, sessionId, ... }
+  function cancelPendingForKey(key) {
+    const entry = pending.get(key);
+    if (!entry) return;
+    pending.delete(key);
+    clearTimeout(entry.timer);
+    void cancelPendingEntry(entry);
+  }
+  lifecycle.on('session:retired', ({ key }) => cancelPendingForKey(key));
+  lifecycle.on('workspace:reset', () => {
+    for (const key of pending.keys()) cancelPendingForKey(key);
+  });
 
   // QQ 发送队列（顺序发送 + 间隔，避免触发频率限制）
   let sendChain = Promise.resolve();
@@ -5775,6 +5656,8 @@ async function main() {
   // 旧实现把发送失败吞成一行日志后**照常 resolve**，于是调用方以为发言成功，
   // 更新 lastAiReplyAt / 活跃调度，实际群里什么都没收到，而且只有一行滚动日志能看出问题。
   const lastSendFailed = new Map(); // key -> true（下一次成功即清除）
+  lifecycle.on('session:retired', ({ key }) => { lastSendFailed.delete(key); });
+  lifecycle.on('workspace:reset', () => { lastSendFailed.clear(); });
   // 鱼群保护的两张运行时表（提前初始化：sendToQQ 可能在后面的状态机建立前被调用）。
   const fishGroupNames = new Map(); // groupId -> group_name（'' = 查不到）
   const fishChatWindows = new Map(); // groupId -> [{sender,userId,time,isSelf,isOwner,fish}]
@@ -5910,13 +5793,6 @@ async function main() {
     return groups;
   }
 
-  const legacyOutboxFile = path.join(STATE_DIR, 'outbox.json');
-  if (fs.existsSync(legacyOutboxFile)) {
-    try {
-      const entries = JSON.parse(fs.readFileSync(legacyOutboxFile, 'utf8'));
-      if (entries.length) appendActivity(`旧 outbox 有 ${entries.length} 条待核对消息，可查看 state/outbox.json；已停止自动回放。`);
-    } catch { log('旧 outbox 无法读取，请检查 state/outbox.json'); }
-  }
 
   // ── 图片/表情字节解析（供一代自动内联与二代按需工具） ────────────────────
   function mimeFromBuffer(buf) {
@@ -6562,6 +6438,12 @@ async function main() {
   // sessionId -> 实际应用的「来源/provider/model/强度」指纹。仅靠 epoch 不够：
   // 用户在 DSH 里改默认模型时 epoch 不会变，旧会话会一直命中开头的 early return。
   const modelAppliedKeys = new Map();
+  lifecycle.on('session:retired', ({ sessionId }) => {
+    if (!sessionId) return;
+    sessionModels.delete(sessionId);
+    modelAppliedSessions.delete(sessionId);
+    modelAppliedKeys.delete(sessionId);
+  });
   // 已证实不认 reasoningEffort 的 provider/model：去掉参数重试，本进程内不再带。
   const modelsWithoutEffort = new Set(); // provider/model
   // 返回 'applied' | 'not-found' | 'failed'。
@@ -6812,6 +6694,19 @@ async function main() {
   const SILENT_TURN_TIMEOUT_MS = 300000; // 摘要静默名额 5 分钟未消费则作废，避免吞掉后续正常回复
   // 待静默的摘要 turn 队列（FIFO + 超时回收）：sessionId -> { id, ts }[]
   const silentTurns = new Map();
+  lifecycle.on('session:retired', ({ sessionId }) => {
+    if (!sessionId) return;
+    turnTracker.discardSession(sessionId);
+    silentTurns.delete(sessionId);
+    sessionWakeIds.delete(sessionId);
+    sessionCharacterIds.delete(sessionId);
+  });
+  lifecycle.on('workspace:reset', () => {
+    turnTracker.clear();
+    silentTurns.clear();
+    sessionWakeIds.clear();
+    sessionCharacterIds.clear();
+  });
   const completeTurn = createTurnCompletion({
     recordPurpose: (sessionId, turn) => notePurposeTurnEnded(sessionId, turn, turn.sendToolSucceeded),
     consumeSilentTurn(sessionId) {
@@ -6870,6 +6765,28 @@ async function main() {
   const messageMediaStore = new Map();
   // 二代会话见过的 forward id（有界，避免 recentMessages 滚动淘汰后无法读取刚见过的转发）
   const seenForwardIds = new Map(); // key -> Set<string>
+  lifecycle.on('session:retired', ({ key, sessionId, reason }) => {
+    clearSocialV2Timers(key);
+    if (reason === 'policy') {
+      const st = sessionId && socialV2.conversations.get(key);
+      if (st) {
+        st.agentToken = crypto.randomBytes(24).toString('hex');
+        tokenRedactor.remember(key, st.agentToken);
+        st.bootstrapSent = false;
+      }
+      return;
+    }
+    tokenRedactor.forget(key, true);
+    socialV2.conversations.delete(key);
+    messageMediaStore.delete(key);
+    seenForwardIds.delete(key);
+  });
+  lifecycle.on('workspace:reset', () => {
+    clearAllSocialV2Timers();
+    tokenRedactor.clear();
+    socialV2.conversations.clear();
+    seenForwardIds.clear();
+  });
 
 
   function getSocialV2State(key) {
@@ -7104,8 +7021,10 @@ async function main() {
         };
       }
       atomicWriteJson(SOCIAL_V2_FILE, obj);
+      return true;
     } catch (error) {
       log('保存 socialV2 状态失败:', error?.message ?? error);
+      return false;
     }
   }
 
@@ -7113,7 +7032,7 @@ async function main() {
   //
   // 用途：让操作者在控制台提前告诉 AI「这个群是什么圈子、什么氛围、有什么忌讳」。
   // 为什么单独一个文件、而不是塞进 social-v2.json 的会话状态：
-  //   · 会话状态会被 /api/session/reset 与 /api/socialV2/reset 整体删除，而这份是操作者
+  //   · 重置会话会删除运行时状态，而这份是操作者
   //     手写的配置 —— 重置一次 AI 上下文不该把它一起清掉；
   //   · 控制台需要能在群还没说过话（连会话状态都还不存在）时就写好。
   // 为什么只在首次唤醒（bootstrap）注入：这是一份「接入这个群时的背景介绍」，每轮都塞
@@ -10536,7 +10455,7 @@ async function main() {
 
   // QQ 消息 → DSH prompt
   async function handleIncoming(kind, id, event, cfg) {
-    if (shuttingDown) return;
+    if (shuttingDown || resettingWorkspace || retiredForCharacterSwitch) return;
     const key = convKey(kind, id);
     const arrivalGeneration = sessions.generation(key);
     // 群画像：成员数缓存用于小群/大群分层；失败不影响消息处理。
