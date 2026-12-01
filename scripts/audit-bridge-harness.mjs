@@ -70,7 +70,8 @@ import * as qqAt from '../src/qq-at.js';
 import * as modelOptions from '../src/model-options.js';
 import { sendOneBotOnce, textSegments } from '../src/bridge/onebot-client.js';
 import { auditTextBatch, deliverQQBatch } from '../src/bridge/qq-send.js';
-import { openHttpRequest, SECURITY_HEADERS, startConsoleListener } from '../src/bridge/http.js';
+import { agentScope, checkAgentScope, jsonRoute, openHttpRequest, requireWritable, runRoute, SECURITY_HEADERS, startConsoleListener } from '../src/bridge/http.js';
+import { createLifecycle, stopAndArchiveSession } from '../src/bridge/lifecycle.js';
 import { createTextRoutes } from '../src/bridge/text-routes.js';
 import { createStatusRoutes } from '../src/bridge/status-routes.js';
 import { createMessageRoutes } from '../src/bridge/message-routes.js';
@@ -125,7 +126,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, typeof content === 'string' ? content : JSON.stringify(content));
   }
-  const calls = { oneBotRequests: [], created: [], archived: [], sent: [], prompts: [], follows: [], cancelled: [], images: [], faces: [], http: [] };
+  const calls = { oneBotRequests: [], created: [], archived: [], sent: [], prompts: [], follows: [], forgotten: [], cancelled: [], images: [], faces: [], http: [] };
   // 语音发送在桥接里是**直接 fetch 网关**（与文本/表情共用 sendChain，但要自己带 record 段），
   // 所以这里给 VM 注入一个记录型 fetch：既不让测试真的发 QQ 消息，又能断言发出的段内容。
   const fakeFetch = async (url, init = {}) => {
@@ -180,7 +181,10 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
         personaReady: binding?.key === new Headers(init.headers).get(QQ_PERSONA_KEY_HEADER),
       });
     },
-    events: { follow: (id) => calls.follows.push(id) },
+    events: {
+      follow: (id) => calls.follows.push(id),
+      forget: (id) => calls.forgotten.push(id),
+    },
     // settings.describe 的默认桩：没有 agent-presets 命名空间 ⇒ 用代码里的默认 preset。
     // 测试可覆盖它来验证「DSH 设置里的空 ownerQQ 不得覆盖 config.json」等契约。
     settings: {
@@ -192,6 +196,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
       archiveSession: async ({ sessionId }) => { calls.archived.push(sessionId); return success({}); },
     },
     sessions: {
+      list: async () => success({ items: [] }),
       create: async (params) => { calls.created.push(params); return success({ sessionId: `fixture-${calls.created.length}` }); },
       selectModel: async () => success({ selected: { provider: 'fixture', model: 'fixture' } }),
       prompt: async (params) => { calls.prompts.push(params); return success({}); },
@@ -202,6 +207,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     callUnary: async (method, params) => { calls.cancelled.push({ method, params }); return success({ accepted: true }); },
   };
   class FakeBot {
+    close(code, reason) { calls.closed = { code, reason }; }
     async sendPrivateMessage(id, text) { calls.sent.push({ kind: 'private', id, text }); }
     async sendGroupMessage(id, text) { calls.sent.push({ kind: 'group', id, text }); }
     async getImage({ file }) {
@@ -238,7 +244,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     fishChatWindows, evaluateConversationFishGuard, fishGuardSendBlock, recordFishWindow,
     tokenGuardWakeBlock, tokenGuardSendBlock, bridgeDailyUsage, learnerBudgetBlock,
-    buildWakePromptV2, buildWakeSnapshotV2, wakeFoldedNoticeV2, dispatchWakePrompt, socialV2,
+    buildWakePromptV2, consumeWakeBatchV2, dispatchWakePrompt, socialV2, shutdown,
     ownerMessageLabel,
     memoryCardPromptBlock, recordMemoryInboxEvent, recordSelfMemoryEvent,
     modeAllowed, handleDshEnvelope, turnTracker, wakeScheduler, settingFromDshNamespace, selfIdentityTextV2,
@@ -272,7 +278,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
   const timers = new Set();
   const context = vm.createContext({
     createBridgeLogger, createCappedLogger, TokenRedactor,
-    fs, os, path, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
+    fs, os, path, crypto, fileURLToPath, URL, Buffer, AbortController, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
     ...configModule,
     loadConfig: (file, options) => configModule.loadConfig(file, { ...options, discoverLaunchToken: () => '' }),
@@ -299,6 +305,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     ...dshModelFollow,
     ...commandSpam,
     sendOneBotOnce, textSegments, auditTextBatch, deliverQQBatch, createTextRoutes, createStatusRoutes, createSessionRoutes, createAllowlistRoutes, createMessageRoutes, buildContextSnapshot, openHttpRequest, SECURITY_HEADERS, startConsoleListener,
+    agentScope, checkAgentScope, jsonRoute, requireWritable, runRoute, createLifecycle, stopAndArchiveSession,
     ...voiceDiagnostics,
     ...allowlist,
     ...callname,

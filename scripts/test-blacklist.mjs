@@ -236,7 +236,7 @@ await test('白名单写入归一化并立即撤销被移除群的会话权限',
     assert.equal(denied.status, 403);
     assert.equal(denied.body.code, 'CONSOLE_ONLY');
     const badType = await call('POST', '/api/whitelist', {}, { ...agent, 'content-type': 'text/plain' });
-    assert.equal(badType.status, 415);
+    assert.equal(badType.status, 403);
     assert.equal((await call('POST', '/api/whitelist', {}, { 'x-agent-token': '' })).status, 403);
     assert.equal((await call('GET', '/api/whitelist', undefined, { 'x-agent-call': '1' })).status, 403);
 
@@ -251,7 +251,7 @@ await test('白名单写入归一化并立即撤销被移除群的会话权限',
     assert.equal(h.state.sessions[keptKey], keptSession);
     assert.deepEqual(h.calls.cancelled.slice(previousCalls), [removedSession]);
     assert.deepEqual(h.calls.archived, [removedSession]);
-    const unread = (key, token) => call('GET', `/api/socialV2/unread?key=${encodeURIComponent(key)}`, undefined,
+    const unread = (key, token) => call('POST', '/api/socialV2/unread', { key },
       { 'x-agent-token': token, 'x-agent-call': '1' });
     assert.equal((await unread(removedKey, removedToken)).status, 403);
     assert.equal((await unread(keptKey, keptToken)).status, 200);

@@ -62,7 +62,6 @@ const SOCIAL_V2_SECTIONS = {
         getMyRecent: true,
         getMessageDetail: true,
         getActiveMembers: true,
-        markRead: true,
         memory: true,
         slangQuery: true,
         slangSubmit: true,
@@ -165,11 +164,7 @@ const SOCIAL_V2_SECTIONS = {
         contextWindow: 20,
         inlineWakeMessages: true,
         wakeMessageLimit: 12,
-        wakeRecentLimit: 4,
         wakeMaxChars: 6000,
-        // 唤醒快照从"最近"往回取：更早的未读折叠成一条计数（见 docs/PITFALLS.md）。
-        // false = 恢复旧行为（从最早未读开始塞，积压时会先回老消息）。
-        wakeFoldOld: true,
     },
     // 图片/表情（含动图）的数量与体积上限。QQ 的动图表情常见 1~4MB，
     // 旧的 4MB 单条总上限会误伤；这里默认 8MB，仍受 DSH 的 20MB/64MP 限制约束。
@@ -187,10 +182,9 @@ const numberRanges = {
     'proactive.probability': [0, 1, false],
     'feedback.maxLength': [1],
     'context.recentLimit': [1],
-    'context.unreadLimit': [1],
+    'context.unreadLimit': [1, 100],
     'context.contextWindow': [1],
     'context.wakeMessageLimit': [1, 100],
-    'context.wakeRecentLimit': [0, 20],
     'context.wakeMaxChars': [500, 20000],
     initialPromptMaxChars: [100, 8000],
     'voice.defaultVolume': [0, Infinity, false],

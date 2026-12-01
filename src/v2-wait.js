@@ -26,35 +26,33 @@ export const UNFINISHED_PROMPT_REPLIES = ['什么', '啥', '你说啊', '然后�
 export const END_ROUND_WAIT_MIN_MS = 5 * 60 * 1000;
 export const END_ROUND_WAIT_MAX_MS = 10 * 60 * 1000;
 
-/**
- * wait 返回有界批量：群聊积压几百条时，不把整段历史塞回模型。
- * 优先级由调用方传入（主人/引用自己/直接叫自己/拍自己）；
- * 其余用最近消息补足，超出条数/字符的折叠。
- */
-export function selectWaitBatch(messages, {
-  maxMessages = 20,
-  maxChars = 4000,
-  isImportant = () => false,
-} = {}) {
-  const list = Array.isArray(messages) ? messages : [];
-  const maxN = Math.max(1, Math.min(50, Number(maxMessages) || 20));
-  const maxC = Math.max(500, Math.min(20000, Number(maxChars) || 4000));
-  const important = (m) => Boolean(m && isImportant(m));
-  const picked = new Set();
-  for (const m of list) {
-    if (picked.size >= maxN) break;
-    if (important(m)) picked.add(m);
+export function takeMessageBatch(queue, { maxMessages, maxChars }) {
+  const textFields = ['text', 'plain', 'tail'];
+  let count = 0;
+  let chars = 0;
+  for (const message of queue) {
+    if (count >= maxMessages) break;
+    const texts = new Set(textFields.map(field => String(message[field] ?? '')));
+    const size = [...texts].reduce((total, text) => total + text.length, 0);
+    if (chars + size > maxChars) {
+      if (count > 0) break;
+      const head = { ...queue.shift() };
+      const previews = new Map();
+      let remaining = maxChars;
+      for (const field of textFields) {
+        const text = head[field];
+        if (typeof text !== 'string') continue;
+        if (!previews.has(text)) {
+          const preview = text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '');
+          previews.set(text, preview);
+          remaining -= preview.length;
+        }
+        head[field] = previews.get(text);
+      }
+      return [head];
+    }
+    chars += size;
+    count += 1;
   }
-  for (let i = list.length - 1; i >= 0 && picked.size < maxN; i -= 1) picked.add(list[i]);
-  const selected = list.filter((m) => picked.has(m));
-  const sizeOf = (m) => String(m?.plain || m?.text || '').length + 24;
-  let total = selected.reduce((sum, m) => sum + sizeOf(m), 0);
-  while (total > maxC && selected.length > 1) {
-    let idx = selected.findIndex((m) => !important(m));
-    if (idx < 0) idx = 0;
-    total -= sizeOf(selected[idx]);
-    selected.splice(idx, 1);
-  }
-  const chosen = new Set(selected);
-  return { selected, folded: list.filter((m) => !chosen.has(m)) };
+  return queue.splice(0, count);
 }

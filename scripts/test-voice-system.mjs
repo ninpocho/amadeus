@@ -118,7 +118,7 @@ console.log('## 各入口 import 的符号都真实存在');
 console.log('## qq-bridge 语音系统：路由与开关');
 {
   const bridge = read('src/bridge.js');
-  for (const route of ["'/api/voice/send'", "'/api/send/voice'", "'/api/socialV2/send-voice'", "'/api/voice/list'", "'/api/socialV2/voices'"]) {
+  for (const route of ['/api/voice/send', '/api/send/voice', '/api/socialV2/send-voice', '/api/voice/list', '/api/socialV2/voices']) {
     ok(bridge.includes(route), `路由 ${route}`);
   }
   ok(/v2ToolEnabled\('sendVoice'\)/.test(bridge), 'AI 路由受 tools.sendVoice 开关控制');
@@ -128,9 +128,10 @@ console.log('## qq-bridge 语音系统：路由与开关');
   ok(/shouldBlockSilentReply\(key\)/.test(bridge), 'AI 语音尊重静默模式');
   ok(/allowAbsolutePath/.test(bridge), 'AI 绝对路径受配置约束');
   // 操作者通道不应被 AI 开关挡住（否则默认关闭时你自己也发不了）
-  const opSection = bridge.slice(bridge.indexOf("url.pathname === '/api/voice/send' || url.pathname === '/api/send/voice'"), bridge.indexOf("'/api/socialV2/send-voice'"));
+  const opStart = bridge.indexOf("url.pathname === '/api/voice/send' || url.pathname === '/api/send/voice'");
+  const opSection = bridge.slice(opStart, bridge.indexOf('// ── 语音包管理', opStart));
   ok(!/if \(!voice\.enabled\)/.test(opSection), '操作者通道不被 voice.enabled 挡住（默认关闭时仍可手动试发）');
-  const agentSection = bridge.slice(bridge.indexOf("url.pathname === '/api/socialV2/send-voice'"), bridge.indexOf("'/api/socialV2/voices'"));
+  const agentSection = bridge.slice(bridge.indexOf("routes.set('POST /api/socialV2/send-voice'"), bridge.indexOf('const listVoices ='));
   ok(/if \(!voice\.enabled\)/.test(agentSection), 'AI 通道受 voice.enabled 挡住');
 }
 
@@ -139,12 +140,16 @@ console.log('## qq-bridge 语音系统：MCP 工具与开关映射');
   const mcp = read('src/mcp-snowluma-safe.js');
   ok(mcp.includes("'qq_send_voice'"), '注册 qq_send_voice');
   ok(mcp.includes("'qq_list_voices'"), '注册 qq_list_voices');
-  ok(/qq_send_voice: 'sendVoice'/.test(mcp) && /qq_list_voices: 'sendVoice'/.test(mcp), '两个工具都受 sendVoice 开关控制');
   // 2026-10-29 复盘：注册期过滤会让"改了开关没重启"变成"模型手里没有工具"。
   // 现在工具常注册，是否允许由桥接在调用时判定并返回 code/hint。
   ok(!/if \(cfg\.socialV2\?\.voice\?\.enabled !== false && cfg\.socialV2\?\.tools\?\.sendVoice !== false\)/.test(mcp),
     '不再在注册期按 voice.enabled/sendVoice 过滤（工具常注册）');
   const bridge = read('src/bridge.js');
+  const sendStart = bridge.indexOf("routes.set('POST /api/socialV2/send-voice'");
+  const listStart = bridge.indexOf('const listVoices =', sendStart);
+  const listEnd = bridge.indexOf("routes.set('GET /api/socialV2/voices'", listStart);
+  ok(bridge.slice(sendStart, listStart).includes("sessionToolEnabled(key, 'sendVoice')")
+    && bridge.slice(listStart, listEnd).includes("v2ToolEnabled('sendVoice')"), '两个工具都受 sendVoice 开关控制');
   ok(/qq_list_voices/.test(bridge), '桥接保留语音工具');
   const ex = JSON.parse(read('config.example.json'));
   // 这一段查的是**「出厂默认就该是关的」**这类契约 —— 权威声明是随仓库发布的

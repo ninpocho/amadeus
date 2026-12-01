@@ -33,7 +33,7 @@ assert.equal(typeof client.apply, 'function', 'client.js 缺少 apply 入口');
 const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
 for (const tab of [
   ['overview', '概览'], ['characters', '角色'], ['purpose', '目的'], ['qq', 'QQ'],
-  ['voice', '语音'], ['tokens', 'Token 额度'], ['memory', '记忆'],
+  ['tokens', 'Token 额度'], ['memory', '记忆'],
   ['extensions', '扩展'], ['advanced', '全部参数'], ['diag', '诊断'],
 ]) {
   assert.ok(source.includes(`["${tab[0]}", "${tab[1]}"]`), `缺少标签页：${tab[1]}`);

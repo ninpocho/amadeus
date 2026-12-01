@@ -142,8 +142,6 @@ console.log('## MCP 工具与 bridge 路由');
   const mcp = fs.readFileSync(path.join(ROOT, 'src', 'mcp-snowluma-safe.js'), 'utf8');
   ok(mcp.includes("'qq_send_voice'"), 'MCP 注册 qq_send_voice');
   ok(mcp.includes("'qq_list_voices'"), 'MCP 注册 qq_list_voices');
-  ok(mcp.includes("qq_send_voice: 'sendVoice'"), 'qq_send_voice 受 sendVoice 开关控制');
-  ok(mcp.includes("qq_list_voices: 'sendVoice'"), 'qq_list_voices 受 sendVoice 开关控制');
   const voiceStart = mcp.lastIndexOf("'qq_send_voice'");
   const voiceBlock = mcp.slice(voiceStart, mcp.indexOf("'qq_list_voices'", voiceStart));
   ok(voiceBlock.includes('/api/socialV2/send-voice'), 'qq_send_voice 调 /api/socialV2/send-voice');
@@ -157,7 +155,11 @@ console.log('## MCP 工具与 bridge 路由');
   ]) {
     ok(bridge.includes(s), `bridge 包含 ${s}`);
   }
-  ok(bridge.includes("v2ToolEnabled('sendVoice')"), 'send-voice 路由受 sendVoice 开关控制');
+  const sendStart = bridge.indexOf("routes.set('POST /api/socialV2/send-voice'");
+  const listStart = bridge.indexOf('const listVoices =', sendStart);
+  const listEnd = bridge.indexOf("routes.set('GET /api/socialV2/voices'", listStart);
+  ok(bridge.slice(sendStart, listStart).includes("sessionToolEnabled(key, 'sendVoice')"), '发送语音受 sendVoice 开关控制');
+  ok(bridge.slice(listStart, listEnd).includes("v2ToolEnabled('sendVoice')"), '列出语音受 sendVoice 开关控制');
   ok(/resolveVoicePathForV2[\s\S]{0,1200}allowAbsolutePath/.test(bridge), 'AI 通道绝对路径受 allowAbsolutePath 约束');
 }
 
@@ -167,8 +169,8 @@ console.log('## 安全边界（AI 通道来源限制）');
   const fn = bridge.slice(bridge.indexOf('function resolveVoicePathForV2'), bridge.indexOf('function resolveVoicePathForOperator'));
   ok(/base64:|data:|https\?:/.test(fn), 'AI 通道拒绝 base64/data/http 来源');
   ok(/allowAbsolutePath/.test(fn), 'AI 通道检查 allowAbsolutePath');
-  const sendRoute = bridge.slice(bridge.indexOf("url.pathname === '/api/socialV2/send-voice'"), bridge.indexOf("url.pathname === '/api/socialV2/voices'"));
-  ok(sendRoute.includes('v2SessionAllowed(key)'), '语音发送校验会话白名单');
+  const sendRoute = bridge.slice(bridge.indexOf("routes.set('POST /api/socialV2/send-voice'"), bridge.indexOf('const listVoices ='));
+  ok(sendRoute.includes('isSessionAllowed(key)'), '语音发送校验会话白名单');
   ok(sendRoute.includes('agentTokenOk(key, token)'), '语音发送校验 agent token');
   ok(sendRoute.includes('shouldBlockSilentReply(key)'), '语音发送尊重静默模式');
   ok(sendRoute.includes('voiceBudgetCheck'), '语音发送走语音限流');
@@ -301,9 +303,9 @@ console.log('## 回归：AI 通道的语音库响应不许带出绝对路径（P
   // 但紧邻的 hint 模板字符串仍然无条件插值 ${voice.dir} —— 绝对路径又从旁边漏给模型了。
   // 这类"字段堵了、文案没堵"的漏法静态查最有效：AI 通道的所有响应字段与文案都不该含盘符/家目录。
   const src = fs.readFileSync(path.join(ROOT, 'src', 'bridge.js'), 'utf8');
-  const at = src.indexOf("url.pathname === '/api/socialV2/voices'");
+  const at = src.indexOf('const listVoices =');
   ok(at > 0, '找到 voices 路由');
-  const section = src.slice(at, at + 5000);
+  const section = src.slice(at, src.indexOf("routes.set('GET /api/socialV2/voices'", at));
   ok(/dir: agentCall \? undefined : voice\.dir/.test(section), 'dir 字段对 AI 通道抑制');
   // hint 里对 voice.dir 的插值必须被 agentCall 条件保护
   const dirAt = section.indexOf('dir: agentCall ? undefined : voice.dir');

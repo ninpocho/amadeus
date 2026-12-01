@@ -941,7 +941,6 @@ select.qbw-select option{background:var(--qbw-surface);color:var(--qbw-text)}
       "socialV2.wait.mode": { cost: 2 },
       "socialV2.context.wakeMaxChars": { cost: 3 },
       "socialV2.context.wakeMessageLimit": { cost: 2 },
-      "socialV2.context.wakeRecentLimit": { cost: 1 },
       "socialV2.wake.batchWindowMs": { cost: 2 },
       "socialV2.wake.batchWindowPrivateMs": { cost: 2 },
       "socialV2.wake.batchWindowDirectMs": { cost: 1 },
@@ -1119,9 +1118,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
         F("socialV2.context.unreadLimit", "未读上限", "", "number"),
         F("socialV2.context.contextWindow", "上下文窗口", "", "number"),
         F("socialV2.context.inlineWakeMessages", "唤醒时内联消息", "", "switch"),
-        F("socialV2.context.wakeFoldOld", "唤醒只带最近一窗（更早的未读折叠）", "开 = 从最近往回看；关 = 从最早未读开始塞（旧行为，积压时会先回老消息）", "switch"),
         F("socialV2.context.wakeMessageLimit", "唤醒消息上限", "", "number"),
-        F("socialV2.context.wakeRecentLimit", "唤醒最近消息上限", "", "number"),
         F("socialV2.context.wakeMaxChars", "唤醒上下文最大字符", "", "number"),
       ]},
       { group: "二代 · 主动与反馈", fields: [
@@ -1165,7 +1162,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
       sendGroup: "发群消息", sendPrivate: "发私聊", reply: "引用回复", sendBurst: "分条发送",
       sendMessage: "统一发送", waitMessages: "等消息", feedback: "反馈", getMyRecent: "看我最近",
       getMessageDetail: "消息详情", getActiveMembers: "活跃成员",
-      markRead: "标记已读", closeConversation: "对话收尾", memory: "轻量记忆", slangQuery: "查黑话", slangSubmit: "提交黑话",      getImages: "看图", getForwardMsg: "看合并转发", sendPoke: "拍一拍",
+      closeConversation: "对话收尾", memory: "轻量记忆", slangQuery: "查黑话", slangSubmit: "提交黑话",      getImages: "看图", getForwardMsg: "看合并转发", sendPoke: "拍一拍",
       getSelfImage: "看自己形象", sendVoice: "发语音",
     };
 
@@ -2589,7 +2586,7 @@ F("sessionCwd", "会话工作目录", "留空用 surfcore 根目录", "text", { 
           h(Row, { label: "下次接法上限（字）", hint: "nextOpening 写下一次可以怎么开始" },
             h("input", { className: "qbw-input", type: "number", min: 10, max: 300, value: cv("maxNextOpeningChars", 120), onChange: (e) => setC("maxNextOpeningChars", Number(e.target.value) || 120) }))),
         h("div", { className: "qbw-hint", style: { marginTop: "6px" } },
-          "和 mark_read 的区别：mark_read 只是划走消息；收尾会留下结束点和下次的接法。",
+          "收尾会留下结束点和下次的接法，排队消息保留到读取时。",
           "改完先保存，再点底部「重启 QQ 桥接」才生效（桥接只在启动时读 config.json）。"));
     }
 

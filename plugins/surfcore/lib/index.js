@@ -321,18 +321,10 @@ export function apply(ctx) {
 
   ensureAdminProjection();
 
-  /** 先让桥接停掉全部旧会话（v1 + v2），再停进程；否则旧 DSH 回合可能带着旧人格继续发消息。 */
-  async function stopAllBridgeSessions() {
-    try {
-      const listed = await callBridge('/api/sessions', { timeoutMs: 8000 });
-      const sessions = Array.isArray(listed?.data?.sessions) ? listed.data.sessions : [];
-      for (const item of sessions) {
-        if (!item?.key) continue;
-        await callBridge('/api/session/reset', { method: 'POST', body: { key: item.key }, timeoutMs: 15000 }).catch(() => {});
-      }
-      await callBridge('/api/socialV2/reset', { method: 'POST', timeoutMs: 20000 }).catch(() => {});
-    } catch (error) {
-      pluginLog('切换角色：停止旧桥接会话失败（继续停进程）：', error?.message ?? error);
+  async function retireBridgeSessions() {
+    const result = await callBridge('/api/sessions/retire-all', { method: 'POST', timeoutMs: 120000 });
+    if (!result.ok || result.data?.ok !== true) {
+      throw new Error(`清理旧桥接会话失败：${result.data?.error || result.error || result.status}`);
     }
   }
 
@@ -365,7 +357,7 @@ export function apply(ctx) {
     const wasRunning = skipPlatform ? false : (await bridgeStatus()).running;
     try {
       if (wasRunning) {
-        await stopAllBridgeSessions();
+        await retireBridgeSessions();
         const stopped = await stopBridge();
         if (!stopped.ok) {
           throw new Error(`切换失败：QQ 桥接没停下来（${stopped.error || stopped.message || '未知原因'}）`);
@@ -806,7 +798,7 @@ export function apply(ctx) {
         await memoryCardIdle();
     await vectorMemoryIdle();
         if (wasRunning) {
-          await stopAllBridgeSessions();
+          await retireBridgeSessions();
           const stopped = await stopBridge();
           if (!stopped.ok) {
             throw new Error(`回档失败：QQ 桥接没停下来（${stopped.error || stopped.message || '未知原因'}）`);

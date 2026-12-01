@@ -168,16 +168,15 @@ async function agentApi(path, init = {}) {
  * 拆出来是为了长轮询通道复用同一套鉴权，避免两条通路口径漂移。
  */
 function agentHeaders(extra = {}) {
+  if (typeof extra['x-agent-token'] !== 'string' || !extra['x-agent-token'].trim()) {
+    throw new Error('缺少当前会话令牌');
+  }
   const consoleToken = readConsoleToken();
   const headers = {
     'content-type': 'application/json',
     ...(consoleToken ? { 'x-console-token': consoleToken } : {}),
     ...(extra ?? {})
   };
-  // 声明「这是一次智能体调用」。桥接据此把「没带会话令牌」判定为**拒绝**，而不是
-  // 退化成「管理端全权」——所以这个头绝不能随 token 一起被省略。历史上 331/355/379/877
-  // 行用 `...(token ? {headers:{...}} : {})` 把整个头省掉了，于是「模型漏传 token」
-  // 不是被拒绝，反而提权成控制台权限（confused deputy）。
   headers['x-agent-call'] = '1';
   return headers;
 }
@@ -282,37 +281,6 @@ const server = new McpServer({ name: 'snowluma-safe', version: '0.2.0-r4' });
 // 只列**各模式共用的工具不在其中**：qq_send_group_message / qq_send_private_message / qq_reply
 // 同时服务群聊和主人私聊，用 v2 的开关去决定它们是否注册会误伤其它模式，
 // 所以这三个仍然只在调用时由桥接校验。
-const TOOL_CONFIG_FLAGS = {
-  qq_get_context_snapshot: 'getSnapshot',
-  qq_get_unread_messages: 'getUnread',
-  qq_get_recent_messages: 'getRecent',
-  qq_social_state: 'socialState',
-  qq_mark_read: 'markRead',
-  qq_close_conversation: 'closeConversation',
-  qq_send_burst: 'sendBurst',
-  qq_send_message: 'sendMessage',
-  qq_wait_for_messages: 'waitMessages',
-  qq_report_feedback: 'feedback',
-  qq_get_my_recent_messages: 'getMyRecent',
-  qq_get_message_detail: 'getMessageDetail',
-  qq_get_active_members: 'getActiveMembers',
-  qq_memory_append: 'memory',
-  qq_memory_query: 'memory',
-  qq_memory_remove: 'memory',
-  qq_memory_clear: 'memory',
-  qq_slang_query: 'slangQuery',
-  qq_slang_submit: 'slangSubmit',
-  qq_send_voice: 'sendVoice',
-  qq_list_voices: 'sendVoice',
-  // 下面这些曾经漏登记。漏一个不是"多注册一个工具"那么轻：桥接那边按 `v2ToolEnabled(flag)`
-  // 在**调用期**一律 403，而这里不登记就等于"控制台显示已关闭、模型每次请求仍收到它的完整
-  // 描述与参数 schema，然后调用它、再拿到 403"——既白烧 token（本文件开头 176 行起就是为省这份
-  // token 才改注册期过滤的），又诱导模型误调。
-  qq_send_poke: 'sendPoke',
-  qq_get_message_images: 'getImages',
-  qq_get_forward_msg: 'getForwardMsg',
-  qq_get_self_image: 'getSelfImage',
-};
 const TOOL_PROFILE = String(cfg.socialV2?.toolProfile || (cfg.socialV2?.tools?.getSnapshot === false ? 'full' : 'balanced'));
 const PROFILE_HIDDEN = {
   balanced: new Set([
@@ -331,11 +299,6 @@ const disabledTools = [];
   server.tool = (name, ...rest) => {
     if (TOOL_PROFILE !== 'full' && PROFILE_HIDDEN[TOOL_PROFILE]?.has(name)) {
       disabledTools.push(`${name}(profile:${TOOL_PROFILE})`);
-      return undefined;
-    }
-    const flag = TOOL_CONFIG_FLAGS[name];
-    if (flag && cfg.socialV2?.tools?.[flag] === false) {
-      disabledTools.push(`${name}(${flag})`);
       return undefined;
     }
     return registerTool(name, ...rest);
@@ -360,12 +323,12 @@ server.tool(
 
 server.tool(
   'qq_send_group_message',
-  '向指定 QQ 群发送一条纯文本消息；如需引用某条消息，可传 replyToMessageId（非零整数，可为负数），可先用 qq_get_recent_messages / qq_get_message_detail 查询。群聊下这是可用的发送工具之一，但优先使用 qq_send_message；群聊下调用时必须携带会话令牌 token，否则会被拒绝。不要在发送后输出“已发送”类汇报。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
+  '向指定 QQ 群发送一条纯文本消息；如需引用某条消息，可传 replyToMessageId（非零整数，可为负数），可先用 qq_get_recent_messages / qq_get_message_detail 查询。群聊下这是可用的发送工具之一，但优先使用 qq_send_message；调用时必须携带会话令牌 token，否则会被拒绝。不要在发送后输出“已发送”类汇报。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
   {
     groupId: z.union([z.number(), z.string()]).describe('群号（必须在白名单内）'),
     message: z.string().describe('消息文本，纯文本，不要用 Markdown 或 CQ 码'),
     replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
-    token: z.string().optional().describe('二代会话令牌（群聊模式下必填；owner-private 模式不需要）')
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）')
   },
   async ({ groupId, message, replyToMessageId, token }) => {
     try {
@@ -373,10 +336,8 @@ server.tool(
       const data = await agentApi('/api/send/group', {
         timeoutMs: 60000,
         method: 'POST',
-        // token 既放 body（兼容旧调用）又放 header：桥接的「agent 流量」判定基于 header，
-        // 只带 body 会让这条请求在桥接眼里像控制台请求，绕过 agent 专用的闸门与审计。
-        ...(token ? { headers: { 'x-agent-token': token } } : {}),
-        body: JSON.stringify({ groupId: String(groupId), message: cleanMessage, replyToMessageId, token: token || undefined })
+        headers: { 'x-agent-token': token },
+        body: JSON.stringify({ groupId: String(groupId), message: cleanMessage, replyToMessageId })
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -387,12 +348,12 @@ server.tool(
 
 server.tool(
   'qq_reply',
-  '在指定 QQ 群里引用/回复某条消息，并发送一条文本。适合群消息很多、需要明确“我回的是哪条”时使用；replyToMessageId 是被引用消息的 id（非零整数，QQ 消息 id 可能为负数），可先用 qq_get_recent_messages / qq_get_unread_messages / qq_get_message_detail 查到具体消息内容和 id。发送前桥接会校验该 id 存在且属于当前会话。二代模式下这是你正常可用的引用工具，但不要每条都引用。只有以下情况才需要引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。群聊下调用时必须携带会话令牌 token。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
+  '在指定 QQ 群里引用/回复某条消息，并发送一条文本。适合群消息很多、需要明确“我回的是哪条”时使用；replyToMessageId 是被引用消息的 id（非零整数，QQ 消息 id 可能为负数），可先用 qq_get_recent_messages / qq_get_unread_messages / qq_get_message_detail 查到具体消息内容和 id。发送前桥接会校验该 id 存在且属于当前会话。二代模式下这是你正常可用的引用工具，但不要每条都引用。只有以下情况才需要引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。调用时必须携带会话令牌 token。目标群必须命中系统白名单（config.json 的 allow.groups），否则拒绝。',
   {
     groupId: z.union([z.number(), z.string()]).describe('群号（必须在白名单内）'),
     replyToMessageId: z.union([z.number(), z.string()]).describe('被引用/回复的消息 id（非零整数，可为负数）'),
     message: z.string().describe('要发送的文本，纯文本，不要用 Markdown 或 CQ 码'),
-    token: z.string().optional().describe('二代会话令牌（群聊模式下必填；owner-private 模式不需要）')
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）')
   },
   async ({ groupId, replyToMessageId, message, token }) => {
     try {
@@ -400,8 +361,8 @@ server.tool(
       const data = await agentApi('/api/send/reply', {
         timeoutMs: 60000,
         method: 'POST',
-        ...(token ? { headers: { 'x-agent-token': token } } : {}),
-        body: JSON.stringify({ groupId: String(groupId), replyToMessageId, message: cleanMessage, token: token || undefined })
+        headers: { 'x-agent-token': token },
+        body: JSON.stringify({ groupId: String(groupId), replyToMessageId, message: cleanMessage })
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -417,7 +378,7 @@ server.tool(
     userId: z.union([z.number(), z.string()]).describe('好友 QQ 号（必须在白名单内）'),
     message: z.string().describe('消息文本，纯文本，不要用 Markdown 或 CQ 码'),
     replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
-    token: z.string().optional().describe('二代会话令牌（群聊模式下必填；owner-private 模式不需要）')
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）')
   },
   async ({ userId, message, replyToMessageId, token }) => {
     try {
@@ -425,8 +386,8 @@ server.tool(
       const data = await agentApi('/api/send/private', {
         timeoutMs: 60000,
         method: 'POST',
-        ...(token ? { headers: { 'x-agent-token': token } } : {}),
-        body: JSON.stringify({ userId: String(userId), message: cleanMessage, replyToMessageId, token: token || undefined })
+        headers: { 'x-agent-token': token },
+        body: JSON.stringify({ userId: String(userId), message: cleanMessage, replyToMessageId })
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -438,23 +399,21 @@ server.tool(
 // ── 群聊工具 ─────────────────────────────────────────
 server.tool(
   'qq_get_context_snapshot',
-  '一次读取会话上下文：未读 + 最近 + 会话状态 + 活跃成员。默认只返回最近少量摘要，带 truncated/refs；需要精确正文再用 qq_get_message_detail。避免连续调用 unread/recent/social/activeMembers。',
+  '只读查看会话上下文：待处理队列预览、最近历史、会话状态与活跃成员。用 qq_read 取出排队消息，用 qq_get_message_detail 查看精确正文。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     include: z.array(z.enum(['unread', 'recent', 'social', 'activeMembers'])).optional().describe('默认四类都取；只取需要的可减少结果'),
     unreadLimit: z.number().int().min(1).max(100).optional().describe('未读最多返回条数，默认 12'),
     recentLimit: z.number().int().min(1).max(100).optional().describe('最近消息最多返回条数，默认 10'),
-    afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('只取本地 seq 大于该水位的未读；用于补读'),
     textChars: z.number().int().min(40).max(2000).optional().describe('每条正文最多字符，默认 200'),
   },
-  async ({ key, token, include, unreadLimit, recentLimit, afterSeq, textChars }) => {
+  async ({ key, token, include, unreadLimit, recentLimit, textChars }) => {
     try {
       const q = new URLSearchParams({ key });
       if (Array.isArray(include) && include.length) q.set('include', include.join(','));
       if (unreadLimit) q.set('unreadLimit', String(unreadLimit));
       if (recentLimit) q.set('recentLimit', String(recentLimit));
-      if (afterSeq) q.set('afterSeq', String(afterSeq));
       if (textChars) q.set('textChars', String(textChars));
       const data = await agentApi('/api/socialV2/snapshot?' + q.toString(), { headers: { 'x-agent-token': token } });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
@@ -464,37 +423,16 @@ server.tool(
   }
 );
 server.tool(
-  'qq_read',
-  '一次读全当前会话（2026-11-04 复合工具）：等于 qq_get_context_snapshot 的常用形态，一次调用就能拿到未读 + 最近 + 社交状态 + 活跃成员。**优先用它**，不要连着调 unread + recent + social + activeMembers —— 每多调一次就多付一遍整段上下文。部分未读被截断（partial=true）时，用 afterSeq=返回里的 readThroughSeq 继续补读。',
-  {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('只取本地 seq 大于该水位的未读；补读时传上一条返回的 readThroughSeq'),
-  },
-  async ({ key, token, afterSeq }) => {
-    try {
-      const q = new URLSearchParams({ key });
-      if (afterSeq !== undefined) q.set('afterSeq', String(afterSeq));
-      const data = await agentApi('/api/socialV2/snapshot?' + q.toString(), { headers: { 'x-agent-token': token } });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: '读取失败：' + String(error?.message ?? error) }], isError: true };
-    }
-  }
-);
-
-server.tool(
   'qq_reply_and_finish',
   '一次做完「回话 + 收尾」（2026-11-04 复合工具）：发完消息顺手把这段对话收掉，省掉单独调 qq_close_conversation 的那一步（少一步就少付一遍上下文）。适合：你回完这句就该结束的情况（对方说完收尾语、话题闭环、道别）。还在聊、要等对方补充时不要用它，改用 qq_send_message。对方明确在提问/求助时先用 qq_send_message 回完，桥接也会拒绝这种收尾。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     messages: z.union([z.array(z.string()).min(1), z.string()]).describe('要发送的内容：字符串=一条，数组=多条（一次最多 8 条）'),
     summary: z.string().max(200).optional().describe('这次收在哪（一句话，给下次的自己看）'),
     nextOpening: z.string().max(120).optional().describe('下次可以怎么自然接（一句话，可选）'),
-    throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('已读水位，用已查看结果里的 readThroughSeq')
   },
-  async ({ key, token, messages, summary, nextOpening, throughSeq }) => {
+  async ({ key, token, messages, summary, nextOpening }) => {
     try {
       let finalMessages = messages;
       if (typeof finalMessages === 'string') {
@@ -518,7 +456,7 @@ server.tool(
       try {
         closed = await agentApi('/api/socialV2/close', {
           method: 'POST',
-          body: JSON.stringify({ key, throughSeq, summary, nextOpening }),
+          body: JSON.stringify({ key, summary, nextOpening }),
           headers: { 'x-agent-token': token }
         });
       } catch (error) {
@@ -532,18 +470,19 @@ server.tool(
   }
 );
 
-server.tool(
-  'qq_get_unread_messages',
-  '查看未读消息，不自动标记已读。大量积压或快照 partial=true 时，用 afterSeq=readThroughSeq 从水位后按时间顺序补读；从最早未读开始传 0。',
+for (const name of ['qq_read', 'qq_get_unread_messages']) server.tool(
+  name,
+  '从当前会话队头按入队顺序取出一批消息，返回 messages 和队列剩余条数 unreadCount。消息在读取时出队，需要更多时可继续读取。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    limit: z.number().optional().describe('最多返回条数，默认 30，最大 100'),
-    afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('读取本地 seq 大于此水位的最早一页；省略则沿用返回最新一页的旧行为')
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
+    limit: z.number().int().min(1).max(100).optional().describe('本次最多取出的条数，同时受后台批次上限约束'),
   },
-  async ({ key, token, limit, afterSeq }) => {
+  async ({ key, token, limit }) => {
     try {
-      const data = await agentApi(`/api/socialV2/unread?key=${encodeURIComponent(key)}&limit=${limit ?? 30}${afterSeq === undefined ? '' : `&afterSeq=${afterSeq}`}`, { headers: { 'x-agent-token': token } });
+      const data = await agentApi('/api/socialV2/unread', {
+        method: 'POST', body: JSON.stringify({ key, limit }), headers: { 'x-agent-token': token },
+      });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `获取未读消息失败：${error?.message ?? error}` }], isError: true };
@@ -556,7 +495,7 @@ server.tool(
   '查看指定会话的最近消息（只读），支持 offset 扩大范围。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     limit: z.number().optional().describe('最多返回条数，默认 20，最大 100'),
     offset: z.number().optional().describe('跳过最近 N 条，用于向前翻看更早消息，默认 0')
   },
@@ -573,7 +512,10 @@ server.tool(
 server.tool(
   'qq_social_state',
   '查看指定会话的二代仿真状态：WakeConfig、未读数、上次唤醒原因、上次发言时间等（只读）。',
-  { key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'), token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）') },
+  {
+    key: z.string().trim().min(1).describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
+  },
   async ({ key, token }) => {
     try {
       const data = await agentApi(`/api/socialV2/state?key=${encodeURIComponent(key)}`, { headers: { 'x-agent-token': token } });
@@ -585,39 +527,20 @@ server.tool(
 );
 
 server.tool(
-  'qq_mark_read',
-  '将指定会话已查看的未读消息标记为已读。throughSeq 使用最近读取结果的 readThroughSeq，避免清除读取后才到达的新消息；省略 throughSeq 会按旧行为清空当前全部未读，因此推荐始终带上水位。',
-  {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('本次确认已读的消息水位，使用已查看结果中的 readThroughSeq；不会清除更晚到达的消息')
-  },
-  async ({ key, token, throughSeq }) => {
-    try {
-      const data = await agentApi('/api/socialV2/mark-read', { method: 'POST', body: JSON.stringify({ key, throughSeq }), headers: { 'x-agent-token': token } });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `标记已读失败：${error?.message ?? error}` }], isError: true };
-    }
-  }
-);
-
-server.tool(
   'qq_close_conversation',
-  '自然结束当前这段对话：不再发消息，只记下这次收在哪、下次可以怎么接。结束后仍保持唤醒。适合：双方都已收尾、没有新内容、或你不想硬接一句。对方明确在提问/求助时不要用它逃避，先用 qq_send_message 回完；桥接也会直接拒绝。和 qq_mark_read 的区别：mark_read 只是划走消息，close 会留下结束点，让下次接得自然。不要每轮都收尾。',
+  '自然结束当前这段对话，记录这次收在哪、下次怎么接。结束后仍能唤醒，排队消息留待读取。对方明确在提问或求助时先回复，桥接会拒绝过早收尾。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('可同时确认已读水位：使用已查看结果中的 readThroughSeq；不传则只确认已经展示给你的那部分'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     reason: z.enum(['natural', 'topic-done', 'explicit-end', 'busy', 'tired', 'other']).optional().describe('收尾原因：natural=自然收尾 / topic-done=话题聊完 / explicit-end=对方道别 / busy=各自去忙 / tired=聊累了 / other=其它'),
     summary: z.string().max(200).optional().describe('这次收在哪（一句话，给下次的自己看）'),
     nextOpening: z.string().max(120).optional().describe('下次可以怎么自然接（一句话，可选）')
   },
-  async ({ key, token, throughSeq, reason, summary, nextOpening }) => {
+  async ({ key, token, reason, summary, nextOpening }) => {
     try {
       const data = await agentApi('/api/socialV2/close', {
         method: 'POST',
-        body: JSON.stringify({ key, throughSeq, reason, summary, nextOpening }),
+        body: JSON.stringify({ key, reason, summary, nextOpening }),
         headers: { 'x-agent-token': token }
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
@@ -633,7 +556,7 @@ server.tool(
   '在指定 QQ 群分多条发送消息（二代仿真模式专用），桥接会按真人化随机间隔发送。暂不支持引用，需要引用请用 qq_reply。注意：数组里的每个字符串就是一条 QQ 消息，字符串内部不要用空格分隔中文短句，需要多条请用数组元素；每条消息要读起来完整，不要把同一句话拆到两条里。一次最多 8 条（桥接硬拦）；内容太长先总结/挑重点，不要拆成 10 条刷屏。',
   {
     groupId: z.union([z.number(), z.string()]).describe('群号（必须在白名单内）'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     messages: z.union([z.array(z.string()).min(1), z.string()]).describe('要发送的消息数组，每条为纯文本；也兼容传入 JSON 数组字符串')
   },
   async ({ groupId, token, messages }) => {
@@ -675,7 +598,7 @@ server.tool(
   '统一发送工具：可发一条或多条，可引用某条消息，可自定义/按字数计算条间时间差。二代仿真模式专用。注意：字符串=一条消息，数组=多条消息；每个字符串内部不要用空格分隔中文短句，需要多条请用数组元素；每条消息要读起来完整，不要把同一句话拆到两条里。一次最多 8 条（数组按条数算，桥接硬拦）；内容太长先总结/挑重点，不要拆成 10 条刷屏。只有以下情况才需要传 replyToMessageId 引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     messages: z.union([z.string(), z.array(z.string()).min(1)]).describe('要发送的内容：字符串=一条；数组=分多条'),
     replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
     atUserId: z.union([z.number(), z.string()]).optional().describe('要 @ 的群成员 QQ 号（群聊中用于点名某个人；与引用二选一即可，不要滥用）'),
@@ -716,13 +639,13 @@ server.tool(
   }
 );
 
-if (cfg.socialV2?.tools?.sendPoke !== false) {
+{
   server.tool(
     'qq_send_poke',
     '发送 QQ 拍一拍（群聊/私聊）。适合用“戳一下”代替一句废话、提醒对方、自然回应别人的拍一拍，或偶尔主动戳一下正在聊的人/熟人——这样更拟真；但别频繁，真人不会一直戳人。群聊必须传 targetUserId（要拍的群友 QQ 号，可从 qq_get_active_members / qq_get_message_detail 的 userId 获取）；私聊可不传 targetUserId（默认拍当前私聊对象）。群聊下必须携带会话令牌 token，发送会受桥接白名单与发送频率限制。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
       targetUserId: z.union([z.number(), z.string()]).optional().describe('要拍的群友 QQ 号（群聊必填；私聊可选）')
     },
     async ({ key, token, targetUserId }) => {
@@ -743,11 +666,11 @@ if (cfg.socialV2?.tools?.sendPoke !== false) {
 
 server.tool(
   'qq_wait_for_messages',
-  '等待分两种用途。首答前已读消息、只想确认有没有补充：用 purpose="reply"，按最后来信时间补足 quietMs 静默，已安静足够就立即返回；读取/思考时新到的消息（含本轮开始后、调用前到的）也会返回，新消息重算静默。timeoutMs 是最长预算，不要求等满；预算到但 quiet=false 不代表对方已说完。等对方继续说、等回复：用默认 purpose="messages"；已有本轮没看过的消息会立即返回，没有才等新消息，收到后才按 quietMs 等静默，没有新消息会等到 timeoutMs，单传 quietMs 不会缩短总等待。静默下限由后台配置，默认 10000ms。直接看 newMessages、unreadCount 和 readThroughSeq，返回消息无需重复查询；仍有未展示未读才补读。积压消息按配置有界交付（默认最多 20 条/4000 字）；超出部分用 foldedCount/foldedPreview 标记，不要要求一次性倒出全部历史。',
+  '从当前会话队头取出一批消息，返回 newMessages 与队列剩余数 unreadCount。默认 purpose="messages"，有足够积压即返回，否则等待来信与静默。首答前只确认对方是否说完，用 purpose="reply"，按最后来信补足 quietMs。timeoutMs 是最长预算，预算到也会取出当时可用的消息。未取出的消息保留在队列。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    purpose: z.enum(['messages', 'reply']).optional().describe('默认 messages：等新消息/回复/睡前观察；reply：回复前短静默，计入最后来信后已过去的时间，绝不授予睡前观察资格'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
+    purpose: z.enum(['messages', 'reply']).optional().describe('默认 messages：等新消息或回复；reply：回复前补足最后来信后的静默'),
     timeoutMs: z.number().optional().describe('等待预算毫秒数，默认 30000、最大 600000；reply 达到静默即返回，不必等满'),
     minNewMessages: z.number().optional().describe('仅 messages 用途：至少等到多少条新消息才进入静默窗口，默认 1；reply 用途会忽略它'),
     quietMs: z.number().optional().describe('静默窗口毫秒数，建议 10000~12000；reply 从最后来信开始计时，messages 只在等到新消息后计时；后台默认至少 10000')
@@ -774,7 +697,7 @@ server.tool(
   '向控制台/管理端反馈 AI 遇到的问题、困惑或需要管理员介入的情况。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     level: z.enum(['info', 'warning', 'error']).optional().describe('反馈级别，默认 info'),
     message: z.string().describe('反馈内容')
   },
@@ -797,7 +720,7 @@ server.tool(
   '查看自己最近发过的消息（只读），避免重复/保持人设。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     limit: z.number().optional().describe('最多返回条数，默认 10，最大 50')
   },
   async ({ key, token, limit }) => {
@@ -815,7 +738,7 @@ server.tool(
   '按 message_id / 本地 seq 查看单条消息的发送者、引用信息与正文（只读）。注意：正文最多返回 200 字符，textTruncated=true 表示被截断，这里不是读取长消息全文的入口。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可能为负数）')
   },
   async ({ key, token, messageId }) => {
@@ -833,7 +756,7 @@ server.tool(
   '查看最近活跃成员列表（只读），帮助判断话题参与者。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     limit: z.number().optional().describe('最多返回人数，默认 10，最大 20')
   },
   async ({ key, token, limit }) => {
@@ -851,7 +774,7 @@ server.tool(
   '记录一条轻量记忆：activeTopic=进行中的话题；pendingThought=你想说但还没说的话；memberImpression=对某位群友的印象。记忆会持久化，并在后续唤醒中自动出现。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).describe('记忆类别'),
     content: z.string().describe('记忆内容，例如话题、想说的话、对某人的印象标签'),
     extra: z.object({
@@ -881,7 +804,7 @@ server.tool(
   '查看当前会话的轻量记忆：进行中的话题、你想说但还没说的话、对群友的印象（只读）。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).optional().describe('可选：只看某一类记忆')
   },
   async ({ key, token, category }) => {
@@ -901,7 +824,7 @@ server.tool(
   '删除一条轻量记忆：activeTopic/pendingThought 用 content 匹配原文删除；memberImpression 用 target 参数指定群友名字删除。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).describe('记忆类别'),
     content: z.string().optional().describe('要删除的话题/想法原文（memberImpression 不需要）'),
     target: z.string().optional().describe('memberImpression 时要删除的群友名字')
@@ -925,7 +848,7 @@ server.tool(
   '清空轻量记忆：不传 category 清空全部；传 activeTopic/pendingThought/memberImpression 只清空对应类别。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).optional().describe('要清空的类别，缺省清空全部')
   },
   async ({ key, token, category }) => {
@@ -947,7 +870,7 @@ server.tool(
   '查看当前已确认的群聊黑话/梗/网络表达（只读）。返回已确认词条列表和格式化黑话表；遇到不熟悉的词可先查这里，再决定是否搜索/使用。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().min(1).describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     q: z.string().optional().describe('可选搜索词，按词条/含义/用法/示例过滤')
   },
   async ({ key, token, q }) => {
@@ -966,7 +889,7 @@ server.tool(
   '把你在群里经常看到但不确定含义/用法的陌生词、黑话、梗或网络表达提交给管理员筛选。提交后进入候选库，管理员确认后会被写入黑话提示词，成为你后续可查询和使用的记忆。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
     content: z.string().describe('要提交的陌生词/黑话/梗（最多 50 字）'),
     context: z.string().optional().describe('可选：你是在什么语境/哪条消息里看到的，帮助管理员判断')
   },
@@ -985,20 +908,20 @@ server.tool(
 );
 
 // ── 图片/表情查看工具（一代/二代仿真共用） ─────────────────────────────────
-if (cfg.socialV2?.tools?.getImages !== false) {
+{
   server.tool(
     'qq_get_message_images',
     '获取指定 QQ 消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情；二代模式下必须携带会话令牌。看图时先认人再聊内容：图里如果出现你自己的账号、主页、资料卡、头像或动态，那就是你自己，先认出来再说，别当成别人的页面。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可为负数；二代也可用本地 seq）'),
-      token: z.string().optional().describe('二代会话令牌（群聊下必填，见唤醒提示中的【会话令牌】）')
+      token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）')
     },
     async ({ key, messageId, token }) => {
       try {
         const q = new URLSearchParams({ key, messageId: String(messageId) });
         const data = await agentApi(`/api/images/message?${q.toString()}`, {
-          headers: token ? { 'x-agent-token': token } : {},
+          headers: { 'x-agent-token': token },
           timeoutMs: 180000
         });
         const images = Array.isArray(data?.images) ? data.images : [];
@@ -1035,7 +958,7 @@ if (true) {
     '在指定会话发一条 QQ 语音。两种来源二选一：① text：把这句话用本地语音引擎现场合成后发出去（最常用，像"说一句"而不是"转发一段录音"）；② voice：把语音库里准备好的音频当语音条发出去（传 qq_list_voices 返回的 name，可带子目录/可省略扩展名）。注意：① text 受字数上限（默认 120 字）与合成耗时约束，太长就分次说或改打字；② 受频率上限约束（见 qq_list_voices 的 limits），超限会被拒绝；③ 语音是「开口说话」的强表达，别滥用，闲聊里偶尔发一条即可；④ 返回的 verified=true 表示已经用 get_msg 回读到这条消息的 record 段（语音确实落地了）—— 只有 verified=true 才能对用户说你发了语音；⑤ 返回 502/「语音合成失败」说明本地语音服务没起来，此时**改回打字**，不要重试也不要假装发了；⑥ readback 只对「收到的」语音有意义（QQ 会转写别人的语音），自己发的语音一般拿不到转写文本，默认关闭；⑦ 如果返回 code=VOICE_DISABLED，说明语音总闸/工具开关没开，按返回里的 hint 去设置页开启，别反复重试。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
       voice: z.string().optional().describe('语音库里的文件名（来自 qq_list_voices 的 name，可带子目录/可省略扩展名）。与 text 二选一'),
       text: z.string().optional().describe('要说的话：本地语音引擎现场合成后作为语音条发出（最多 120 字）。与 voice 二选一'),
       label: z.string().optional().describe('可选：写进会话记录里的说明，如「说了句晚安」'),
@@ -1051,8 +974,7 @@ if (true) {
             ...(sayText ? { text: String(sayText) } : { voice: String(voice ?? '') }),
             label: label || '',
             verify: verify !== false,
-            readback: readback === true,
-            token
+            readback: readback === true
           }),
           headers: { 'x-agent-token': token },
           timeoutMs: 300000
@@ -1069,7 +991,7 @@ if (true) {
     '查看可用的语音库（qq-bridge 的 audio 目录里准备好的音频文件）：文件名、时长、大小。想发语音前先调用这个看有哪些能发（名字用返回的 name）。返回里 limits 是时长/体积/频率上限。语音库里没有合适内容时不要硬发，也不要假装发了语音。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
       probe: z.boolean().optional().describe('是否逐个探测时长（默认 true；文件多时可传 false 加快）')
     },
     async ({ key, token, probe }) => {
@@ -1085,13 +1007,13 @@ if (true) {
   );
 }
 
-if (cfg.socialV2?.tools?.getSelfImage !== false) {
+{
   server.tool(
     'qq_get_self_image',
     '查看你自己的默认 Q 版形象图片（DeepSeek 小鲸鱼形象）。当你被问“你长什么样/发张自拍/你是什么形象”时，可以调用这个工具看自己的样子；返回的图片会直接进入你的视觉上下文。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）')
+      token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）')
     },
     async ({ key, token }) => {
       try {
@@ -1115,64 +1037,31 @@ if (cfg.socialV2?.tools?.getSelfImage !== false) {
 }
 
 // ── 合并转发消息查看工具（二代仿真模式） ────────────────────────────────────
-if (cfg.socialV2?.tools?.getForwardMsg !== false) {
+{
   server.tool(
     'qq_get_forward_msg',
     '查看当前会话中出现的合并转发消息/聊天记录内容（只读）。**这是 QQ 聊天记录，不是其他平台的内容**：返回里的 platform=QQ、source=forwarded-chat-record、notice 就是这个意思；里面可能是群友之间的旧对话，也可能包含你自己以前在别处说过的话，按聊天记录理解，不要当成「我在别处发过的东西」。当消息文本里出现 `[转发消息 id=...]`，或 `qq_get_unread_messages` / `qq_get_recent_messages` / `qq_get_message_detail` 返回的某条消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id，不能任意读取。返回内容会包含每条消息的 text、media（图片/表情元数据）与 nestedForwardIds；如果合并转发里有图片，工具会直接把最多 5 张图片以图像内容返回给视觉模型；如果里面有嵌套合并转发，会附带嵌套转发 id 和前几条预览，必要时可继续用本工具查看嵌套 id。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
-      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      token: z.string().trim().min(1).describe('当前会话令牌（见【会话令牌】）'),
       id: z.string().describe('合并转发消息 id（来自消息里的 [转发消息 id=...] 或 forwardIds 数组）')
     },
     async ({ key, token, id }) => {
       try {
-        const q = new URLSearchParams({ key, id: String(id) });
+        const q = new URLSearchParams({ key, id: String(id), images: '1' });
         const data = await agentApi(`/api/socialV2/forward-message?${q.toString()}`, {
           headers: { 'x-agent-token': token },
-          timeoutMs: 120000
+          timeoutMs: 180000
         });
-        const content = [{ type: 'text', text: serializeModelData(data) }];
-        // 收集所有层级的图片/表情元数据（含嵌套预览），最多返回 5 张。
-        const images = [];
-        const seen = new Set();
-        const collectMedia = (msgs) => {
-          if (!Array.isArray(msgs)) return;
-          for (const m of msgs) {
-            if (!m || typeof m !== 'object') continue;
-            for (const media of Array.isArray(m.media) ? m.media : []) {
-              if (!media || typeof media !== 'object') continue;
-              const keyId = media.url || media.file || media.faceId || '';
-              if (!keyId || seen.has(keyId)) continue;
-              seen.add(keyId);
-              images.push(media);
-            }
-          }
-        };
-        collectMedia(data?.messages);
-        if (Array.isArray(data?.nestedPreviews)) {
-          for (const np of data.nestedPreviews) collectMedia(np?.messages);
-        }
-        const MAX_IMAGES = 5;
+        const { images = [], ...result } = data;
+        const content = [{ type: 'text', text: serializeModelData(result) }];
         const imageTexts = [];
-        if (images.length) {
-          try {
-            const mediaRes = await agentApi('/api/socialV2/forward-media', {
-              method: 'POST',
-              body: JSON.stringify({ key, media: images.slice(0, MAX_IMAGES) }),
-              headers: { 'x-agent-token': token },
-              timeoutMs: 180000
-            });
-            const mediaImages = Array.isArray(mediaRes?.images) ? mediaRes.images : [];
-            for (const img of mediaImages) {
-              if (img?.data && img?.mimeType) {
-                content.push({ type: 'image', mimeType: img.mimeType, data: img.data });
-                imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}${img.text ? ' ' + img.text : ''}]`);
-              } else {
-                imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}（${img.text || '获取失败'}）]`);
-              }
-            }
-          } catch (error) {
-            imageTexts.push(`[转发内图片（批量获取失败：${error?.message ?? error}）]`);
+        for (const img of images) {
+          if (img?.data && img?.mimeType) {
+            content.push({ type: 'image', mimeType: img.mimeType, data: img.data });
+            imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}${img.text ? ' ' + img.text : ''}]`);
+          } else {
+            imageTexts.push(`[转发内图片${img.index != null ? ' ' + img.index : ''}（${img.text || '获取失败'}）]`);
           }
         }
         if (imageTexts.length) {

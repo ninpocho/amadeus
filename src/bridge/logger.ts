@@ -30,11 +30,11 @@ export class TokenRedactor {
     }
   }
 
-  forget(key: string) {
+  forget(key: string, retainForRedaction = false) {
     const tokens = this.#conversations.get(key);
     if (!tokens) return;
     for (const token of tokens) {
-      if (token) this.#known.delete(token);
+      if (token && !retainForRedaction) this.#known.delete(token);
     }
     this.#conversations.delete(key);
   }
@@ -46,6 +46,10 @@ export class TokenRedactor {
 
   currentTokens() {
     return Array.from(this.#conversations.values(), ([current]) => current);
+  }
+
+  knownTokens(): Iterable<string> {
+    return this.#known.values();
   }
 
   containsKnownToken(text: string) {

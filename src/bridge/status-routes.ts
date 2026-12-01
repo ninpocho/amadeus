@@ -5,7 +5,8 @@ type AgentStatus = { roleMode: string; dshReady: boolean; socialV2Paused: boolea
 export function createStatusRoutes(readAgentStatus: () => AgentStatus, readConsoleStatus: () => object) {
   return new Map<string, Route>([
     ['GET /api/status', {
-      callers: ['console', 'session', 'legacy'],
+      callers: ['console', 'session'],
+      allowPaused: true,
       handle({ caller }) {
         if (caller.kind === 'console') return { status: 200, body: readConsoleStatus() };
         const { roleMode, dshReady, socialV2Paused } = readAgentStatus();

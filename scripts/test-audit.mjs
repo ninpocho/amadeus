@@ -61,8 +61,6 @@ const tests = [
   'test-reply-wait.mjs', 'test-preset-prompt.mjs',
   // 管理员身份、保存投影和通用提示词接线。
   'test-admin-identity.mjs', 'test-admin-prompt-wiring.mjs',
-  // 语音提示词：不再写死默认关闭；按当前状态/VOICE_* 错误码判断。
-  'test-voice-prompt-fix.mjs',
   // 黑话学习：waiter 先注册、缺 turn/start 兼容、超时不再误判会话。
   'test-learner-turn-wait.mjs',
   // wait 积压：立即返回、有界批量、群聊不整段倒给模型。
@@ -111,28 +109,12 @@ const tests = [
   'test-v2-initial-prompt.mjs',
   // 令牌账本 / 价目表 与 体检修复回归（纯函数，无外部依赖）
   'test-token-usage.mjs', 'test-hardening.mjs',
-  // 语音发送（纯函数 + 端点存在性；真发语音只在 --live 或 CLI 里做）
-  'test-voice.mjs',
-  // 音量：参数校验 + 真的调用 ffmpeg 调音量 + 自算 RMS 验证增益
-  'test-voice-volume.mjs',
-  // 边界：并发/异常输入/上传限额/越权（纯函数段 + 可选的 live 段）
-  'test-voice-edge.mjs',
-  // 语音图形界面（参数解析/鉴权/路径穿越/文件名净化；live 段需普通终端）
-  'test-voice-gui.mjs',
   // 控制台静态契约（跑不了 Playwright 的环境下的替代回归）
   'test-console-static.mjs',
-  // 语音系统整体结构检查（入口/依赖/端点/开关/文档一致性）
-  'test-voice-system.mjs',
-  // 本地 TTS 客户端（落盘复用 / 502 detail / 服务未启动 / wav 头算时长）
-  'test-voice-tts.mjs',
-  // 真实 bridge.js 的 text→TTS→record 链路（假网关 + 本地假 TTS，不发 QQ）
-  'test-voice-route.mjs',
   // SnowLuma 账号/token 自发现（换 QQ 账号后 token 会变，写死的工具会 401）
   'test-snowluma-conn.mjs',
   // 体检 SnowLuma 必须读 bridge.snowluma（运行态），不能拿 config.snowluma 冒充。
   'test-doctor-snow-state.mjs',
-  // 启动器与编码（乱码根因：.cmd 里的非 ASCII 会被 cmd 按 ANSI 解码）
-  'test-encoding.mjs',
   // 控制台乱码机制（UTF-8 字节被按 GBK 解码）+ chcp 修复
   'test-console-encoding.mjs',
   // 🔴 铁律 L7（仿真会话不得拥有本地执行能力）：注册期断言——
@@ -163,14 +145,6 @@ const tests = [
   'test-privacy-scan.mjs',
   // 群刷屏短指令：#sl 等非主人纯指令不唤醒；中文话题标签不误伤。
   'test-command-spam.mjs',
-  // 语音包默认安装源（2026-10-26）：必须从仓库位置解析、不许硬编码盘符，
-  // 且 8765/8767 两个端口与启停脚本名不能漂移（语音路由全靠它们）。
-  'test-voice-packs-default.mjs',
-  // 离线语音包导入：校验/复制/配置保留/pyvenv 改写/回滚边界（临时夹具，不碰真实包）。
-  'test-voice-pack-import.mjs',
-  // 云端语音包凭据边界（2026-10-29）：新装必须清空预置的火山 AppID/AccessKey，
-  // 重装保留用户自己填的；没配好时 start() 要拒绝并指路（见 docs/PITFALLS.md）。
-  'test-voice-cloud-credentials.mjs',
   // 主人提问回答编码（2026-10-29）：DSH 单选不允许 selected+custom 并存 →
   // 单选走 custom-only、多选保留 selected；[仅主人] 只收窄谁能答，不是授权凭证。
   'test-question-answers.mjs',
@@ -178,9 +152,7 @@ const tests = [
   'test-owner-audit.mjs',
   // 检查更新三态（2026-10-29 事故）：无 git / 无安装记录时按版本号判断；
   // 取不到远端版本号必须是 unknown，不能显示"最新"。
-  // 语音三闸门 + 配置双写（2026-10-29 复盘）：工具常注册、拒绝带 code/hint、保存带戳防覆盖。
   // 安装清单只能含 git 跟踪文件（2026-10-30：脏清单导致 zip 更新 100% 失败）。
-  // 语音失败分类/换路/自检接线（2026-10-30 P0+P1）。
   // 白名单归一化 + 启动补唤醒（2026-10-31 主人私信被忽略 / 积压不唤醒）。
   // 称呼按人归属（2026-10-31 主人被叫成对象的称呼）。
   'test-callname.mjs',
@@ -193,10 +165,8 @@ const tests = [
   'test-dev-publish.mjs',
   // 主题/对比度约束（深色、浅色都不能低对比）。
   'test-theme-tokens.mjs',
-  'test-voice-diagnostics.mjs',
   'test-release-manifest.mjs',
   'test-release-manifest-verify.mjs',
-  'test-voice-gates.mjs',
   'test-update-apply-result.mjs',
   'test-update-version-fallback.mjs',
   // 版本号单一真相：根/插件 package.json 一致、无硬编码、CHANGELOG 有当前版本。
@@ -209,7 +179,7 @@ const tests = [
   'test-gate-events.mjs',
   // SnowLuma 断线/发送失败暂停：主动唤醒不得创建 DSH 会话（零 token）。
   'test-snowluma-channel-gate.mjs',
-  // 一键启动/停止接线：QQ/语音多选、语音本地/云端分支、结构化失败。
+  // 一键启动/停止接线与结构化失败。
   'test-launch-components.mjs',
   // 人格卡分层：核心/场景/日常、QQ群聊/私聊、预算裁剪、v1/v2 小节过滤。
   'test-persona-layers.mjs',

@@ -1,4 +1,6 @@
-export function createSessionRoutes({ listSessions, listPending, resetOwnerSession }) {
+const resetStatus = (result) => result.ok ? 200 : result.code === 'session.owner-only' ? 403 :
+    result.code === 'session.reset-in-progress' ? 409 : 502;
+export function createSessionRoutes({ listSessions, listPending, resetOwnerSession, resetWorkspace }) {
     return new Map([
         ['GET /api/sessions', {
                 callers: ['console'],
@@ -13,7 +15,21 @@ export function createSessionRoutes({ listSessions, listPending, resetOwnerSessi
                 async handle({ readBody }) {
                     const body = await readBody();
                     const result = await resetOwnerSession(String(body.key ?? ''));
-                    return { status: result.ok ? 200 : result.code === 'session.owner-only' ? 403 : 502, body: result };
+                    return { status: resetStatus(result), body: result };
+                },
+            }],
+        ['POST /api/workspace/reset', {
+                callers: ['console'],
+                async handle() {
+                    const result = await resetWorkspace('workspace-reset');
+                    return { status: resetStatus(result), body: result };
+                },
+            }],
+        ['POST /api/sessions/retire-all', {
+                callers: ['console'],
+                async handle() {
+                    const result = await resetWorkspace('character-switch');
+                    return { status: resetStatus(result), body: result };
                 },
             }],
     ]);

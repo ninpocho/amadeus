@@ -140,7 +140,7 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
           res.statusCode = 200;
           res.complete = false;
           callback(res);
-          res.end(JSON.stringify({ ok: true, newMessages: [], readThroughSeq: 7 }));
+          res.end(JSON.stringify({ ok: true, newMessages: [], unreadCount: 7 }));
         });
       };
       return req;
@@ -159,7 +159,7 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
   assert.equal(requested.hostname, '127.0.0.1');
   assert.ok(Number(requested.port) > 0, '必须打到控制台端口');
   assert.match(String(requested.body), /"timeoutMs":300000/);
-  assert.equal(JSON.parse(result.content[0].text).readThroughSeq, 7, '长轮询响应必须原样返回给模型');
+  assert.equal(JSON.parse(result.content[0].text).unreadCount, 7, '长轮询响应必须原样返回给模型');
 });
 
 // 回归：桥接个别分支会把 error 回成**对象**。直接 `new Error(obj)` 会变成
@@ -170,7 +170,7 @@ test('object-shaped bridge errors are rendered readably, not as [object Object]'
     { ok: false, error: { code: 'send/rejected', message: '消息含敏感信息，已阻止发送' } },
     { status: 200 },
   ));
-  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture' });
+  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture', token: 'fixture-token' });
   assert.equal(result.isError, true);
   const text = String(result.content[0].text);
   assert.ok(!/\[object Object\]/.test(text), `错误文本不得是不可读的对象：${text}`);
@@ -185,7 +185,7 @@ test('a bridge 200 with ok:false is reported to the model as a failure', async (
     { ok: false, error: '消息含敏感信息，已阻止发送' },
     { status: 200 },
   ));
-  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture' });
+  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture', token: 'fixture-token' });
   assert.equal(result.isError, true, 'ok:false 必须作为工具错误返回');
   assert.match(result.content[0].text, /阻止发送/);
 });

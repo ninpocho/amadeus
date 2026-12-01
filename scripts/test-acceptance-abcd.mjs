@@ -1,7 +1,8 @@
 // 2026-11-01 验收报告 A–D 的回归：结构化 403 / 密钥打码 / 目的历史不串文案 / 超时 code 必填。
-import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import { bridgeHarness } from './audit-bridge-harness.mjs';
 
 let failures = 0;
 const ok = (cond, label, extra = '') => {
@@ -46,14 +47,43 @@ const ok = (cond, label, extra = '') => {
   ok(state.lastSkipReason === 'model-silent', '快照带 lastSkipReason');
 }
 
-// 3) 桥接接线：A / B / D 的关键分支必须存在
+// 3) 通知和超时提醒的 HTTP 契约
+{
+  const h = await bridgeHarness();
+  try {
+    const key = 'group:456';
+    await h.ensureSession(key);
+    const token = h.getSocialV2State(key).agentToken;
+    const server = h.startConsoleServer();
+    try {
+      if (!server.listening) await once(server, 'listening');
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const post = (endpoint, headers = {}) => fetch(base + endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-console-token': 'fixture-console-token', ...headers },
+        body: '{}',
+        signal: AbortSignal.timeout(5000),
+      });
+      for (const endpoint of ['/api/notify/owner', '/api/notice/timeout']) {
+        const response = await post(endpoint, { 'x-agent-token': token });
+        const body = await response.json();
+        ok(response.status === 403 && body.code === 'CONSOLE_ONLY' && Boolean(body.hint),
+          `${endpoint} 拒绝会话调用并返回 code/hint`);
+      }
+      const response = await post('/api/notice/timeout');
+      const body = await response.json();
+      ok(response.status === 400 && body.code === 'TIMEOUT_CODE_REQUIRED' && Boolean(body.hint),
+        '控制台提交超时提醒时缺少 code 返回结构化 400');
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  } finally {
+    await h.close();
+  }
+}
+
 {
   const bridge = fs.readFileSync(path.resolve('src/bridge.js'), 'utf8');
-  ok(bridge.includes("url.pathname === '/api/notify/owner'"), 'notify/owner 进入 agent-token 白名单');
-  ok(bridge.includes("url.pathname === '/api/notice/timeout'"), 'notice/timeout 进入白名单');
-  ok(bridge.includes("code: 'CONSOLE_ONLY'"), '外层通用 403 带 code/hint');
-  ok(bridge.includes("TIMEOUT_CODE_REQUIRED"), '空 code 返回结构化 400');
-  ok(!/body\\.code \\?\\? 'TIMEOUT'/.test(bridge), '不再默认 TIMEOUT');
   ok(bridge.includes('noteSecretInInbound'), '入站密钥检测存在');
   ok(bridge.includes('new TokenRedactor(SENSITIVE_RE, SECRET_TOKEN_RE)'), '日志/活动脱敏使用 SECRET_TOKEN_RE');
 }

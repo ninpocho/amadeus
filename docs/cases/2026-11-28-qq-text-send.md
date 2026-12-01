@@ -8,6 +8,6 @@ HTTP 入口迁移后，请从 [http.ts](../../src/bridge/http.ts) 阅读调用�
 
 整批内容通过审计后才发送第一条。有效会话令牌和控制台令牌触发整批拦截。主人私聊的其他敏感文本可原样发送，审计和记忆使用脱敏副本。无法逐条安全脱敏的跨消息片段以星号记录。
 
-每条消息首次失败或回执未知时等待 7 秒。再次发送前核对会话与权限。第二次仍未确认或发送资格撤销时结束该批，后续条目标记为未尝试。未知回执可能对应实际已发送的消息，因此占用一次额度，只有确认成功的消息写入记忆。操作结果按原消息顺序返回。启动时报告旧 outbox 的条数，留给操作者核对原文件。
+每条消息首次失败或回执未知时等待 7 秒。再次发送前核对会话与权限。第二次仍未确认或发送资格撤销时结束该批，后续条目标记为未尝试。未知回执可能对应实际已发送的消息，因此占用一次额度，只有确认成功的消息写入记忆。操作结果按原消息顺序返回。
 
-交接时重启 QQ 桥接并重新加载 SnowLuma MCP 工具进程。运行 npm run build:bridge、npm run test:regressions、npm run test:audit 和 node scripts/test-release-manifest.mjs 验证。模拟网关覆盖重试、撤权与记忆脱敏。回滚时一起恢复本次代码和安装清单，恢复旧版本前先核对旧 outbox 中可能重新补发的内容。
+交接时重启 QQ 桥接并重新加载 SnowLuma MCP 工具进程。运行 npm run build:bridge、npm run test:regressions、npm run test:audit 和 node scripts/test-release-manifest.mjs 验证。模拟网关覆盖重试、撤权与记忆脱敏。回滚时一起恢复本次代码和安装清单。

@@ -37,7 +37,6 @@
 | 动作 | 结果 |
 | --- | --- |
 | `qq_send_message` | 向 QQ 发言 |
-| `qq_mark_read` | 标记看过的消息 |
 | `qq_close_conversation` | 保存结束点与下次开场提示 |
 
 ## 3. 硬规则与冷却

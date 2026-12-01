@@ -35,9 +35,8 @@
 
 ## 2. `qq_*` 工具全表（42 个）
 
-**配置开关**列对应 `config.json` 的 `socialV2.tools.<key>`（`true` 才注册；默认只有
-`sendVoice` 默认为 `false`）。**需要令牌**列：二代模式下所有 `qq_*` 调用都要带
-`x-agent-token`（会话令牌）+ `x-agent-call: 1`。
+**配置开关**列对应群聊在调用时校验的 `socialV2.tools.<key>`。
+QQ 桥接工具要求使用当前会话令牌。主人私聊由桥接投递时提供令牌，DSH 界面直接发起的回合没有新增注入路径。
 
 ### 2.1 只读：状态与名单
 
@@ -48,13 +47,13 @@
 | `qq_get_self_image` | 看自己的 Q 版形象（DeepSeek 小鲸鱼） | `getSelfImage` |
 | `qq_list_voices` | 语音库清单（名字/时长/大小） | `sendVoice` |
 
-### 2.2 只读：消息与上下文
+### 2.2 消息与上下文
 
 | 工具 | 作用 | 开关 |
 | --- | --- | --- |
-| `qq_get_context_snapshot` | 一次读会话上下文（未读+最近+状态+活跃成员），带 `truncated`/`refs`；避免连续调 unread/recent/social/activeMembers | `getSnapshot` |
-| `qq_read` | 复合读取：一次拿全未读+最近+社交状态+活跃成员；截断时用 `afterSeq` 补读 | —（常驻） |
-| `qq_get_unread_messages` | 未读消息（**不自动标记已读**；支持 `afterSeq` 从水位补读） | `getUnread` |
+| `qq_get_context_snapshot` | 只读查看待处理队列预览、最近历史、状态和活跃成员 | `getSnapshot` |
+| `qq_read` | 从队头取出一批消息，返回 `messages` 和剩余条数 `unreadCount` | `getUnread` |
+| `qq_get_unread_messages` | 全量工具模式下可用，与 `qq_read` 使用同一队列 | `getUnread` |
 | `qq_get_recent_messages` | 最近消息（支持 offset 往前翻） | `getRecent` |
 | `qq_get_my_recent_messages` | 自己最近发过的话（防重复/保持人设） | `getMyRecent` |
 | `qq_get_message_detail` | 单条消息的发送者/引用/正文（≤200 字，长文不给） | `getMessageDetail` |
@@ -79,12 +78,13 @@
 
 | 工具 | 作用 | 开关 |
 | --- | --- | --- |
-| `qq_wait_for_messages` | 长轮询等消息。`purpose="reply"` 是"首答前补静默"；默认用途是"等新消息 / 沉睡前观察" | `waitMessages` |
-| `qq_mark_read` | 标记已读到某个水位（推荐总带 `throughSeq`，否则会清空全部未读） | `markRead` |
+| `qq_wait_for_messages` | 等待并从队头取出一批消息。首答前补静默用 `purpose="reply"`，默认用途为等待后续消息 | `waitMessages` 和 `getUnread` |
 | `qq_close_conversation` | **自然收尾**：不发消息，记录"收在哪/下次怎么接"，保持唤醒配置 | `closeConversation` |
 
-> **沉睡前观察**是硬约束：决定潜水/收尾前必须先用 `qq_wait_for_messages(timeoutMs=300000)` 完成一次
-> 静默观察，桥接会校验；`purpose="reply"` 的短静默**不能**代替它。
+> 唤醒、主动读取和等待共用当前会话的队列，消息取出时即出队。批次装满后，其余消息留在队列。
+> 桥接复用现有会话状态文件保存队列。投递失败可以丢失已取出的批次。历史、详情和自然收尾不改变队列。
+> 唤醒回合正常完成后，桥接按 FIFO 继续交付该次唤醒时已有的积压，模型主动读取会缩短这段积压。续投仍受唤醒间隔、频率、额度和权限约束。
+> 正常关闭时桥接先停止 QQ 入站和补历史，保留当前工具和发送通道，最多用 10 秒交付已有群聊会话的队列。到期、提交失败或被策略拦截时保存仍排队的消息。
 
 ### 2.5 记忆、黑话、反馈
 
@@ -100,10 +100,10 @@
 
 ```
 ① 进程/传输    DSH 的 MCP 客户端（stdio）——只有装进 profile 的 server 才存在
-② 工具是否注册 socialV2.tools.<key> 为 true（false 时该工具压根不在 schema 里）
-③ 调用方身份   x-agent-call: 1 + x-agent-token 必须命中一个**活跃会话**；
-              漏传令牌不会升级成管理端全权（防 confused deputy）
-④ 运行状态    AI 暂停（socialV2.paused）/ 二代总开关关闭 / 该会话不在当前通道允许范围
+② 工具呈现    工具面 profile 决定共享 stdio 的可见工具
+③ 请求身份    MCP 传控制台传输密钥和 x-agent-token，桥接验证当前会话映射和目标 key
+              x-agent-call 标记智能体请求，缺少有效会话令牌时拒绝
+④ 群聊状态    群聊调用受暂停、二代总开关和逐项工具开关约束
 ⑤ 业务闸门    发送白名单、敏感信息、长度与条数、频率、token 额度、鱼群守则
 ```
 
@@ -112,7 +112,7 @@
 | 码 | 含义 | 模型应该做什么 |
 | --- | --- | --- |
 | `400` | 参数不合法 / 单条超长 / JSON 错误 | 改参数或缩短 |
-| `401` | 令牌无效/过期 | 重新读提示词里的会话令牌（或放弃） |
+| `401` | 控制台传输密钥无效 | 检查桥接连接 |
 | `403` | 白名单外 / 通道不允许 / 工具未启用 / 额度到 100% | **不要重试**，换目标或等 |
 | `404` | 目标不存在（群/消息/音频） | 停 |
 | `409` | 状态冲突（例如正在跑） | 等一下再试 |

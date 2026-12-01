@@ -41,16 +41,13 @@ test('local/admin tool restrictions and existing compaction budgets stay intact'
   }
 });
 
-test('snapshots are optional, partial snapshots require reading, and watermarks are not message IDs', () => {
-  assert.match(prefix, /可能附带【本次消息快照】/);
-  assert.match(prefix, /partial=true[^。]*继续读取/);
-  assert.match(prefix, /readThroughSeq 是桥接本地的 seq，不是 QQ messageId/);
-  assert.match(prefix, /引用和看图用消息的 messageId/);
-  assert.match(prefix, /没有水位[^。]*省略 throughSeq/);
-});
-
-test('one closing action can acknowledge the read watermark', () => {
-  assert.match(prefix, /qq_mark_read\(throughSeq=/);
+test('the preset describes FIFO consumption and read-only history', () => {
+  assert.match(prefix, /可能附带【本次消息】/);
+  assert.match(prefix, /qq_read 和 qq_wait_for_messages 都从当前会话队头按顺序取出消息/);
+  assert.match(prefix, /unreadCount 表示队列剩余条数/);
+  assert.match(prefix, /历史和详情查询不会消耗队列/);
+  assert.match(prefix, /引用、查看详情和看图用消息的 messageId/);
+  assert.doesNotMatch(prefix, /qq_mark_read|throughSeq|afterSeq/);
 });
 
 test('pre-reply quiet checks, waiting for replies have distinct instructions', () => {
@@ -77,12 +74,8 @@ test('social autonomy and visual, forwarding and web capabilities remain describ
     '【不要当群管家/主持人】', '普通对话默认 1 条，最多 2 条', '不要用空格断句',
     '不会自动发送到 QQ', 'qq_get_message_images', 'qq_get_forward_msg', 'nestedForwardIds',
     'qq_send_poke', 'qq_get_self_image',
-    'qq_list_voices', 'qq_send_voice', 'verified=true 才代表这条语音确实落地',
-    '是否可用以工具是否存在和返回为准', 'VOICE_TOOL_DISABLED', '不要假装发了语音',
-    // text→本地 TTS：模型得知道能「说一句」并带语气标记，否则永远只发文字
-    '传 text 把这句话**现场合成**成语音条', '语气标记', '[不耐烦]', '别每句都标',
     'mcp__web-search-safe__web_search', 'mcp__web-search-safe__web_fetch',
-  ]) assert.ok(prefix.includes(text), `missing capability or voice rule: ${text}`);
+  ]) assert.ok(prefix.includes(text), `missing capability: ${text}`);
 });
 
 test('autonomy limits stay described', () => {

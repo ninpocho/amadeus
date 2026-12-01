@@ -44,8 +44,6 @@ if (process.argv[2] === '--update-fixture') {
       const before = await get();
       assert.equal(Object.hasOwn(before, 'unused'), false);
       assert.equal(Object.hasOwn(before.tools, 'unused'), false);
-      assert.equal(before.tools.sendVoice, false);
-      assert.equal(before.voice.enabled, false);
       assert.equal(before.wait.defaultMs, 30000);
       assert.equal(h.cfg.allowAllWhenEmpty, false);
       assert.equal(h.cfg.persona.maxInjectChars, 1000);
@@ -74,7 +72,7 @@ if (process.argv[2] === '--update-fixture') {
       }
 
       const saved = await save({
-        tools: { getSnapshot: true, getRecent: false, sendVoice: 'true' },
+        tools: { getSnapshot: true, getRecent: false },
         wait: { defaultMs: 'invalid', maxBatchMessages: 0 },
         send: { longGapProbability: 3 },
         context: { wakeMaxChars: 1 },
@@ -84,7 +82,6 @@ if (process.argv[2] === '--update-fixture') {
       const current = await get();
       assert.deepEqual(saved.body.config, current);
       assert.deepEqual(loadConfig(file, { env: {}, discoverLaunchToken: () => '' }).socialV2, current);
-      assert.equal(current.tools.sendVoice, false);
       assert.equal(current.tools.getRecent, false);
       assert.equal(current.wait.defaultMs, 30000);
       assert.equal(current.wait.maxBatchMessages, 0);
@@ -95,14 +92,13 @@ if (process.argv[2] === '--update-fixture') {
       assert.equal(current.send.longGapProbability, 1);
       assert.equal(h.state.sessions['group:456'], undefined);
 
-      for (const sendVoice of [true, false]) {
-        const updated = await save({ tools: { sendVoice } });
+      for (const getRecent of [true, false]) {
+        const updated = await save({ tools: { getRecent } });
         assert.equal(updated.status, 200);
-        assert.equal(updated.body.config.tools.sendVoice, sendVoice);
-        assert.equal((await get()).tools.sendVoice, sendVoice);
+        assert.equal(updated.body.config.tools.getRecent, getRecent);
+        assert.equal((await get()).tools.getRecent, getRecent);
         const reloaded = loadConfig(file, { env: {}, discoverLaunchToken: () => '' }).socialV2;
-        assert.equal(reloaded.tools.sendVoice, sendVoice);
-        assert.equal(reloaded.voice.enabled, false);
+        assert.equal(reloaded.tools.getRecent, getRecent);
       }
     } finally {
       await new Promise(resolve => server.close(resolve));
