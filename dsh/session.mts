@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfig, presetFor } from '../src/config.js';
-import { readSessions } from '../src/sessions.js';
+import { readSessions } from '../src/agent/session-registry.js';
 
 export const name = 'amadeus-session';
 export const inject = ['webServer', 'connection', 'sessions', 'permissionPresets'];

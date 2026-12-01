@@ -17,5 +17,6 @@
     "httpUrl": "http://127.0.0.1:3000",
     "accessToken": ""
   },
-  "agentPort": 3100
+  "agentPort": 3100,
+  "queueLimit": 20
 }

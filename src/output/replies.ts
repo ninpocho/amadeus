@@ -1,0 +1,80 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import type { Config } from '../config.js';
+import { isRecord } from '../record.js';
+import { SECRET_TOKEN_RE, SENSITIVE_RE } from '../sensitive.js';
+
+export class GroupReplyService {
+  readonly server;
+  private readonly tickets = new Map<string, {conversationId: string; expiresAt: number}>();
+  private readonly secrets: string[];
+
+  constructor(private readonly config: Config, private readonly sendText: (conversationId: string, text: string) => Promise<void>) {
+    this.secrets = [config.snow.accessToken, config.snow.wsToken, config.dsh.authToken].filter(
+      (secret): secret is string => Boolean(secret));
+    this.server = createServer({requestTimeout: 15000}, (request, response) => {
+      void this.handle(request, response);
+    });
+  }
+
+  issue(conversationId: string): string {
+    this.removeExpired();
+    const ticket = 'ama_' + randomBytes(24).toString('hex');
+    this.tickets.set(ticket, {conversationId, expiresAt: Date.now() + 600_000});
+    return ticket;
+  }
+
+  revoke(ticket: string): void {
+    this.tickets.delete(ticket);
+  }
+
+  close(): void {
+    this.server.close();
+  }
+
+  private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const reply = (status: number, message: string) => {
+      response.writeHead(status, {'content-type': 'application/json'}).end(JSON.stringify({message}));
+    };
+    if (request.method !== 'POST' || request.url !== '/reply') return reply(404, '未知接口');
+    if (request.headers.origin || request.headers.host !== '127.0.0.1:' + this.config.port ||
+        request.headers['content-type'] !== 'application/json') return reply(403, '来源错误');
+    const ticket = request.headers['x-amadeus-ticket'];
+    if (typeof ticket !== 'string') return reply(403, '授权已失效');
+    const entry = this.tickets.get(ticket);
+    if (!entry || entry.expiresAt < Date.now() || !this.config.groupAllowed(entry.conversationId.slice(6))) {
+      return reply(403, '授权已失效');
+    }
+    try {
+      const chunks: Buffer[] = [];
+      let length = 0;
+      for await (const chunk of request) {
+        const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        length += part.length;
+        if (length > 8192) return reply(413, '请求过大');
+        chunks.push(part);
+      }
+      const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const text = isRecord(body) ? body.text : undefined;
+      if (!isRecord(body) || Object.keys(body).length !== 1 || typeof text !== 'string' || !text.trim() || text.length > 500) {
+        return reply(400, '仅接受一条 1 到 500 字的文本');
+      }
+      if (SENSITIVE_RE.test(text) || text.match(SECRET_TOKEN_RE) ||
+          /ama_[a-f0-9]{48}/i.test(text) || this.secrets.some(secret => secret && text.includes(secret))) {
+        return reply(403, '消息含敏感信息');
+      }
+      if (!this.tickets.delete(ticket) || entry.expiresAt < Date.now()) return reply(403, '授权已失效');
+      await this.sendText(entry.conversationId, text);
+      reply(200, '已发送');
+    } catch (error) {
+      reply(error instanceof SyntaxError ? 400 : 502, error instanceof SyntaxError ? '无效 JSON' : '未取得平台发送回执');
+    }
+  }
+
+  private removeExpired(): void {
+    const now = Date.now();
+    for (const [ticket, entry] of this.tickets) {
+      if (entry.expiresAt < now) this.tickets.delete(ticket);
+    }
+  }
+}

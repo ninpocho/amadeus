@@ -21,13 +21,14 @@ function ids(list: unknown): Set<string> {
 }
 
 export function validId(id: unknown): boolean {
-  return /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id));
+  return (typeof id === 'string' || typeof id === 'number') && /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id));
 }
 
 const id = z.union([z.string(), z.number()]);
 const list = z.array(id).optional();
 const configSchema = z.object({
   ownerQQ: id.nullish(), agentPort: z.number().optional(), consolePort: z.number().optional(),
+  queueLimit: z.number().int().positive().default(20),
   ownerPrivateSandbox: z.string().optional(), ownerPrivatePreset: z.string().optional(),
   allowAllWhenEmpty: z.boolean().optional(), sessionCwd: z.string().optional(),
   allow: z.object({groups: list, group: list}).optional(),
@@ -51,7 +52,7 @@ export async function loadConfig() {
   const sandbox = cfg.ownerPrivateSandbox || 'danger-full-access';
   if (!['read-only','workspace-write','danger-full-access'].includes(sandbox)) throw new Error('主人权限配置无效');
   return {
-    owner, blockedUsers, port, sandbox,
+    owner, blockedUsers, port, sandbox, queueLimit: cfg.queueLimit,
     ownerPreset: cfg.ownerPrivatePreset || 'standard',
     ownerAllowed: validId(owner) && !blockedUsers.has(owner) && !blockedPrivate.has(owner),
     groupAllowed: (id: string) => validId(id) && !blockedGroups.has(id) &&

@@ -1,10 +1,10 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { hasCode, isRecord } from './record.js';
-import type { Config } from './config.js';
+import { hasCode, isRecord } from '../record.js';
+import type { Config } from '../config.js';
 import path from 'node:path';
-import { readObject, stateDir, presetFor } from './config.js';
+import { readObject, stateDir, presetFor } from '../config.js';
 
 export const mappingFile = path.join(stateDir, 'text-sessions.json');
 
@@ -14,7 +14,7 @@ export async function readSessions() {
   return mapping.parse(await readObject(mappingFile)).sessions;
 }
 
-export async function openSessions(cfg: Config) {
+export async function createSessionRegistry(cfg: Config) {
   let entries: Awaited<ReturnType<typeof readSessions>>;
   try {
     entries = await readSessions();
@@ -42,17 +42,22 @@ export async function openSessions(cfg: Config) {
     if (entry.preset !== presetFor(key, cfg)) delete entries[key];
   }
   await mkdir(stateDir, {recursive:true});
-  let saving = Promise.resolve();
-  function save() {
-    const data = JSON.stringify({version:1,sessions:entries}, null, 2) + '\n';
-    const next = saving.then(async () => {
-      const temporary = mappingFile + '.' + randomUUID() + '.tmp';
-      await writeFile(temporary, data, {mode:0o600});
-      await rename(temporary, mappingFile);
-    });
-    saving = next.catch(() => {});
-    return next;
+  async function persist(sessions: typeof entries): Promise<void> {
+    const data = JSON.stringify({version: 1, sessions}, null, 2) + '\n';
+    const temporary = mappingFile + '.' + randomUUID() + '.tmp';
+    await writeFile(temporary, data, {mode: 0o600});
+    await rename(temporary, mappingFile);
   }
-  await save();
-  return { entries, save };
+  await persist(entries);
+  return {
+    get(conversationId: string) { return entries[conversationId]; },
+    hasSession(id: string) { return Object.values(entries).some(entry => entry.id === id); },
+    async set(conversationId: string, entry: {id: string; preset: string}) {
+      const updated = {...entries, [conversationId]: entry};
+      await persist(updated);
+      entries = updated;
+    },
+  };
 }
+
+export type SessionRegistry = Awaited<ReturnType<typeof createSessionRegistry>>;

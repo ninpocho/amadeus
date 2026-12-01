@@ -2,6 +2,12 @@
 
 Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。主人私聊可以使用现有 DSH 本机工具并在 QQ 回答提问、批准或拒绝操作。获准的群只在明确 @ 机器人时唤醒，每群独立会话，每次点名可向原群回复一条文本。
 
+## 运行时结构
+
+平台接入（`src/platform/`）连接 SnowLuma 并解析 OneBot 消息。输入处理（`src/input/`）决定消息是否进入会话，并将主人对审批和提问的回答交回当前回合。调度（`src/scheduler/`）为每个会话维护 FIFO 队列。Agent 适配器（`src/agent/`）管理 DSH 会话、事件订阅和回合完成。输出（`src/output/`）负责文本转换、群回复凭据和平台回执。`src/application.ts` 组装各层。
+
+一个桥接实例同时执行一个聊天回合。当前回合结束后优先取主人私聊，其余消息按到达顺序执行。每个会话最多保留 `queueLimit` 条等待消息，默认 20。队列满时淘汰本会话最早的一条。等待队列保存在内存，重启后清空。
+
 ## 安装与启动
 
 1. 准备 Node.js 22.13+、DSH 和已登录的 SnowLuma，打开 OneBot WebSocket 与 HTTP 接口。
@@ -14,7 +20,9 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 
 ## 数据与回滚
 
-桥接写入 `state/text-sessions.json`。首次启动可接回唯一且权限匹配的旧主人会话。旧群的历史留在 DSH，新群会话使用文本专用预设。安装旧版时停止新桥接，恢复原 profile patch、启用原 bundle，使用 Git 版本 `4edabd6` 的代码启动。
+桥接在 `state/text-sessions.json` 保存会话映射，在 `state/active-turn.json` 保存执行中的回合标识。重启时优先等待该回合结束，宿主快照也可确认已知回合的结束状态。如果宿主无法确认上一回合是否执行或已结束，后续消息会继续排队。确认 DSH 中该回合已结束后，可停止桥接，将 `active-turn.json` 移至本机备份目录，再启动桥接。
+
+首次启动可接回唯一且权限匹配的旧主人会话。旧群的历史留在 DSH，新群会话使用文本专用预设。回退到上一个精简版可使用 `38d310e` 重新构建。恢复旧 bundle 时使用 `4edabd6` 和对应的 profile 备份。
 
 ## 验收
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isRecord } from './record.js';
+import { isRecord } from '../record.js';
 
 const question = z.object({
   id: z.string(), question: z.string(), options: z.array(z.object({label: z.string()})).optional(),

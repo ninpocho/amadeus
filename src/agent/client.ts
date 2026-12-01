@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import { isRecord } from './record.js';
-import { polledFrame, sessionFrame, waterfall, type Frame } from './dsh-events.js';
-import { isLoopbackBaseUrl } from './dsh-port.js';
+import { isRecord } from '../record.js';
+import { polledFrame, sessionFrame, waterfall, type Frame } from './events.js';
+import { isLoopbackBaseUrl } from './discovery.js';
 
 const rpcResult = z.object({type: z.literal('server-response'), rpcId: z.string(), result: z.discriminatedUnion('ok', [
   z.object({ok: z.literal(true), value: z.unknown()}),
@@ -22,6 +22,8 @@ function sequence(raw: unknown): number {
   const value = Number(raw.cursor ?? raw.seq ?? raw.sequence ?? raw.eventSeq ?? raw.id);
   return Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
+
+export class UncertainSubmission extends Error {}
 
 export class DshClient {
   private cookie?: Promise<string>;
@@ -60,6 +62,9 @@ export class DshClient {
       headers.set('cookie', await exchange);
       const result = await fetch(new URL(path, this.base), {
         signal: AbortSignal.timeout(15000), ...init, headers, redirect: 'error',
+      }).catch((error: unknown) => {
+        if (path === '/api/session/prompt') throw new UncertainSubmission();
+        throw error;
       });
       if (result.status !== 401 || attempt > 0) return result;
       await result.body?.cancel();
@@ -72,10 +77,17 @@ export class DshClient {
     const request = {type: 'client-request', rpcId, method, payload: {args}};
     const response = await this.request('/api/' + method, {method: 'POST', headers: {'content-type':'application/json'},
       body: JSON.stringify(request, (_key, value: unknown) => typeof value === 'string' ? value.toWellFormed() : value)});
-    if (!response.ok) { await response.body?.cancel(); throw new Error('DSH RPC HTTP ' + response.status); }
-    const envelope = rpcResult.parse(await response.json());
-    if (envelope.rpcId !== rpcId) throw new Error('DSH RPC 回执不匹配');
-    const {result} = envelope;
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (method === 'session/prompt' && response.status >= 500) throw new UncertainSubmission();
+      throw new Error('DSH RPC HTTP ' + response.status);
+    }
+    const envelope = rpcResult.safeParse(await response.json().catch(() => undefined));
+    if (!envelope.success || envelope.data.rpcId !== rpcId) {
+      if (method === 'session/prompt') throw new UncertainSubmission();
+      throw new Error('DSH RPC 回执不匹配');
+    }
+    const {result} = envelope.data;
     if (!result.ok) throw Object.assign(new Error('DSH RPC 请求失败'), {code: result.error.code});
     return result.value;
   }
@@ -100,9 +112,11 @@ export class DshClient {
     }})).sessionId;
   }
 
-  async prompt(sessionId: string, text: string): Promise<string | undefined> {
-    const request = {sessionId, requestId: randomUUID(), mode: 'queue', content: [{type: 'text', text}]};
-    return promptResult.parse(await this.rpc('session/prompt', {request}))?.command?.text;
+  async prompt(sessionId: string, text: string, requestId = randomUUID()): Promise<string | undefined> {
+    const request = {sessionId, requestId, mode: 'queue', content: [{type: 'text', text}]};
+    const result = promptResult.safeParse(await this.rpc('session/prompt', {request}));
+    if (!result.success) throw new UncertainSubmission();
+    return result.data?.command?.text;
   }
 
   async respond(clientId: string, eventId: string, value: unknown): Promise<void> {
