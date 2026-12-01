@@ -10,6 +10,7 @@
  * 运行：node scripts/test-history-catchup.mjs
  */
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import {
   DEFAULT_HISTORY_CATCHUP, buildHistoryCatchupLine, historyWatermark,
@@ -205,7 +206,29 @@ const h2 = await bridgeHarness({
 });
 try {
   h2.setSelfIdentity('卡哇伊的小肥鱼', SELF_ID);
-  const result = await h2.runHistoryCatchUp('test', { force: true });
+  await h2.ensureSession(GROUP);
+  const server = h2.startConsoleServer();
+  let result;
+  try {
+    if (!server.listening) await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}/api/socialV2/history-catchup`;
+    const post = (headers = {}) => fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-console-token': 'fixture-console-token', ...headers },
+      body: JSON.stringify({ force: true }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const denied = await post({ 'x-agent-token': h2.getSocialV2State(GROUP).agentToken });
+    assert.equal(denied.status, 403, '补历史接口不得暴露给 agent token');
+    assert.equal((await denied.json()).code, 'CONSOLE_ONLY');
+    assert.equal(h2.getSocialV2State(GROUP).unread.length, 0, '拒绝的请求不得触发补历史');
+
+    const response = await post();
+    assert.equal(response.status, 200, '控制台可以手动补历史');
+    result = await response.json();
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
   assert.equal(result.incoming, 2);
   assert.equal(result.results.find((item) => item.key === GROUP)?.wakeScheduled, false, '关掉 wake 后不得主动醒');
   assert.equal(h2.getSocialV2State(GROUP).pendingWakeTimer, null);
@@ -220,8 +243,6 @@ assert.match(bridgeSource, /runHistoryCatchUp\('connect'\)/, '连接成功后必
 assert.match(bridgeSource, /setAccountOnline\(event\.status\.online, 'heartbeat'\)/, '心跳 online 边沿必须触发补历史');
 assert.match(bridgeSource, /setAccountOnline\(sub === 'online', 'bot_status'\)/, 'bot_status 上线必须触发补历史');
 assert.match(bridgeSource, /setAccountOnline\(body\.data\.online, 'get_status'\)/, 'get_status 兜底轮询也必须触发补历史');
-assert.match(bridgeSource, /\/api\/socialV2\/history-catchup/, '控制台必须有手动检查接口');
-assert.match(bridgeSource, /adminOnlyV2Paths[\s\S]{0,400}\/api\/socialV2\/history-catchup/, '补历史接口不得暴露给 agent token');
 const example = JSON.parse(fs.readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
 assert.equal(example.socialV2?.history?.enabled, true, 'config.example.json 默认必须勾选打开');
 

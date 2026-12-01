@@ -94,7 +94,7 @@ try {
   assert.equal(overview.status, 200);
   assert.deepEqual(overview.data.platformStart, { qq: false },
     '/overview 的 platformStart 应反映开关');
-  assert.ok(overview.data.launch?.qq && overview.data.launch?.voice, 'overview 必须带统一 launch 状态');
+  assert.ok(overview.data.launch?.qq, 'overview 必须带 QQ 启动状态');
 
   const blocked = await invoke(api, 'POST', '/dsh-surfcore/api/bridge', { action: 'start-qq' });
   assert.equal(blocked.status, 409, 'start-qq 在开关关闭时应拒绝');
@@ -102,7 +102,7 @@ try {
 
   // 新的一键启动：多选 + 每项结构化结果；平台开关关闭时不允许偷偷拉起。
   const selected = await invoke(api, 'POST', '/dsh-surfcore/api/bridge', {
-    action: 'start-selected', components: ['qq'], voicePack: 'voice-local',
+    action: 'start-selected', components: ['qq'],
   });
   assert.equal(selected.status, 200);
   assert.equal(selected.data.ok, false, '平台开关关闭时一键启动不能报成功');
@@ -116,10 +116,10 @@ try {
   assert.ok(empty.data.hint, '空选择必须给下一步');
 
   const stopped = await invoke(api, 'POST', '/dsh-surfcore/api/bridge', {
-    action: 'stop-selected', components: ['qq', 'voice'],
+    action: 'stop-selected', components: ['qq'],
   });
   assert.equal(stopped.status, 200);
-  assert.equal(stopped.data.items?.length, 2, '一键停止要覆盖两项');
+  assert.deepEqual(stopped.data.items?.map(item => item.id), ['qq'], '一键停止返回所选项');
   assert.ok(stopped.data.items.every((x) => x.ok), '未运行的服务停止应幂等成功');
 
   // 一键启动：开关关闭 → 跳过桥接与 SnowLuma，不启动任何进程。

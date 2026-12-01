@@ -797,6 +797,8 @@ voice.enabled 检查（仅这里，底层不查）          src/bridge.js:2323
 
 ### 10.7 怎么验证（只读/离线）
 
+语音功能重构期间，CI 暂停语音专项用例，以及综合套件里的语音检查。以下命令供重新实现后核对。
+
 ```bat
 :: 纯离线，不联网、不发 QQ
 node scripts/test-voice-tts.mjs

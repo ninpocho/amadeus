@@ -29,7 +29,7 @@ test('插件/API/UI：安装包路由、启动停止、云端配置、未安装�
   const client = read('plugins/surfcore/lib/client.js');
   assert.match(client, /function EmbeddingPackPanel/);
   assert.match(client, /Embedding 功能（可选安装）/);
-  assert.match(client, /获取网盘资源（语音、向量记忆模型）/);
+  assert.match(client, /获取网盘资源/);
   assert.match(client, /向量记忆使用说明（人话版）/);
   assert.match(client, /导入文件：/);
   assert.match(client, /下载并安装/);

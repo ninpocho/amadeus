@@ -100,12 +100,12 @@ try {
   assert.equal(before.data.stamps.qq, fileStamp(qqConfigFile));
   assert.equal(before.data.stamps.unified, fileStamp(unifiedFile));
 
-  const changedQq = { ...readJson(qqConfigFile), socialV2: { tools: { sendVoice: true } } };
+  const changedQq = { ...readJson(qqConfigFile), socialV2: { tools: { getRecent: true } } };
   fs.writeFileSync(qqConfigFile, JSON.stringify(changedQq));
   const changedBytes = fs.readFileSync(qqConfigFile);
   const stale = await invoke('POST', '/config', {
     baseStamp: before.data.stamps,
-    qq: { socialV2: { tools: { sendVoice: false } } },
+    qq: { socialV2: { tools: { getRecent: false } } },
   });
   assert.equal(stale.status, 409);
   assert.equal(stale.data.code, 'CONFIG_STALE');
