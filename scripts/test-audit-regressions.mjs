@@ -68,33 +68,57 @@ async function withServer(h, run) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// ── R1. 无令牌智能体调用（owner-private 的发送面） ────────────────────────────
-await test('R1 无令牌智能体调用：owner-private 可发送/探测，v2 面仍拒绝', async () => {
+// ── R1. 主人私聊必须有当前会话令牌 ────────────────────────────
+await test('给主人投递当前令牌，发送绑定会话且绕过群聊开关', async () => {
   const h = await bridgeHarness();
   try {
-    await withServer(h, async (port) => {
-      // 智能体状态探测，必须回最小对象且不含管理字段
-      const status = await call(port, '/api/status', { headers: { 'x-agent-call': '1' } });
-      assert.equal(status.status, 200, '不带会话令牌的状态探测必须放行');
-      assert.equal(status.json.ownerQQ, undefined, '智能体视图不得暴露 ownerQQ');
-      assert.equal(status.json.allowGroups, undefined, '智能体视图不得暴露白名单');
-      assert.equal(status.json.mode, undefined, '通道化后不再暴露进程级模式');
-
-      // owner-private 的私聊发送（管理员私聊）必须可用
-      const sent = await call(port, '/api/send/private', {
-        method: 'POST', headers: { 'x-agent-call': '1' }, body: { userId: '123', message: '你好' }
-      });
-      assert.equal(sent.status, 200, `owner-private 无令牌发送应放行，实际 ${sent.status} ${sent.body}`);
-      assert.equal(sent.json?.sent, 1, '应当真的发出一条');
-      assert.ok(h.calls.http.some((c) => String(c.url).endsWith('/send_private_msg')), '发送应走 OneBot send_private_msg');
-
-      // v2 会话面绝不能因为「无令牌」退化成管理端
-      const v2 = await call(port, '/api/socialV2/state?key=group%3A456', { headers: { 'x-agent-call': '1' } });
-      assert.equal(v2.status, 403, '无令牌智能体调用不得进入 /api/socialV2/*');
-      const v2send = await call(port, '/api/socialV2/send-message', {
-        method: 'POST', headers: { 'x-agent-call': '1' }, body: { key: 'group:456', messages: ['hi'] }
-      });
-      assert.equal(v2send.status, 403, '无令牌智能体调用不得走 v2 发送');
+    const key = 'private:123';
+    const groupKey = 'group:456';
+    const sendPath = '/api/send/private';
+    const body = { userId: '123', message: 'fixture' };
+    await h.deliverPrompt(key, 'private fixture');
+    const ownerToken = h.getSocialV2State(key).agentToken;
+    assert.ok(h.calls.prompts.at(-1).content[0].text.includes(ownerToken));
+    await h.ensureSession(groupKey);
+    const groupToken = h.getSocialV2State(groupKey).agentToken;
+    const orphanToken = h.getSocialV2State('group:789').agentToken;
+    await withServer(h, async port => {
+      for (const token of ['', 'invalid', groupToken, orphanToken]) {
+        const denied = await call(port, sendPath, { method: 'POST',
+          headers: { 'x-agent-call': '1', 'x-agent-token': token }, body });
+        assert.equal(denied.status, 403);
+      }
+      assert.equal((await call(port, sendPath, { method: 'POST', body: { ...body, token: ownerToken } })).status, 403);
+      assert.equal((await call(port, sendPath, { method: 'POST', token: ownerToken, body: { ...body, token: ownerToken } })).status, 400);
+      assert.equal((await call(port, sendPath, { method: 'POST', token: ownerToken, body: { ...body, userId: '999' } })).status, 403);
+      assert.equal((await call(port, '/api/socialV2/state?key=group%3A456', { token: ownerToken })).status, 403);
+      assert.equal(h.calls.http.filter(row => row.url.endsWith('/send_private_msg')).length, 0);
+      h.socialV2.paused = true;
+      h.cfg.socialV2.enabled = false;
+      h.cfg.socialV2.tools.sendPrivate = false;
+      h.cfg.socialV2.tools.getSnapshot = false;
+      assert.equal((await call(port, '/api/socialV2/snapshot?key=private%3A123', { token: ownerToken })).status, 200);
+      const sent = await call(port, sendPath, { method: 'POST', token: ownerToken, body });
+      assert.equal(sent.status, 200);
+      assert.equal(sent.json.sent, 1);
+      assert.equal((await call(port, '/api/socialV2/send-message', {
+        token: groupToken, method: 'POST', body: { key: groupKey, message: 'fixture' },
+      })).status, 403);
+      assert.equal((await call(port, sendPath, { method: 'POST', token: ownerToken,
+        body: { ...body, message: ownerToken },
+      })).status, 403);
+      assert.equal((await h.sendToQQ(key, ownerToken)).ok, false);
+      const reset = await call(port, '/api/session/reset', { method: 'POST', body: { key } });
+      assert.equal(reset.status, 200);
+      await h.deliverPrompt(key, 'fresh fixture', { ownerMessage: true });
+      const nextToken = h.getSocialV2State(key).agentToken;
+      assert.notEqual(nextToken, ownerToken);
+      assert.ok(h.calls.prompts.at(-1).content[0].text.includes(nextToken));
+      assert.equal((await call(port, sendPath, { method: 'POST', token: ownerToken, body })).status, 403);
+      assert.equal((await call(port, sendPath, { method: 'POST', token: nextToken,
+        body: { ...body, message: ownerToken },
+      })).status, 403);
+      assert.equal(h.calls.http.filter(row => row.url.endsWith('/send_private_msg')).length, 1);
     });
   } finally { await h.close(); }
 });
@@ -111,6 +135,7 @@ await test('文本路由绑定目标会话，部分成功按逐条结果结算',
   } });
   try {
     await withServer(h, async port => {
+      await h.ensureSession('group:456');
       const state = h.getSocialV2State('group:456');
       const request = { method: 'POST', token: state.agentToken, headers: { 'x-agent-call': '1' } };
       const denied = await call(port, '/api/send/private', {
@@ -140,6 +165,7 @@ await test('R2 send-burst 失败路径不再抛 ReferenceError，并回滚发送
     }
   });
   try {
+    await h.ensureSession('group:456');
     const st = h.getSocialV2State('group:456');
     const before = st.sendTimes.length;
     await withServer(h, async (port) => {
@@ -268,10 +294,9 @@ await test('R7 未知 preset 名直接被拒（含路径穿越形态）', async 
 await test('旧工具路由已移除', async () => {
   const h = await bridgeHarness();
   try {
-    const st = h.getSocialV2State('group:456');
     await withServer(h, async (port) => {
       const res = await call(port, '/api/socialV2/wake-config', {
-        method: 'POST', token: st.agentToken, body: {
+        method: 'POST', body: {
           key: 'group:456',
           config: { mode: 'diving', infinite: true, triggers: { atMention: true, junkKey: 'x'.repeat(100), another: { nested: true } } }
         }
@@ -289,19 +314,19 @@ await test('R9 memory-update 只编辑已有条目，不写穿 Object.prototype'
     st.memberImpressions['群友A'] = { traits: ['友善'], interactionCount: 1, lastSeenAt: Date.now() };
     await withServer(h, async (port) => {
       const inherited = await call(port, '/api/socialV2/memory-update', {
-        method: 'POST', token: st.agentToken, body: { key: 'group:456', category: 'memberImpression', target: 'toString', newContent: 'hacked' }
+        method: 'POST', body: { key: 'group:456', category: 'memberImpression', target: 'toString', newContent: 'hacked' }
       });
       assert.equal(inherited.status, 404, '继承来的属性名不得被当成已有条目');
       assert.equal(Object.prototype.hasOwnProperty.call(st.memberImpressions, 'toString'), false);
       assert.equal(Object.prototype.toString.traits, undefined, '不得往内置函数对象上写属性');
 
       const unknown = await call(port, '/api/socialV2/memory-update', {
-        method: 'POST', token: st.agentToken, body: { key: 'group:456', category: 'memberImpression', target: '不存在的群友', newContent: 'x' }
+        method: 'POST', body: { key: 'group:456', category: 'memberImpression', target: '不存在的群友', newContent: 'x' }
       });
       assert.equal(unknown.status, 404, '不存在的条目不凭空创建（防止无限塞名字）');
 
       const ok = await call(port, '/api/socialV2/memory-update', {
-        method: 'POST', token: st.agentToken, body: { key: 'group:456', category: 'memberImpression', target: '群友A', newContent: '幽默，爱接梗' }
+        method: 'POST', body: { key: 'group:456', category: 'memberImpression', target: '群友A', newContent: '幽默，爱接梗' }
       });
       assert.equal(ok.status, 200, ok.body);
       // 跨 vm realm 的数组原型不同，deepEqual 会误判；逐元素断言。
@@ -317,6 +342,7 @@ await test('R9 memory-update 只编辑已有条目，不写穿 Object.prototype'
 await test('R10 group:0456 与 group:456 共用同一份 wait 租约', async () => {
   const h = await bridgeHarness({ config: { socialV2: { wait: { minMs: 300, maxMs: 800, defaultQuietMs: 0, minQuietAfterNewMs: 0 } } } });
   try {
+    await h.ensureSession('group:456');
     const token = h.getSocialV2State('group:456').agentToken;
     await withServer(h, async (port) => {
       const firstPending = call(port, '/api/socialV2/wait', {
@@ -350,6 +376,7 @@ await test('R17 wait 积压立即按队头返回一批，剩余消息留队', as
   try {
     const key = 'group:456';
     const st = h.getSocialV2State(key);
+    await h.ensureSession(key);
     const token = st.agentToken;
     const now = Date.now();
     const make = (seq) => ({
@@ -436,12 +463,12 @@ await test('R15 /api/send/* 失败路径不抛作用域错误，并回滚发送�
     }
   });
   try {
-    // owner-private = 管理员私聊通道：这条路径不需要会话令牌（正是旧工具的使用方式）。
+    await h.ensureSession('private:123');
     const st = h.getSocialV2State('private:123');
     const before = st.sendTimes.length;
     await withServer(h, async (port) => {
       const res = await call(port, '/api/send/private', {
-        method: 'POST', headers: { 'x-agent-call': '1' }, body: { userId: '123', message: '你好' }
+        method: 'POST', token: st.agentToken, body: { userId: '123', message: '你好' }
       });
       assert.equal(res.status, 500, `发送失败应回 500，实际 ${res.status} ${res.body}`);
       const err = String(res.json?.error ?? '');
@@ -551,7 +578,10 @@ await test('事件流隔离单群失败，正常关闭与读取中断均清理�
 await test('快照恢复在途 QQ 回合，历史回复不重发', async () => {
   const h = await bridgeHarness();
   try {
-    const sessionId = await h.ensureSession('private:123');
+    const key = 'private:123';
+    const { sessionId } = await h.deliverPrompt(key, 'private fixture');
+    const token = h.getSocialV2State(key).agentToken;
+    assert.ok(h.calls.prompts.at(-1).content[0].text.includes(token));
     const start = turn => ({ type: 'turn/start', data: { turn } });
     const text = (turn, value) => ({ type: 'assistant/message', data: { turn, message: { content: [{ type: 'text', text: value }] } } });
     const end = turn => ({ type: 'turn/end', data: { turn, reason: { kind: 'completed' } } });
@@ -562,6 +592,11 @@ await test('快照恢复在途 QQ 回合，历史回复不重发', async () => {
     await h.handleDshEnvelope(envelope);
     await h.handleDshEnvelope(envelope);
     assert.deepEqual(h.calls.sent.map(item => item.text), ['在途']);
+    for (const event of [start(3), text(3, `会话令牌：\`${token}\``), end(3)]) {
+      await h.handleDshEnvelope({ payload: { type: 'session/event', sessionId, event } });
+    }
+    assert.equal(h.calls.sent.length, 1, '含令牌的自动回复不得发送');
+    assert.equal(h.calls.http.filter(row => row.url.endsWith('/send_private_msg')).length, 1);
   } finally { await h.close(); }
 });
 

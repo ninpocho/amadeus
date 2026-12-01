@@ -19,6 +19,7 @@ async function test(name, run) {
     wait: { minMs: 100, maxMs: 2000, minQuietAfterNewMs: 0 },
     proactive: { enabled: false },
   } } });
+  await h.ensureSession(KEY);
   const st = h.getSocialV2State(KEY);
   const server = h.startConsoleServer();
   if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
@@ -268,8 +269,8 @@ await test('retired API, invalid limits and unauthorized calls cannot drain the 
   for (const limit of [null, '1', 0, -1, 1.5, 101]) {
     assert.equal((await request('unread', { body: { limit } })).status, 400);
   }
-  assert.equal((await request('mark-read', { body: {} })).status, 404);
-  assert.equal((await request('unread')).status, 404);
+  assert.equal((await request('mark-read', { body: {} })).status, 403);
+  assert.equal((await request('unread')).status, 403);
   const otherToken = h.getSocialV2State('private:123').agentToken;
   assert.equal((await request('unread', { body: {}, token: otherToken })).status, 403);
   h.cfg.socialV2.tools.getUnread = false;
@@ -290,6 +291,7 @@ await test('an in-flight wait rechecks token, permissions, and state before cons
     [() => h.socialV2.conversations.delete(KEY), () => {}],
   ];
   for (const [revoke, restore] of cases) {
+    await h.ensureSession(KEY);
     const waiting = request('wait', { token: h.getSocialV2State(KEY).agentToken, body: { purpose: 'reply', timeoutMs: 800, quietMs: 500 } });
     const timer = setTimeout(revoke, 40);
     try {

@@ -170,7 +170,7 @@ test('object-shaped bridge errors are rendered readably, not as [object Object]'
     { ok: false, error: { code: 'send/rejected', message: '消息含敏感信息，已阻止发送' } },
     { status: 200 },
   ));
-  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture' });
+  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture', token: 'fixture-token' });
   assert.equal(result.isError, true);
   const text = String(result.content[0].text);
   assert.ok(!/\[object Object\]/.test(text), `错误文本不得是不可读的对象：${text}`);
@@ -185,7 +185,7 @@ test('a bridge 200 with ok:false is reported to the model as a failure', async (
     { ok: false, error: '消息含敏感信息，已阻止发送' },
     { status: 200 },
   ));
-  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture' });
+  const result = await callTool('qq_send_group_message', { groupId: '456', message: 'fixture', token: 'fixture-token' });
   assert.equal(result.isError, true, 'ok:false 必须作为工具错误返回');
   assert.match(result.content[0].text, /阻止发送/);
 });

@@ -135,24 +135,24 @@ export function openHttpRequest(req, res, port, auth, routes) {
         }
         return;
     }
-    const route = routes.get(req.method + ' ' + url.pathname);
+    const routeKey = req.method + ' ' + url.pathname;
+    const route = routes.get(routeKey);
     const token = req.headers['x-agent-token'];
-    const caller = token ? { kind: 'session', token } :
-        { kind: req.headers['x-agent-call'] === undefined ? 'console' : 'legacy' };
-    if (caller.kind === 'session' && req.headers['x-agent-call'] !== undefined && !auth.isLiveAgentToken(token)) {
-        sendJson({ ok: false, error: '未授权：智能体调用携带的会话令牌无效' }, 403);
-        return;
+    let caller = { kind: 'console' };
+    if (token !== undefined || req.headers['x-agent-call'] !== undefined) {
+        const key = typeof token === 'string' && token ? auth.sessionKeyForToken(token) : undefined;
+        if (typeof token !== 'string' || !key) {
+            sendJson({ ok: false, error: '未授权：请使用当前会话的有效令牌' }, 403);
+            return;
+        }
+        caller = { kind: 'session', token, key };
     }
-    if (route && !route.callers.includes(caller.kind)) {
-        if (caller.kind === 'session' && route.callers.length === 1 && route.callers[0] === 'console') {
+    if (route ? !route.callers.includes(caller.kind)
+        : caller.kind === 'session' && !auth.allowsSessionRoute(routeKey)) {
+        if (caller.kind === 'session') {
             sendJson({ ok: false, code: 'CONSOLE_ONLY', error: '该接口仅控制台可用', hint: '请用设置页/控制台（x-console-token）；AI 请走对应的 v2 工具面' }, 403);
             return;
         }
-        sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
-        return;
-    }
-    if (!route && caller.kind === 'legacy'
-        && !url.pathname.startsWith('/api/send/') && !url.pathname.startsWith('/api/images/')) {
         sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
         return;
     }

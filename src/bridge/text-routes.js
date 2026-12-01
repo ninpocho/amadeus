@@ -1,15 +1,20 @@
-const legacy = ['console', 'session', 'legacy'];
-const session = ['console', 'session'];
 export function createTextRoutes(sendToolText) {
-    function text(tool, callers) {
-        return { callers, handle: async ({ caller, readBody }) => dispatchText(tool, await readBody(), caller, sendToolText) };
+    function text(tool) {
+        return {
+            callers: ['session'],
+            async handle({ caller, readBody }) {
+                if (caller.kind !== 'session')
+                    return { status: 403, body: { ok: false, error: '缺少会话令牌' } };
+                return dispatchText(tool, await readBody(), caller.token, sendToolText);
+            },
+        };
     }
     return new Map([
-        ['POST /api/send/group', text('sendGroup', legacy)],
-        ['POST /api/send/private', text('sendPrivate', legacy)],
-        ['POST /api/send/reply', text('reply', legacy)],
-        ['POST /api/socialV2/send-burst', text('sendBurst', session)],
-        ['POST /api/socialV2/send-message', text('sendMessage', session)],
+        ['POST /api/send/group', text('sendGroup')],
+        ['POST /api/send/private', text('sendPrivate')],
+        ['POST /api/send/reply', text('reply')],
+        ['POST /api/socialV2/send-burst', text('sendBurst')],
+        ['POST /api/socialV2/send-message', text('sendMessage')],
     ]);
 }
 function parseTextRequest(tool, body) {
@@ -33,12 +38,12 @@ function parseTextRequest(tool, body) {
     return { key, social, messages, reply: String(body.replyToMessageId ?? '').trim(),
         at: tool === 'sendBurst' ? '' : String(body.atUserId ?? '').trim() };
 }
-async function dispatchText(tool, body, caller, sendToolText) {
+async function dispatchText(tool, body, token, sendToolText) {
     const command = parseTextRequest(tool, body);
     const { key, messages, social, at, reply } = command;
     const reject = (status, error) => ({ status, body: { ok: false, error } });
-    if (caller.token && body.token && caller.token !== body.token)
-        return reject(403, 'agent token 不一致');
+    if (Object.hasOwn(body, 'token'))
+        return reject(400, '会话令牌只接受 x-agent-token 请求头');
     if (!/^(group|private):[1-9]\d*$/.test(key) || !messages.length)
         return reject(400, '目标或消息无效');
     if (tool === 'sendBurst' && reply)
@@ -49,7 +54,6 @@ async function dispatchText(tool, body, caller, sendToolText) {
         return reject(400, 'replyToMessageId 必须是非零整数');
     if (at && (key.startsWith('private:') || !/^[1-9]\d*$/.test(at)))
         return reject(400, '@ 仅支持群内有效 QQ 号');
-    const token = String((social ? caller.token : caller.token || body.token) ?? '').trim();
     const result = await sendToolText({ ...command, tool, gapMode: body.gapMode, gapMs: body.gapMs, gaps: body.gaps }, token);
     const statuses = { invalid: 400, denied: 403, limited: 429 };
     const status = result.reason ? statuses[result.reason] : result.body.ok ? 200 : result.body.code === 'send.audit' ? 403 : 500;

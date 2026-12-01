@@ -11,6 +11,7 @@ async function fixture(run, cfg = {}) {
     ...cfg,
   } } });
   const key = 'group:456';
+  await h.ensureSession(key);
   const st = h.getSocialV2State(key);
   const server = h.startConsoleServer();
   if (!server.listening) await new Promise(resolve => server.once('listening', resolve));

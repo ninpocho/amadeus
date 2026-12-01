@@ -10,7 +10,7 @@ export function createMessageRoutes(ops) {
                 return error(403, 'agent token 无效');
             if (!ops.isSessionAllowed(key))
                 return error(403, '目标不在当前模式允许范围内');
-            if (!ops.v2ToolEnabled(flag))
+            if (!ops.sessionToolEnabled(key, flag))
                 return error(403, '工具未启用：' + tool);
         }
     }

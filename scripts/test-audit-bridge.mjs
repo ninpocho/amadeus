@@ -381,17 +381,26 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
       request.end(body === undefined ? undefined : JSON.stringify(body));
     });
     const adminOnly = { 'x-console-token': 'fixture-console-token' };
-    const asAgent = { ...adminOnly, 'x-agent-token': 'fixture-agent-token' };
+    h.cfg.socialV2.vision.imageInput = 'true';
+    await h.ensureSession('group:456');
+    await h.ensureSession('private:123');
+    const asAgent = { ...adminOnly, 'x-agent-token': h.getSocialV2State('group:456').agentToken };
+    const asOwnerAgent = { ...adminOnly, 'x-agent-token': h.getSocialV2State('private:123').agentToken };
     const mustDeny = [
       ['GET', '/api/preset/sim-prompt'], ['POST', '/api/preset/sim-prompt'],
       ['GET', '/api/preset/sim-prompt/backups'], ['POST', '/api/preset/sim-prompt/restore'],
       ['GET', '/api/dsh/model'], ['POST', '/api/dsh/model'], ['POST', '/api/dsh/effort'],
       ['GET', '/api/whitelist'], ['POST', '/api/whitelist'], ['POST', '/api/restart'],
       ['POST', '/api/console/token'],
+      ['GET', '/api/socialV2/group-policy'], ['POST', '/api/socialV2/group-policy'],
+      ['POST', '/api/socialV2/limit-mute'], ['POST', '/api/send/voice'],
+      ['POST', '/api/socialV2/forward-media'],
     ];
-    for (const [method, path] of mustDeny) {
-      const res = await call(path, method, asAgent, method === 'POST' ? {} : undefined);
-      assert.equal(res.status, 403, `${method} ${path} 必须对 agent token 拒绝，实际 HTTP ${res.status}`);
+    for (const headers of [asAgent, asOwnerAgent]) {
+      for (const [method, path] of mustDeny) {
+        const res = await call(path, method, headers, method === 'POST' ? {} : undefined);
+        assert.equal(res.status, 403, `${method} ${path} 必须对 agent token 拒绝，实际 HTTP ${res.status}`);
+      }
     }
     // 绕过尝试：路径穿越与重复斜杠在 URL 解析后仍需被拒
     for (const path of ['/api/preset/../preset/sim-prompt', '/api//preset/sim-prompt', '/api/./preset/sim-prompt']) {
@@ -401,10 +410,28 @@ await test('malformed HTTP request targets return 400 without hanging', async (h
     // 允许面：AI 真正需要的只读接口不应被误伤
     const allowed = await call('/api/status', 'GET', asAgent);
     assert.equal(allowed.status, 200, '/api/status 应对 agent token 放行');
+    h.appendSocialV2Message('group:456', 'fixture', '转发', '转发', false, false,
+      'fixture-message', [], '789', ['known-forward']);
+    let upstreamReads = 0;
+    h.bot.raw = async (action, { id }) => {
+      assert.equal(action, 'get_forward_msg');
+      assert.equal(id, 'known-forward');
+      upstreamReads++;
+      return { messages: [{ content: [{ type: 'image', data: { file: 'fixture-forward-image' } }] }] };
+    };
+    const missingForward = await call('/api/socialV2/forward-message?key=group:456&id=other-forward&images=1', 'GET', asAgent);
+    assert.equal(missingForward.status, 404);
+    assert.equal(upstreamReads, 0);
+    const knownForward = await call('/api/socialV2/forward-message?key=group:456&id=known-forward&images=1', 'GET', asAgent);
+    assert.equal(knownForward.status, 200);
+    assert.equal(upstreamReads, 1);
+    const image = JSON.parse(knownForward.body).images[0];
+    assert.ok(image.data, JSON.stringify({ text: image.text, calls: h.calls.images }));
     const fields = ['dshReady', 'roleMode', 'socialV2Paused'];
     for (const headers of [asAgent, { ...adminOnly, 'x-agent-call': '1' }]) {
       const status = await call('/api/status', 'GET', headers);
-      assert.deepEqual(Object.keys(JSON.parse(status.body)).sort(), fields);
+      if (headers === asAgent) assert.deepEqual(Object.keys(JSON.parse(status.body)).sort(), fields);
+      else assert.equal(status.status, 403);
       for (const path of ['/api/sessions', '/api/pending', '/api/session/reset']) {
         const method = path.endsWith('/reset') ? 'POST' : 'GET';
         const denied = await call(path, method, headers, method === 'POST' ? { key: 'private:123' } : undefined);

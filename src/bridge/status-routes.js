@@ -1,7 +1,7 @@
 export function createStatusRoutes(readAgentStatus, readConsoleStatus) {
     return new Map([
         ['GET /api/status', {
-                callers: ['console', 'session', 'legacy'],
+                callers: ['console', 'session'],
                 handle({ caller }) {
                     if (caller.kind === 'console')
                         return { status: 200, body: readConsoleStatus() };

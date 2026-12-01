@@ -8,7 +8,7 @@ type SnapshotOptions = {
 type Operations = {
   agentTokenOk(key: string, token?: string): boolean;
   isSessionAllowed(key: string): boolean;
-  v2ToolEnabled(flag: string): boolean;
+  sessionToolEnabled(key: string, flag: string): boolean;
   readSnapshot(key: string, options: SnapshotOptions): object;
   consumeUnread(key: string, limit?: number): object;
   readRecent(key: string, limit: number, offset: number): object;
@@ -25,7 +25,7 @@ export function createMessageRoutes(ops: Operations) {
     if (caller.kind === 'session') {
       if (!ops.agentTokenOk(key, caller.token)) return error(403, 'agent token 无效');
       if (!ops.isSessionAllowed(key)) return error(403, '目标不在当前模式允许范围内');
-      if (!ops.v2ToolEnabled(flag)) return error(403, '工具未启用：' + tool);
+      if (!ops.sessionToolEnabled(key, flag)) return error(403, '工具未启用：' + tool);
     }
   }
 

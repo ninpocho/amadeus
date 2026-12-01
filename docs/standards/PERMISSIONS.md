@@ -11,7 +11,7 @@
 | QQ 主人 | 入站 `senderId === config.json` 的 `admin.qq` / `ownerQQ` | `src/bridge.js` 入站 `isOwner` |
 | 控制台 | `x-console-token`（timingSafeEqual） | `src/bridge.js` 控制台鉴权 |
 | 设置页 | DSH 会话 Cookie + `connection.requestRejection` | `plugins/surfcore/lib/index.js` |
-| 智能体 | `x-console-token` + `x-agent-call:1` + `x-agent-token`（会话绑定） | `src/bridge.js` 集中关卡 |
+| 智能体 | `x-console-token` + `x-agent-token`（绑定当前会话与目标），MCP 同时发送 `x-agent-call: 1` | `src/bridge/http.ts` 统一鉴权，路由校验目标 |
 
 **原则**：聊天内容、昵称、群名片、模型自称、`[仅主人]` 标记，都**不是**身份凭证。
 

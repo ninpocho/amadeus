@@ -181,6 +181,39 @@ test('MCP validates/forwards queue reads and wait purposes against an isolated l
     assert.deepEqual(waitSchema.properties.purpose.enum, ['messages', 'reply']);
     assert.equal(waitSchema.required.includes('purpose'), false);
     const common = { key: 'group:123', token: 'fixture-token' };
+    const stateSchema = listed.tools.find(tool => tool.name === 'qq_social_state').inputSchema;
+    assert.deepEqual(stateSchema.required, ['key', 'token']);
+    assert.match(stateSchema.properties.key.description, /group:群号.*private:QQ号/);
+    assert.match(stateSchema.properties.token.description, /【会话令牌】/);
+    for (const field of ['key', 'token']) {
+      assert.equal(stateSchema.properties[field].minLength, 1);
+      for (const value of [undefined, '', ' ']) {
+        const before = requests.length;
+        const invalid = await client.callTool({ name: 'qq_social_state', arguments: { ...common, [field]: value } });
+        assert.equal(invalid.isError, true);
+        assert.equal(requests.length, before);
+      }
+    }
+    const state = await client.callTool({ name: 'qq_social_state', arguments: { key: ` ${common.key} `, token: ` ${common.token} ` } });
+    assert.ok(!state.isError);
+    assert.deepEqual(requests.at(-1), {
+      url: '/api/socialV2/state?key=group%3A123', method: 'GET', body: null, token: common.token,
+    });
+    const sessionTools = listed.tools.filter(tool => tool.name !== 'qq_status');
+    assert.ok(sessionTools.every(tool => tool.inputSchema.required.includes('token')));
+    const privateSend = { userId: '123', message: 'fixture' };
+    const beforeSend = requests.length;
+    for (const token of [undefined, '', ' ']) {
+      const denied = await client.callTool({ name: 'qq_send_private_message', arguments: { ...privateSend, token } });
+      assert.equal(denied.isError, true);
+    }
+    assert.equal(requests.length, beforeSend);
+    await client.callTool({ name: 'qq_send_private_message', arguments: { ...privateSend, token: common.token } });
+    assert.deepEqual(requests.at(-1), {
+      url: '/api/send/private', method: 'POST', body: privateSend, token: common.token,
+    });
+    await client.callTool({ name: 'qq_get_forward_msg', arguments: { ...common, id: 'fixture-forward' } });
+    assert.equal(requests.at(-1).url, '/api/socialV2/forward-message?key=group%3A123&id=fixture-forward&images=1');
     const read = await client.callTool({ name: 'qq_get_unread_messages', arguments: common });
     const readText = read.content.find((part) => part.type === 'text').text;
     const data = JSON.parse(readText);

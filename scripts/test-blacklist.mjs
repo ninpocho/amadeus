@@ -236,7 +236,7 @@ await test('白名单写入归一化并立即撤销被移除群的会话权限',
     assert.equal(denied.status, 403);
     assert.equal(denied.body.code, 'CONSOLE_ONLY');
     const badType = await call('POST', '/api/whitelist', {}, { ...agent, 'content-type': 'text/plain' });
-    assert.equal(badType.status, 415);
+    assert.equal(badType.status, 403);
     assert.equal((await call('POST', '/api/whitelist', {}, { 'x-agent-token': '' })).status, 403);
     assert.equal((await call('GET', '/api/whitelist', undefined, { 'x-agent-call': '1' })).status, 403);
 
