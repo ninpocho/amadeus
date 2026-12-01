@@ -1,0 +1,47 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { loadConfig, presetFor } from '../src/config.js';
+import { readSessions } from '../src/sessions.js';
+
+export const name = 'amadeus-session';
+export const inject = ['webServer', 'connection', 'sessions', 'permissionPresets'];
+
+interface Session { header?: {agentPreset?: string} }
+interface Host {
+  webServer: {register(route: {kind: 'exact'; path: string; handler(req: IncomingMessage, res: ServerResponse): Promise<void>}): () => void};
+  connection: {requestRejection(req: IncomingMessage): unknown};
+  sessions: {get(id: string): Session | undefined};
+  permissionPresets: {set(session: Session, sandbox: string): unknown};
+  effect(register: () => () => void): void;
+}
+
+export function apply(ctx: Host): void {
+  const dispose = ctx.webServer.register({
+    kind: 'exact', path: '/amadeus/session',
+    async handler(req, res) {
+      try {
+        const denied = ctx.connection.requestRejection(req);
+        if (denied || req.method !== 'POST' || req.headers.origin ||
+            !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
+          res.writeHead(403).end();
+          return;
+        }
+        const id = req.headers['x-amadeus-session'];
+        if (typeof id !== 'string' || !id) { res.writeHead(400).end(); return; }
+        const cfg = await loadConfig();
+        const sessions = await readSessions();
+        const matches = Object.entries(sessions).filter(([, entry]) => entry.id === id);
+        const session = ctx.sessions.get(id);
+        if (!session || matches.length !== 1) { res.writeHead(409).end(); return; }
+        const [key, entry] = matches[0];
+        if (!presetFor(key, cfg) || entry.preset !== presetFor(key, cfg) || session.header?.agentPreset !== entry.preset) {
+          res.writeHead(403).end(); return;
+        }
+        if (key.startsWith('private:')) await ctx.permissionPresets.set(session, cfg.sandbox);
+        res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({ready:true}));
+      } catch {
+        res.writeHead(503).end();
+      }
+    },
+  });
+  ctx.effect(() => dispose);
+}
