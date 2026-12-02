@@ -12,7 +12,7 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 
 1. 准备 Node.js 22.13+、DSH 和已登录的 SnowLuma，打开 OneBot WebSocket 与 HTTP 接口。
 2. 在仓库根目录运行 `npm ci --include=dev`。安装过程会编译 TypeScript 到 `build/`。首次安装将 `config.example.json` 复制为 `config.json`。升级时沿用原文件。设置 `ownerQQ`、`allow.groups`、SnowLuma 地址与令牌。WS 使用独立令牌时填写 `snowluma.wsToken`。
-3. 停止旧桥接，关闭旧 surfcore 插件的自动启动。使用已有的干净 DSH profile，或先通过 DSH 管理入口停用旧 surfcore bundle，并从该 profile 移除旧的三个 QQ / 搜索 MCP 注册项。保留原配置和聊天记录。
+3. 从旧版迁移时，先停止旧桥接。使用干净的 DSH profile，或在原 profile 中停用旧桥接插件并移除旧的 QQ 和搜索 MCP 注册项。保留原配置和聊天记录。
 4. 运行 `npm run setup:dsh -- desktop`，将 desktop 替换为实际 profile 名。脚本修改该 profile 的 `cordis.patch.yml` 并备份原文件到 `~/.dsh/_backups/amadeus/<profile>/`。本次升级和移动仓库后均需重新注册，使宿主加载 `build/` 中的插件和 MCP 入口，然后重启 DSH。
 5. 提供当前 DSH 签发的启动令牌，桥接按顺序读取 `DSH_LAUNCH_TOKEN`、DSH 地址中的 `token` 查询参数、`dsh.authToken`。运行 `npm start`。地址优先取 `DSH_WEB_URL`，其次取 `dsh.baseUrl`，Windows 可探测运行中的本机 DSH。令牌或配置变更后重启桥接。旧配置的 `consolePort` 仍可指定桥接监听端口。
 
@@ -28,4 +28,8 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 
 用合成账号和临时 profile 验证主人私聊收发、审批、两个群分别 @、未点名及未授权消息丢弃、重启复用会话。群工具只接受一次性凭据和文本，目标由桥接确定。群预设缺失或宿主无法确认会话身份时，桥接报告投递失败。
 
-基于 surfcore，许可证见 [LICENSE](LICENSE)。
+## 许可证与致谢
+
+Amadeus 独立维护，采用 MIT 许可。感谢 Surfcore 提供的实现和经验。 [Surfcore](https://github.com/Mieksido/surfcore) · [MIT 许可与历史版权声明](LICENSE)
+
+DSH、SnowLuma 及 npm 依赖各自适用其许可。Amadeus 使用 Node.js 的 WebSocket 和 HTTP 客户端与独立运行的 SnowLuma 的 OneBot 接口通信。

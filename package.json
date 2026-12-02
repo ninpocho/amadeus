@@ -12,11 +12,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node build/src/bridge.js",
     "setup:dsh": "node build/scripts/setup-dsh.mjs",
-    "postinstall": "npm run build && node build/scripts/patch-snowluma-sdk.mjs"
+    "postinstall": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@snowluma/sdk": "^1.14.20",
     "js-yaml": "^4.3.2",
     "zod": "^4.4.3"
   },

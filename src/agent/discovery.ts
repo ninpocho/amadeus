@@ -1,91 +1,88 @@
-import { execSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { isRecord } from '../record.js';
 
-/** 列出「某个进程在 127.0.0.1 上监听的端口」。 */
-export function listeningLoopbackPorts() {
-  let out = '';
-  try {
-    out = execSync('netstat -ano -p TCP', { encoding: 'utf8', windowsHide: true });
-  } catch {
-    return [];
-  }
-  const rows = [];
-  for (const line of out.split(/\r?\n/)) {
-    if (!line.includes('LISTENING')) continue;
-    const cols = line.trim().split(/\s+/);
-    const local = cols[1] ?? '';
-    const pid = cols[4] ?? '';
-    if (!/^127\.0\.0\.1:\d+$/.test(local)) continue;
-    rows.push({ port: Number(local.split(':').pop()), pid });
-  }
-  return rows;
+const execFileAsync = promisify(execFile);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const DISCOVERY_TIMEOUT_MS = 8_000;
+const PROBE_TIMEOUT_MS = 2_000;
+
+const WINDOWS_LISTENERS = [
+  "$ErrorActionPreference = 'Stop'",
+  "$dshIds = @(Get-Process | Where-Object ProcessName -Match 'dsh|harness' | Select-Object -ExpandProperty Id)",
+  'if ($dshIds.Count -eq 0) { return }',
+  'Get-NetTCPConnection -State Listen | Where-Object {',
+  "  $_.OwningProcess -in $dshIds -and $_.LocalAddress -in @('127.0.0.1', '::1')",
+  "} | ForEach-Object { '{0}|{1}' -f $_.LocalAddress, $_.LocalPort }",
+].join('\n');
+
+function loopbackUrl(value: unknown): URL | undefined {
+  if (typeof value !== 'string') return;
+  const url = URL.parse(value);
+  if (!url || !LOOPBACK_HOSTS.has(url.hostname) || url.username || url.password) return;
+  if (url.protocol === 'http:' || url.protocol === 'https:') return url;
 }
 
-function processNames() {
-  const map = new Map<string,string>();
-  try {
-    const out = execSync('tasklist /fo csv /nh', { encoding: 'utf8', windowsHide: true });
-    for (const line of out.split(/\r?\n/)) {
-      const m = line.match(/^"([^"]+)","(\d+)"/);
-      if (m) map.set(m[2], m[1]);
-    }
-  } catch { /* 拿不到进程名就只按端口探测 */ }
-  return map;
+export function isLoopbackBaseUrl(value: unknown): value is string {
+  return loopbackUrl(value) !== undefined;
 }
 
-/** DSH 的 Web 服务对未鉴权请求返回 401（有时 200），并带自己的响应头。 */
-export async function looksLikeDsh(port: number, timeoutMs = 1500) {
-  return probeDshBaseUrl(`http://127.0.0.1:${port}`, timeoutMs);
-}
-
-/** 枚举本机正在监听的 DSH，返回 `http://127.0.0.1:<port>`；找不到返回 null。 */
-export async function discoverDshBaseUrl() {
+export async function discoverDshBaseUrl(): Promise<string | null> {
   if (process.platform !== 'win32') return null;
-  const names = processNames();
-  const candidates = listeningLoopbackPorts()
-    .filter(({ pid }) => /harness|dsh/i.test(names.get(pid) ?? ''))
-    .map(({ port }) => port)
-    .filter((port, i, all) => all.indexOf(port) === i);
-  for (const port of candidates) {
-    if (await looksLikeDsh(port)) return `http://127.0.0.1:${port}`;
+
+  let stdout: string;
+  try {
+    ({stdout} = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LISTENERS], {
+      windowsHide: true,
+      timeout: DISCOVERY_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+    }));
+  } catch {
+    return null;
+  }
+
+  const candidates = new Set<string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^(127\.0\.0\.1|::1)\|(\d{1,5})$/u.exec(line.trim());
+    if (!match) continue;
+    const [, address, port] = match;
+    const host = address === '::1' ? '[::1]' : address;
+    const url = loopbackUrl('http://' + host + ':' + port);
+    if (url && port !== '0') candidates.add(url.origin);
+  }
+
+  for (const origin of candidates) {
+    if (await probeDshBaseUrl(origin)) return origin;
   }
   return null;
 }
 
-/**
- * 这个地址上是否有一个活着的 DSH。
- *
- * 401 = 教科书式的「DSH 在，但要鉴权」；200 只有 Server 头或 /api/status
- * 的 JSON 形状像 DSH 时才认——否则回环上任何一个别的 Web 服务（开发服务器、
- * 别的控制台）都会被当成 DSH，桥接就会把消息投给错误的目标。
- */
-export async function probeDshBaseUrl(baseUrl: string, timeoutMs = 2000) {
-  const base = String(baseUrl ?? '').trim().replace(/\/+$/, '');
-  if (!base) return false;
-  const probe = async (path: string, readJson = false) => {
-    try {
-      const res = await fetch(`${base}${path}`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
-      if (res.status === 401) { await res.body?.cancel?.(); return true; }
-      if (res.status !== 200) { await res.body?.cancel?.(); return false; }
-      if (readJson) {
-        const body: unknown = await res.json().catch(() => null);
-        const looks = body && typeof body === 'object'
-          && ('modelConnection' in body || 'latestEventCursor' in body || 'sessions' in body);
-        if (looks) return true;
-      } else {
-        const server = String(res.headers.get('server') ?? '');
-        await res.body?.cancel?.();
-        if (/dsh/i.test(server)) return true;
-      }
-    } catch {}
-    return false;
-  };
-  // 桌面内嵌宿主可能没有 `server: dsh` 头，但 /api/status 一定存在；
-  // 先看 API 形状，再看旧版根路径头，避免把「HTTP 通但缺 remote.mux」误报成连不上。
-  if (await probe('/api/status', true)) return true;
-  return probe('/', false);
-}
+export async function probeDshBaseUrl(baseUrl: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+  const url = loopbackUrl(baseUrl);
+  if (!url) return false;
 
-/** 只对回环地址做「端口漂移」兜底；远程 DSH 由用户显式配置，不能被本地探测覆盖。 */
-export function isLoopbackBaseUrl(baseUrl: unknown): baseUrl is string {
-  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(String(baseUrl ?? '').trim());
+  for (const path of ['/api/status', '/']) {
+    try {
+      const response = await fetch(new URL(path, url.origin), {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      try {
+        if (response.status === 401) return true;
+        if (response.status !== 200) continue;
+        if (/\bdsh\b/iu.test(response.headers.get('server') ?? '')) return true;
+        if (path !== '/api/status') continue;
+
+        const status: unknown = await response.json();
+        if (isRecord(status) && ('modelConnection' in status || 'latestEventCursor' in status || 'sessions' in status)) {
+          return true;
+        }
+      } finally {
+        if (!response.bodyUsed) await response.body?.cancel();
+      }
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }

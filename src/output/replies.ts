@@ -2,16 +2,20 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { randomBytes } from 'node:crypto';
 import type { Config } from '../config.js';
 import { isRecord } from '../record.js';
-import { SECRET_TOKEN_RE, SENSITIVE_RE } from '../sensitive.js';
+import { containsSensitiveText } from '../sensitive.js';
 
 export class GroupReplyService {
   readonly server;
   private readonly tickets = new Map<string, {conversationId: string; expiresAt: number}>();
   private readonly secrets: string[];
 
-  constructor(private readonly config: Config, private readonly sendText: (conversationId: string, text: string) => Promise<void>) {
-    this.secrets = [config.snow.accessToken, config.snow.wsToken, config.dsh.authToken].filter(
-      (secret): secret is string => Boolean(secret));
+  constructor(
+    private readonly config: Config,
+    private readonly sendText: (conversationId: string, text: string) => Promise<void>,
+    dshToken: string,
+  ) {
+    const urlToken = URL.parse(config.snow.wsUrl)?.searchParams.get('access_token');
+    this.secrets = [config.snow.accessToken, config.snow.wsToken, urlToken ?? '', config.dsh.authToken ?? '', dshToken];
     this.server = createServer({requestTimeout: 15000}, (request, response) => {
       void this.handle(request, response);
     });
@@ -59,8 +63,7 @@ export class GroupReplyService {
       if (!isRecord(body) || Object.keys(body).length !== 1 || typeof text !== 'string' || !text.trim() || text.length > 500) {
         return reply(400, '仅接受一条 1 到 500 字的文本');
       }
-      if (SENSITIVE_RE.test(text) || text.match(SECRET_TOKEN_RE) ||
-          /ama_[a-f0-9]{48}/i.test(text) || this.secrets.some(secret => secret && text.includes(secret))) {
+      if (containsSensitiveText(text, this.secrets)) {
         return reply(403, '消息含敏感信息');
       }
       if (!this.tickets.delete(ticket) || entry.expiresAt < Date.now()) return reply(403, '授权已失效');

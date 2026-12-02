@@ -1,8 +1,12 @@
-import { SnowLumaWebSocketClient } from '@snowluma/sdk';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Config } from '../config.js';
 import { validId } from '../config.js';
 import type { PlatformMessage, PlatformPort } from '../core/contracts.js';
 import { isRecord } from '../record.js';
+
+const INITIAL_RECONNECT_DELAY_MS = 1_000;
+const MAX_RECONNECT_DELAY_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 10_000;
 
 export function decodeMessage(event: unknown): PlatformMessage | undefined {
   if (!isRecord(event) || event.post_type !== 'message') return;
@@ -28,16 +32,73 @@ export function decodeMessage(event: unknown): PlatformMessage | undefined {
 }
 
 export class OneBotPlatform implements PlatformPort {
+  private connection?: Promise<void>;
+
   constructor(private readonly gateway: Config['snow']) {}
 
   async connect(receive: (message: PlatformMessage) => void): Promise<void> {
-    const client = new SnowLumaWebSocketClient({url: this.gateway.wsUrl, accessToken: this.gateway.wsToken, reconnect: true});
-    client.onMessage((event: unknown) => {
-      const message = decodeMessage(event);
-      if (message) receive(message);
-    });
-    client.on('error', () => console.error('SnowLuma 连接失败'));
-    await client.connect();
+    if (this.connection) return this.connection;
+    const endpoint = new URL(this.gateway.wsUrl);
+    if (!['ws:', 'wss:'].includes(endpoint.protocol) || endpoint.href.includes('#') || endpoint.username || endpoint.password) {
+      throw new Error('SnowLuma WebSocket 地址无效');
+    }
+    if (this.gateway.wsToken && !endpoint.searchParams.has('access_token')) {
+      endpoint.searchParams.set('access_token', this.gateway.wsToken);
+    }
+
+    const ready = Promise.withResolvers<void>();
+    this.connection = ready.promise;
+    void this.followEvents(endpoint, receive, ready);
+    return this.connection;
+  }
+
+  private async followEvents(
+    endpoint: URL,
+    receive: (message: PlatformMessage) => void,
+    ready: PromiseWithResolvers<void>,
+  ): Promise<void> {
+    let reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+    for (;;) {
+      await new Promise<void>(finished => {
+        const socket = new WebSocket(endpoint);
+        socket.binaryType = 'arraybuffer';
+        const receiveFrame = (event: MessageEvent<unknown>) => {
+          const data = event.data instanceof ArrayBuffer ? Buffer.from(event.data).toString('utf8') : event.data;
+          if (typeof data !== 'string') return;
+          let body: unknown;
+          try {
+            body = JSON.parse(data);
+          } catch {
+            return;
+          }
+          const message = decodeMessage(body);
+          if (message) receive(message);
+        };
+        const opened = () => {
+          clearTimeout(deadline);
+          reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+          ready.resolve();
+        };
+        const disconnected = () => {
+          clearTimeout(deadline);
+          socket.removeEventListener('open', opened);
+          socket.removeEventListener('message', receiveFrame);
+          socket.removeEventListener('close', disconnected);
+          socket.removeEventListener('error', disconnected);
+          if (socket.readyState < WebSocket.CLOSING) socket.close();
+          finished();
+        };
+        const deadline = setTimeout(disconnected, CONNECT_TIMEOUT_MS);
+        socket.addEventListener('open', opened, {once: true});
+        socket.addEventListener('message', receiveFrame);
+        socket.addEventListener('close', disconnected, {once: true});
+        socket.addEventListener('error', disconnected, {once: true});
+      });
+      if (reconnectDelay === INITIAL_RECONNECT_DELAY_MS) console.error('SnowLuma 连接中断，正在重连');
+      ready.reject(new Error('SnowLuma WebSocket 尚未就绪'));
+      await sleep(reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY_MS);
+    }
   }
 
   async send(conversationId: string, text: string): Promise<'sent' | 'failed' | 'unknown'> {

@@ -43,7 +43,7 @@ export async function startApplication(): Promise<void> {
   if (!token) throw new Error('DSH_TOKEN_REQUIRED');
   const platform = new OneBotPlatform(config.snow);
   const output = new OutputDispatcher(platform, destination => Boolean(presetFor(destination, config)));
-  const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text));
+  const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text), token);
   const controls = new OwnerInteractions(text => output.sendText('private:' + config.owner, text));
   replies.server.listen(config.port, '127.0.0.1');
   await once(replies.server, 'listening');
