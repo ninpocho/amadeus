@@ -14,7 +14,6 @@ const rpcResult = z.object({type: z.literal('server-response'), rpcId: z.string(
 const presetList = z.object({presets: z.array(z.object({id: z.string()}))});
 const workspace = z.object({workspace: z.object({workspaceId: z.string().min(1)})});
 const session = z.object({sessionId: z.string().min(1)});
-const sessionState = z.object({active: z.boolean(), running: z.boolean()});
 const promptResult = z.object({command: z.object({text: z.string().optional()}).nullish()}).nullish();
 const socketFrame = z.object({type: z.string(), streamId: z.string(), value: z.unknown().optional(), error: z.unknown().optional()});
 const eventPage = z.object({events: z.array(z.unknown()), latest: z.coerce.number().optional(),
@@ -28,7 +27,7 @@ function sequence(raw: unknown): number {
 
 export class UncertainSubmission extends OperationError {}
 export type DshEvent = Frame | {type: 'session/missing'; sessionId: string};
-type RpcMethod = 'agentPresets/list' | 'workspace/create' | 'session/create' | 'session/prompt' | 'session/state' | '$events/result';
+type RpcMethod = 'agentPresets/list' | 'workspace/create' | 'session/create' | 'session/prompt' | '$events/result';
 
 export class DshClient {
   private cookie?: Promise<string>;
@@ -67,8 +66,10 @@ export class DshClient {
     for (let attempt = 0; ; attempt++) {
       const exchange = this.authenticate();
       headers.set('cookie', await exchange);
+      init.signal?.throwIfAborted();
       const result = await fetch(new URL(path, this.base), {
-        signal: AbortSignal.timeout(15000), ...init, headers, redirect: 'error',
+        ...init, signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+        headers, redirect: 'error',
       }).catch((error: unknown) => {
         const reason = failureReason(error, 'network_error');
         if (path === '/api/session/prompt') throw new UncertainSubmission('submit_prompt', reason, {cause: error});
@@ -80,10 +81,10 @@ export class DshClient {
     }
   }
 
-  private async rpc(method: RpcMethod, args: Record<string, unknown>): Promise<unknown> {
+  private async rpc(method: RpcMethod, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const rpcId = randomUUID();
     const request = {type: 'client-request', rpcId, method, payload: {args}};
-    const response = await this.request('/api/' + method, {method: 'POST', headers: {'content-type':'application/json'},
+    const response = await this.request('/api/' + method, {method: 'POST', signal, headers: {'content-type':'application/json'},
       body: JSON.stringify(request, (_key, value: unknown) => typeof value === 'string' ? value.toWellFormed() : value)});
     const ErrorType = method === 'session/prompt' ? UncertainSubmission : OperationError;
     if (!response.ok) {
@@ -103,8 +104,8 @@ export class DshClient {
     return result.value;
   }
 
-  async confirmSession(id: string): Promise<void> {
-    const response = await this.request('/amadeus/session', {method: 'POST', headers: {'x-amadeus-session': id}});
+  async confirmSession(id: string, signal?: AbortSignal): Promise<void> {
+    const response = await this.request('/amadeus/session', {method: 'POST', signal, headers: {'x-amadeus-session': id}});
     if (!response.ok) {
       if (response.status === 404) {
         const failure: unknown = await response.json().catch((cause: unknown) => {
@@ -121,11 +122,6 @@ export class DshClient {
     z.object({ready: z.literal(true)}).parse(await response.json());
   }
 
-  async checkSessionExists(sessionId: string): Promise<void> {
-    const result = sessionState.safeParse(await this.rpc('session/state', {request: {sessionId}}));
-    if (!result.success) throw new OperationError('verify_session', 'invalid_response', {cause: result.error});
-  }
-
   async createSession(cwd: string, preset: string): Promise<string> {
     const {presets} = presetList.parse(await this.rpc('agentPresets/list', {}));
     if (!presets.some(item => item.id === preset)) throw new OperationError('find_session_preset', 'not_found');
@@ -135,9 +131,9 @@ export class DshClient {
     }})).sessionId;
   }
 
-  async prompt(sessionId: string, text: string, requestId = randomUUID()): Promise<string | undefined> {
+  async prompt(sessionId: string, text: string, requestId: string = randomUUID(), signal?: AbortSignal): Promise<string | undefined> {
     const request = {sessionId, requestId, mode: 'queue', content: [{type: 'text', text}]};
-    const result = promptResult.safeParse(await this.rpc('session/prompt', {request}));
+    const result = promptResult.safeParse(await this.rpc('session/prompt', {request}, signal));
     if (!result.success) throw new UncertainSubmission('submit_prompt', 'invalid_response', {cause: result.error});
     return result.data?.command?.text;
   }

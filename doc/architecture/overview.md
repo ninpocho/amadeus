@@ -67,7 +67,7 @@ flowchart LR
 
 输入策略允许主人私聊和获准群的显式点名。主人对当前提问或审批的回答经 `OwnerInteractions` 交回 DSH，绕过聊天队列。队列按会话先进先出，当前回合结束后优先执行等待中的主人私聊。 [输入过滤](../../src/input/normalize.ts) · [主人交互](../../src/input/owner-interactions.ts) · [调度](../../src/scheduler/global.ts)
 
-群工具只接收一次性凭据和文本，桥接根据凭据中绑定的会话确定原群。`DshAgent` 在提交前保存活跃回合。`TurnRecovery` 消化宿主的结束事件和明确的会话缺失信号，确认后清理本地记录并恢复调度。恢复超时和清理失败都通过独立的恢复状态报告给 Desktop。 [群回复端点](../../src/output/replies.ts) · [活跃回合存储](../../src/agent/active-turn.ts) · [回合恢复](../../src/agent/turn-recovery.ts)
+群工具只接收一次性凭据和文本，桥接根据凭据中绑定的会话确定原群。`DshAgent` 暂存尚未确认提交的主人私聊，恢复时先清除记录，再沿用原请求 ID 最多补发一次。补发和在线投递结果未知共用 30 秒等待上限。回合跟踪器按请求 ID 关联 DSH 事件。 [群回复端点](../../src/output/replies.ts) · [活跃回合存储](../../src/agent/active-turn.ts) · [回合协调](../../src/agent/dsh-agent.ts) · [回合跟踪](../../src/agent/events.ts)
 
 ## 直接 I/O 边界
 
@@ -103,4 +103,4 @@ flowchart LR
 
 `events.ts` 通过返回值报告无效输入，WebSocket 的无效帧由 `DshClient` 在连接边界记录。 [事件解析](../../src/agent/events.ts) · [DSH 客户端](../../src/agent/client.ts)
 
-`GlobalScheduler`、`OwnerInteractions`、`DshAgent` 和 `createTurnCollector()` 都持有运行状态。它们可更新自己的队列、回合或交互状态，直接磁盘和网络 I/O 仍由对应适配器执行。`OutputDispatcher` 通过 `PlatformPort` 转交发送请求，群工具守卫由 DSH 注入工具接口完成注册，其判断回调只检查工具名。 [调度](../../src/scheduler/global.ts) · [主人交互](../../src/input/owner-interactions.ts) · [回合协调](../../src/agent/dsh-agent.ts) · [回合收集](../../src/agent/events.ts) · [输出分发](../../src/output/dispatcher.ts) · [工具守卫](../../dsh/guard.mts)
+`GlobalScheduler`、`OwnerInteractions`、`DshAgent` 和 `createTurnTracker()` 都持有运行状态。它们可更新自己的队列、回合或交互状态，直接磁盘和网络 I/O 仍由对应适配器执行。`OutputDispatcher` 通过 `PlatformPort` 转交发送请求，群工具守卫由 DSH 注入工具接口完成注册，其判断回调只检查工具名。 [调度](../../src/scheduler/global.ts) · [主人交互](../../src/input/owner-interactions.ts) · [回合协调](../../src/agent/dsh-agent.ts) · [回合跟踪](../../src/agent/events.ts) · [输出分发](../../src/output/dispatcher.ts) · [工具守卫](../../dsh/guard.mts)

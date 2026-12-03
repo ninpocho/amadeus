@@ -8,7 +8,7 @@ import { failureReason, OperationError } from '../failure.js';
 
 const activeTurn = z.object({
   sessionId: z.string().min(1), conversationId: z.string().min(1), requestId: z.string().uuid(),
-  turn: z.union([z.string(), z.number()]).optional(),
+  retryText: z.string().min(1).optional(),
 });
 export type ActiveTurn = z.infer<typeof activeTurn>;
 const file = path.join(stateDir, 'active-turn.json');
@@ -23,9 +23,10 @@ export async function readActiveTurn(): Promise<ActiveTurn | undefined> {
 export async function saveActiveTurn(turn: ActiveTurn): Promise<void> {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
-    await writeFile(temporary, JSON.stringify(turn), {mode: 0o600});
+    await writeFile(temporary, JSON.stringify(turn), {mode: 0o600, flag: 'wx'});
     await rename(temporary, file);
   } catch (cause) {
+    await rm(temporary, {force: true}).catch(() => {});
     throw new OperationError('save_active_turn', failureReason(cause), {cause});
   }
 }

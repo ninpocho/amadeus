@@ -126,13 +126,9 @@ window.__ModuleLoader__.load({
           h('dd', null, {running: '运行中', starting: '启动中', failed: '启动失败或已退出'}[status.bridge]),
           h('dt', null, 'DSH'),
           h('dd', null, status.dshConnected ? '已连接' : '等待连接'),
-          ...(status.dshRecovery && status.dshRecovery !== 'idle' ? [
+          ...(status.dshRecovery === 'retrying' ? [
             h('dt', null, '回合恢复'),
-            h('dd', null, {
-              waiting: '正在核验上一个回合，消息正在排队',
-              blocked: '旧回合状态未知，消息正在排队',
-              cleanup_failed: '旧回合已确认，正在重试清理本地记录',
-            }[status.dshRecovery]),
+            h('dd', null, '等待重试主人私聊，连接后最多等待 30 秒'),
           ] : []),
           h('dt', null, 'SnowLuma'),
           h('dd', null, gateway),

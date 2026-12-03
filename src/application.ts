@@ -11,7 +11,7 @@ import { OwnerInteractions } from './input/owner-interactions.js';
 import { GlobalScheduler } from './scheduler/global.js';
 import { OutputDispatcher } from './output/dispatcher.js';
 import { GroupReplyService } from './output/replies.js';
-import type { AgentPort, ChatMessage } from './core/contracts.js';
+import type { AgentPort, AgentResult, ChatMessage } from './core/contracts.js';
 import type { RecoveryState } from './agent/turn-recovery.js';
 import { failureReason, OperationError } from './failure.js';
 import { logFailure } from './log.js';
@@ -23,6 +23,11 @@ async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDis
   try {
     result = await agent.run(message, ticket);
   } catch (error) {
+    if (error instanceof OperationError && error.operation === 'wait_for_turn' && error.reason === 'timeout') {
+      logFailure('warn', 'dsh_turn_unconfirmed', 'wait_for_turn', error);
+      if (message.audience === 'owner') await output.sendText(message.conversationId, '本轮尚未收到 DSH 完成确认。');
+      return;
+    }
     logFailure('error', 'agent_delivery_failed', 'run_turn', error);
     await output.sendText(message.conversationId, '本次消息投递失败，请检查桥接与 DSH。');
     return;
@@ -30,9 +35,13 @@ async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDis
     if (ticket) replies.revoke(ticket);
   }
   if (message.audience === 'owner') {
-    if (result.reason === 'error') await output.sendText(message.conversationId, 'DSH 处理本轮消息时出错。');
-    if (result.reason === 'completed' && result.text) await output.sendAgentText(message.conversationId, result.text);
+    await sendOwnerResult(output, message.conversationId, result);
   }
+}
+
+async function sendOwnerResult(output: OutputDispatcher, destination: string, result: AgentResult): Promise<void> {
+  if (result.reason === 'error') await output.sendText(destination, 'DSH 处理本轮消息时出错。');
+  if (result.reason === 'completed' && result.text) await output.sendAgentText(destination, result.text);
 }
 
 export async function startApplication(
@@ -68,7 +77,7 @@ export async function startApplication(
   await agent.start(({connected, recovery}) => {
     scheduler.setAvailable(connected && recovery === 'idle');
     reportConnection('dsh', connected, recovery);
-  });
+  }, (destination, result) => sendOwnerResult(output, destination, result));
   await platform.connect(input => {
     const message = acceptMessage(input, config);
     if (!message || (message.audience === 'owner' && controls.consume(message.text))) return;

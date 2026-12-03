@@ -57,7 +57,7 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
         if (report.service === 'dsh') {
           dshConnected = report.connected;
           const {recovery} = report;
-          if (recovery === 'idle' || recovery === 'waiting' || recovery === 'blocked' || recovery === 'cleanup_failed') {
+          if (recovery === 'idle' || recovery === 'retrying') {
             dshRecovery = recovery;
           }
         }
@@ -67,13 +67,19 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
         bridgeState = 'failed';
         if (!disposed) logFailure('error', 'bridge_process_failed', 'run_bridge_process', error);
       });
-      bridge.on('exit', () => {
-        const alreadyFailed = bridgeState === 'failed';
+      bridge.on('exit', (code, signal) => {
         bridgeState = 'failed';
         dshConnected = false;
         dshRecovery = 'idle';
         oneBotConnected = false;
-        if (!disposed && !alreadyFailed) logEvent('error', 'bridge_process_exited', 'run_bridge_process');
+        if (signal) {
+          logEvent('warn', 'bridge_process_signalled', 'run_bridge_process', undefined, {signal});
+        } else if (code !== 0) {
+          logEvent('error', 'bridge_process_failed', 'run_bridge_process', undefined, {code: code ?? undefined});
+        } else {
+          logEvent(disposed ? 'info' : 'warn', disposed ? 'bridge_stopped_by_desktop' : 'bridge_process_exited',
+            'run_bridge_process', undefined, {code});
+        }
       });
       bridge.send(launchUrl, error => {
         if (error && !disposed) {
