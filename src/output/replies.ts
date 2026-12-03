@@ -37,7 +37,9 @@ export class GroupReplyService {
   }
 
   close(): void {
+    this.tickets.clear();
     this.server.close();
+    this.server.closeAllConnections();
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {

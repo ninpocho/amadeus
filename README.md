@@ -19,6 +19,8 @@ Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 
 
 DSH 的 WebSocket 握手超过 10 秒时，桥接会尝试 HTTP 轮询。Amadeus 设置页会显示当前使用轮询或 DSH 暂不可用。连接恢复后继续处理等待消息。
 
+SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBot 连接状态，OneBot 已连接且 DSH 可以调度时显示「已就绪」。OneBot 连接循环异常退出时，桥接关闭回复端口并退出。
+
 其他 profile 可使用手工入口。在源码目录运行 `npm run build` 和 `npm run setup:dsh -- <profile>`，重启 DSH 后运行 `npm start`。地址优先取 `DSH_WEB_URL`，其次取 `dsh.baseUrl`。令牌按顺序取 `DSH_LAUNCH_TOKEN`、地址中的 `token` 和 `dsh.authToken`。
 
 ### 随 Desktop 启动 SnowLuma

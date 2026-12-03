@@ -6,6 +6,7 @@ import { registerSettings, type SettingsHost } from './settings-api.mjs';
 import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
 import type { DshTransport } from '../src/agent/event-stream.js';
+import type { PlatformStatus } from '../src/core/contracts.js';
 import { logEvent, logFailure } from '../src/log.js';
 
 export const name = 'amadeus-bridge';
@@ -27,11 +28,12 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
     let dshConnected = false;
     let dshTransport: DshTransport | undefined;
     let dshRecovery: RecoveryState = 'idle';
-    let oneBotConnected = false;
+    let oneBot: PlatformStatus = {state: 'connecting'};
+    let bridgeReady = false;
     const startup = createSnowLumaStartup();
     const ready = ctx.get('loader')?.await();
     const unregister = registerSettings(ctx, async () => ({
-      ...await startup.status(), bridge: bridgeState, dshConnected, dshTransport, dshRecovery, oneBotConnected,
+      ...await startup.status(), bridge: bridgeState, ready: bridgeReady, dshConnected, dshTransport, dshRecovery, oneBot,
     }), startup.update, async () => {
       await ready;
       await startup.start();
@@ -55,28 +57,32 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
       child = bridge;
       bridge.on('spawn', () => { bridgeState = 'running'; });
       bridge.on('message', (report: unknown) => {
-        if (!isRecord(report) || typeof report.connected !== 'boolean') return;
-        if (report.service === 'dsh') {
-          dshConnected = report.connected;
-          const {transport} = report;
-          dshTransport = dshConnected && (transport === 'websocket' || transport === 'polling') ? transport : undefined;
-          const {recovery} = report;
-          if (recovery === 'idle' || recovery === 'retrying') {
-            dshRecovery = recovery;
-          }
-        }
-        if (report.service === 'onebot') oneBotConnected = report.connected;
+        if (!isRecord(report) || !isRecord(report.dsh) || !isRecord(report.oneBot) ||
+            typeof report.ready !== 'boolean' || typeof report.dsh.connected !== 'boolean') return;
+        const {connected, transport, recovery} = report.dsh;
+        const {state, retryInMs} = report.oneBot;
+        if (state === 'connecting' || state === 'connected' || state === 'failed' || state === 'stopped') {
+          oneBot = {state};
+        } else if (state === 'retrying' && typeof retryInMs === 'number') {
+          oneBot = {state, retryInMs};
+        } else return;
+        dshConnected = connected;
+        dshTransport = connected && (transport === 'websocket' || transport === 'polling') ? transport : undefined;
+        if (recovery === 'idle' || recovery === 'retrying') dshRecovery = recovery;
+        bridgeReady = report.ready;
       });
       bridge.on('error', error => {
         bridgeState = 'failed';
+        bridgeReady = false;
         if (!disposed) logFailure('error', 'bridge_process_failed', 'run_bridge_process', error);
       });
       bridge.on('exit', (code, signal) => {
         bridgeState = 'failed';
+        bridgeReady = false;
         dshConnected = false;
         dshTransport = undefined;
         dshRecovery = 'idle';
-        oneBotConnected = false;
+        if (oneBot.state !== 'failed') oneBot = {state: 'stopped'};
         if (signal) {
           logEvent('warn', 'bridge_process_signalled', 'run_bridge_process', undefined, {signal});
         } else if (code !== 0) {

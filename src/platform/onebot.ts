@@ -1,11 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Config } from '../config.js';
 import { validId } from '../config.js';
-import type { PlatformMessage, PlatformPort, SendReceipt } from '../core/contracts.js';
+import type { PlatformMessage, PlatformPort, PlatformRun, SendReceipt } from '../core/contracts.js';
 import { isRecord } from '../record.js';
 import { requireOneBotAccount } from './onebot-account.js';
 import { failureReason, httpFailure, OperationError, type FailureReason } from '../failure.js';
-import { logEvent, logFailure } from '../log.js';
+import { logEvent } from '../log.js';
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -35,12 +35,29 @@ export function decodeMessage(event: unknown): PlatformMessage | undefined {
 }
 
 export class OneBotPlatform implements PlatformPort {
-  private connection?: Promise<void>;
+  private running = false;
 
   constructor(private readonly gateway: Config['snow']) {}
 
-  async connect(receive: (message: PlatformMessage) => void, onConnection = (_connected: boolean) => {}): Promise<void> {
-    if (this.connection) return this.connection;
+  async run(options: PlatformRun): Promise<void> {
+    const {report, signal} = options;
+    if (this.running) throw new OperationError('run_onebot_events', 'invalid_state');
+    this.running = true;
+    try {
+      if (!signal.aborted) {
+        report({state: 'connecting'});
+        await this.followEvents(this.eventAddress(), options);
+      }
+    } catch (error) {
+      report({state: 'failed'});
+      throw error;
+    } finally {
+      this.running = false;
+    }
+    report({state: 'stopped'});
+  }
+
+  private eventAddress(): URL {
     const endpoint = URL.parse(this.gateway.wsUrl);
     if (!endpoint || !['ws:', 'wss:'].includes(endpoint.protocol) || endpoint.href.includes('#') ||
         endpoint.username || endpoint.password) {
@@ -50,72 +67,86 @@ export class OneBotPlatform implements PlatformPort {
       endpoint.searchParams.set('access_token', this.gateway.wsToken);
     }
 
-    const ready = Promise.withResolvers<void>();
-    this.connection = ready.promise;
-    void this.followEvents(endpoint, receive, ready, onConnection).catch(error => {
-      logFailure('error', 'onebot_event_loop_failed', 'read_onebot_events', error);
-      ready.resolve();
-    });
-    return this.connection;
+    return endpoint;
   }
 
-  private async followEvents(
-    endpoint: URL,
-    receive: (message: PlatformMessage) => void,
-    ready: PromiseWithResolvers<void>,
-    onConnection: (connected: boolean) => void,
-  ): Promise<void> {
+  private async followEvents(endpoint: URL, options: PlatformRun): Promise<void> {
+    const {report, signal} = options;
     let reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
     let lastFailure: FailureReason | undefined;
-    for (;;) {
-      const reason = await new Promise<FailureReason>(finished => {
-        const socket = new WebSocket(endpoint);
-        socket.binaryType = 'arraybuffer';
-        const receiveFrame = (event: MessageEvent<unknown>) => {
-          const data = event.data instanceof ArrayBuffer ? Buffer.from(event.data).toString('utf8') : event.data;
-          if (typeof data !== 'string') return;
-          let body: unknown;
-          try {
-            body = JSON.parse(data);
-          } catch {
-            return;
-          }
-          const message = decodeMessage(body);
-          if (message && (!this.gateway.bot || message.selfId === this.gateway.bot)) receive(message);
-        };
-        const opened = () => {
-          clearTimeout(deadline);
-          reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
-          if (lastFailure) logEvent('info', 'onebot_reconnected', 'read_onebot_events');
-          lastFailure = undefined;
-          onConnection(true);
-          ready.resolve();
-        };
-        const disconnect = (reason: FailureReason) => {
-          clearTimeout(deadline);
-          socket.removeEventListener('open', opened);
-          socket.removeEventListener('message', receiveFrame);
-          socket.removeEventListener('close', disconnected);
-          socket.removeEventListener('error', disconnected);
-          if (socket.readyState < WebSocket.CLOSING) socket.close();
-          onConnection(false);
-          finished(reason);
-        };
-        const disconnected = (event: Event) => {
-          disconnect(failureReason('error' in event ? event.error : undefined, 'connection_lost'));
-        };
-        const deadline = setTimeout(() => disconnect('timeout'), CONNECT_TIMEOUT_MS);
-        socket.addEventListener('open', opened, {once: true});
-        socket.addEventListener('message', receiveFrame);
-        socket.addEventListener('close', disconnected, {once: true});
-        socket.addEventListener('error', disconnected, {once: true});
+    while (!signal.aborted) {
+      const reason = await this.followConnection(endpoint, options, () => {
+        reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+        if (lastFailure) logEvent('info', 'onebot_reconnected', 'read_onebot_events');
+        lastFailure = undefined;
+        report({state: 'connected'});
       });
+      if (signal.aborted || !reason) return;
       if (reason !== lastFailure) logEvent('warn', 'onebot_disconnected', 'read_onebot_events', reason);
       lastFailure = reason;
-      ready.resolve();
-      await sleep(reconnectDelay);
+      report({state: 'retrying', retryInMs: reconnectDelay});
+      await sleep(reconnectDelay, undefined, {signal}).catch(error => {
+        if (!signal.aborted) throw error;
+      });
       reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY_MS);
     }
+  }
+
+  private followConnection(endpoint: URL, {signal, receive}: PlatformRun,
+    onOpen: () => void): Promise<FailureReason | undefined> {
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(endpoint);
+      socket.binaryType = 'arraybuffer';
+      let ended = false;
+      const finish = (result: {reason?: FailureReason} | {error: unknown}) => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(deadline);
+        signal.removeEventListener('abort', aborted);
+        socket.removeEventListener('open', opened);
+        socket.removeEventListener('message', receiveFrame);
+        try {
+          if (socket.readyState < WebSocket.CLOSING) socket.close();
+        } catch (error) {
+          reject('error' in result ? result.error : error);
+          return;
+        } finally {
+          socket.removeEventListener('close', disconnected);
+          socket.removeEventListener('error', disconnected);
+        }
+        if ('error' in result) reject(result.error);
+        else resolve(result.reason);
+      };
+      const receiveFrame = (event: MessageEvent<unknown>) => {
+        const data = event.data instanceof ArrayBuffer ? Buffer.from(event.data).toString('utf8') : event.data;
+        if (typeof data !== 'string') return;
+        let body: unknown;
+        try { body = JSON.parse(data); }
+        catch { return; }
+        try {
+          const message = decodeMessage(body);
+          if (message && (!this.gateway.bot || message.selfId === this.gateway.bot)) receive(message);
+        } catch (error) {
+          finish({error});
+        }
+      };
+      const opened = () => {
+        clearTimeout(deadline);
+        try { onOpen(); }
+        catch (error) { finish({error}); }
+      };
+      const disconnected = (event: Event) => finish({
+        reason: failureReason('error' in event ? event.error : undefined, 'connection_lost'),
+      });
+      const aborted = () => finish({});
+      const deadline = setTimeout(() => finish({reason: 'timeout'}), CONNECT_TIMEOUT_MS);
+      socket.addEventListener('open', opened, {once: true});
+      socket.addEventListener('message', receiveFrame);
+      socket.addEventListener('close', disconnected, {once: true});
+      socket.addEventListener('error', disconnected, {once: true});
+      signal.addEventListener('abort', aborted, {once: true});
+      if (signal.aborted) aborted();
+    });
   }
 
   async send(conversationId: string, text: string): Promise<SendReceipt> {

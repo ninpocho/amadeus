@@ -37,10 +37,11 @@ export class DshAgent implements AgentPort {
   }
 
   async start(report: (status: DshStatus) => void,
-    deliverRecovered: (destination: string, result: AgentResult) => Promise<void>): Promise<void> {
+    deliverRecovered: (destination: string, result: AgentResult) => Promise<void>, signal: AbortSignal): Promise<void> {
     const record = await readActiveTurn().catch(error => {
       logFailure('error', 'turn_recovery_read_failed', 'read_active_turn', error);
     });
+    signal.throwIfAborted();
     const retry = record?.retryText && this.binding.ownsPrivateSession(record.conversationId, record.sessionId)
       ? {turn: watchTurn(record), text: record.retryText} : undefined;
     if (record && !retry) await discardTurnRecord(record.requestId);
@@ -52,6 +53,7 @@ export class DshAgent implements AgentPort {
       this.active = retry.turn;
       this.events.follow(retry.turn.record.sessionId);
       void ready.promise.then(async () => {
+        if (signal.aborted) return;
         let result: AgentResult;
         try {
           result = await this.execution.retry(retry.turn, retry.text);
@@ -60,7 +62,7 @@ export class DshAgent implements AgentPort {
           recovery = 'idle';
           publish();
         }
-        await deliverRecovered(retry.turn.record.conversationId, result);
+        if (!signal.aborted) await deliverRecovered(retry.turn.record.conversationId, result);
       }).catch(error => logFailure('warn', 'turn_recovery_failed', 'retry_turn', error));
     }
     publish();
@@ -73,7 +75,9 @@ export class DshAgent implements AgentPort {
         this.controls.clear();
       }
       publish();
-    }, () => this.active?.record.sessionId);
+    }, () => this.active?.record.sessionId, signal).catch(error => {
+      logFailure('error', 'dsh_event_loop_failed', 'read_event_stream', error);
+    });
   }
 
   async run(message: ChatMessage, replyTicket?: string): Promise<AgentResult> {

@@ -30,9 +30,9 @@ export class DshEventStream {
   constructor(private readonly base: string, private readonly rpc: DshRpcClient) {}
 
   async listen(handle: (event: DshEvent) => void, report: (transport: DshTransport | undefined) => void,
-    activeSession: () => string | undefined): Promise<void> {
+    activeSession: () => string | undefined, signal: AbortSignal): Promise<void> {
     const loggedFailures = new Set<string>();
-    for (;;) {
+    while (!signal.aborted) {
       let reason: FailureReason = 'connection_lost';
       let operation = 'read_event_stream';
       try {
@@ -42,34 +42,40 @@ export class DshEventStream {
             loggedFailures.clear();
           }
           report(transport);
-        }, activeSession())) {
+        }, activeSession(), signal)) {
+          if (signal.aborted) return;
           handle(frame);
         }
       } catch (error) {
         reason = failureReason(error);
         if (error instanceof OperationError) operation = error.operation;
       }
+      if (signal.aborted) return;
       const failure = operation + '/' + reason;
       if (!loggedFailures.has(failure)) {
         loggedFailures.add(failure);
         logEvent('warn', 'dsh_events_disconnected', operation, reason);
       }
       report(undefined);
-      await sleep(2000);
+      await sleep(2000, undefined, {signal}).catch(error => {
+        if (!signal.aborted) throw error;
+      });
     }
   }
 
   follow(id: string): void { this.desired.add(id); this.subscribe?.(id); }
   forget(id: string): void { this.desired.delete(id); }
 
-  private async *events(onOpen: (transport: DshTransport) => void, recoveringSessionId?: string): AsyncGenerator<DshEvent> {
+  private async *events(onOpen: (transport: DshTransport) => void, recoveringSessionId: string | undefined,
+    signal: AbortSignal): AsyncGenerator<DshEvent> {
     if (Date.now() < this.pollUntil) {
-      try { yield* this.poll(() => onOpen('polling'), recoveringSessionId); }
+      try { yield* this.poll(() => onOpen('polling'), recoveringSessionId, signal); }
       finally { this.pollUntil = 0; }
       return;
     }
     const exchange = this.rpc.authenticate();
     const cookie = await exchange;
+    signal.throwIfAborted();
     const url = new URL('/api/remote.mux', this.base);
     url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
     const Socket = WebSocket as unknown as new(url: URL, init: {headers: {cookie: string}}) => WebSocket;
@@ -181,6 +187,8 @@ export class DshEventStream {
     socket.addEventListener('message', receive);
     socket.addEventListener('error', disconnected);
     socket.addEventListener('close', disconnected);
+    signal.addEventListener('abort', close, {once: true});
+    if (signal.aborted) close();
     try {
       for (;;) {
         const next = inbox.shift();
@@ -193,6 +201,7 @@ export class DshEventStream {
       }
     } finally {
       close();
+      signal.removeEventListener('abort', close);
       this.subscribe = undefined;
       this.rpc.invalidate(exchange);
       for (const timer of timers) clearTimeout(timer);
@@ -207,11 +216,11 @@ export class DshEventStream {
     }
   }
 
-  private async *poll(onOpen: () => void, recoveringSessionId?: string): AsyncGenerator<Frame> {
+  private async *poll(onOpen: () => void, recoveringSessionId: string | undefined, signal: AbortSignal): AsyncGenerator<Frame> {
     let cursor: number | undefined;
     const seen = new Set<string>();
     for (;;) {
-      const response = await this.rpc.request('/api/events' + (cursor === undefined ? '' : '?cursor=' + cursor));
+      const response = await this.rpc.request('/api/events' + (cursor === undefined ? '' : '?cursor=' + cursor), {signal});
       if (!response.ok) {
         await response.body?.cancel();
         throw new OperationError('poll_dsh_events', httpFailure(response.status));
@@ -243,7 +252,7 @@ export class DshEventStream {
         onOpen();
       }
       cursor = high;
-      await sleep(1500);
+      await sleep(1500, undefined, {signal});
     }
   }
 }

@@ -14,8 +14,18 @@ export interface ChatMessage {
 }
 
 export interface PlatformPort {
-  connect(receive: (message: PlatformMessage) => void): Promise<void>;
+  run(options: PlatformRun): Promise<void>;
   send(conversationId: string, text: string): Promise<SendReceipt>;
+}
+
+export type PlatformStatus =
+  | {state: 'connecting' | 'connected' | 'failed' | 'stopped'}
+  | {state: 'retrying'; retryInMs: number};
+
+export interface PlatformRun {
+  receive(message: PlatformMessage): void;
+  report(status: PlatformStatus): void;
+  signal: AbortSignal;
 }
 
 export type SendReceipt = {status: 'sent'} | {status: 'failed' | 'unknown'; error: Error};

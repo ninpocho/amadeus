@@ -105,11 +105,9 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const gateway = status && status.oneBotConnected && status.snowStatus === 'verified'
-        ? 'OneBot 已就绪，机器人账号已确认'
-        : status?.oneBotConnected && status.snowStatus === 'idle'
-          ? 'WebSocket 已连接'
-          : gatewayStatus[status?.snowStatus];
+      const oneBot = status?.oneBot;
+      const gateway = status?.snowStatus === 'verified' && oneBot?.state === 'connected'
+        ? '机器人账号已确认' : gatewayStatus[status?.snowStatus];
       return h('section', null,
         h('h2', null, 'Amadeus'),
         h('label', null,
@@ -123,7 +121,9 @@ window.__ModuleLoader__.load({
         ),
         status ? h('dl', null,
           h('dt', null, '桥接'),
-          h('dd', null, {running: '运行中', starting: '启动中', failed: '启动失败或已退出'}[status.bridge]),
+          h('dd', null, status.ready ? '已就绪' : {
+            running: '运行中，尚未就绪', starting: '启动中', failed: '启动失败或已退出',
+          }[status.bridge]),
           h('dt', null, 'DSH'),
           h('dd', null, status.dshConnected
             ? (status.dshTransport === 'polling' ? '已连接，使用 HTTP 轮询' : '已连接')
@@ -132,6 +132,11 @@ window.__ModuleLoader__.load({
             h('dt', null, '回合恢复'),
             h('dd', null, '等待重试主人私聊，连接后最多等待 30 秒'),
           ] : []),
+          h('dt', null, 'OneBot'),
+          h('dd', null, {
+            connecting: '正在连接', connected: 'WebSocket 已连接', retrying: '连接中断，正在重试',
+            failed: '连接循环异常退出', stopped: '已停止',
+          }[oneBot?.state]),
           h('dt', null, 'SnowLuma'),
           h('dd', null, gateway),
         ) : h('p', {role: 'status'}, '等待 Amadeus 状态'),

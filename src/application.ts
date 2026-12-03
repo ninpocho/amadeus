@@ -3,8 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import { loadConfig, presetFor } from './config.js';
 import { discoverDshBaseUrl, isLoopbackBaseUrl, probeDshBaseUrl } from './agent/discovery.js';
 import { DshClient } from './agent/client.js';
-import { DshAgent, type RecoveryState } from './agent/dsh-agent.js';
-import { DshEventStream, type DshTransport } from './agent/event-stream.js';
+import { DshAgent, type DshStatus } from './agent/dsh-agent.js';
+import { DshEventStream } from './agent/event-stream.js';
 import { DshRpcClient } from './agent/rpc-client.js';
 import { SessionBinding } from './agent/session-binding.js';
 import { createSessionRegistry } from './agent/session-registry.js';
@@ -14,7 +14,7 @@ import { OwnerInteractions } from './input/owner-interactions.js';
 import { GlobalScheduler } from './scheduler/global.js';
 import { OutputDispatcher } from './output/dispatcher.js';
 import { GroupReplyService } from './output/replies.js';
-import type { AgentPort, AgentResult, ChatMessage } from './core/contracts.js';
+import type { AgentPort, AgentResult, ChatMessage, PlatformStatus } from './core/contracts.js';
 import { failureReason, OperationError } from './failure.js';
 import { logFailure } from './log.js';
 
@@ -46,9 +46,16 @@ async function sendOwnerResult(output: OutputDispatcher, destination: string, re
   if (result.reason === 'completed' && result.text) await output.sendAgentText(destination, result.text);
 }
 
+export interface BridgeStatus {
+  ready: boolean;
+  dsh: DshStatus;
+  oneBot: PlatformStatus;
+}
+
 export async function startApplication(
   launchUrl?: string,
-  reportConnection = (_service: 'dsh' | 'onebot', _connected: boolean, _recovery?: RecoveryState, _transport?: DshTransport) => {},
+  reportStatus = (_status: BridgeStatus) => {},
+  shutdown?: AbortSignal,
 ): Promise<void> {
   const config = await loadConfig();
   const explicitAddress = launchUrl ?? process.env.DSH_WEB_URL;
@@ -66,28 +73,55 @@ export async function startApplication(
   const output = new OutputDispatcher(platform, destination => Boolean(presetFor(destination, config)));
   const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text), token);
   const controls = new OwnerInteractions(text => output.sendText('private:' + config.owner, text));
-  replies.server.listen(config.port, '127.0.0.1');
-  await once(replies.server, 'listening').catch((cause: unknown) => {
-    throw new OperationError('listen_group_reply', failureReason(cause), {cause});
-  });
+  const lifetime = new AbortController();
+  const signal = shutdown ? AbortSignal.any([shutdown, lifetime.signal]) : lifetime.signal;
+  let scheduler: GlobalScheduler | undefined;
+  try {
+    signal.throwIfAborted();
+    replies.server.listen({port: config.port, host: '127.0.0.1', signal});
+    await once(replies.server, 'listening', {signal}).catch((cause: unknown) => {
+      throw new OperationError('listen_group_reply', failureReason(cause), {cause});
+    });
 
-  await mkdir(config.cwd, {recursive: true}).catch((cause: unknown) => {
-    throw new OperationError('create_session_directory', failureReason(cause), {cause});
-  });
-  const origin = new URL(address).origin;
-  const rpc = new DshRpcClient(origin, token);
-  const client = new DshClient(rpc);
-  const events = new DshEventStream(origin, rpc);
-  const binding = new SessionBinding(client, events, config, await createSessionRegistry(config));
-  const agent = new DshAgent(client, events, binding, controls);
-  const scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
-  await agent.start(({connected, recovery, transport}) => {
-    scheduler.setAvailable(connected && recovery === 'idle');
-    reportConnection('dsh', connected, recovery, transport);
-  }, (destination, result) => sendOwnerResult(output, destination, result));
-  await platform.connect(input => {
-    const message = acceptMessage(input, config);
-    if (!message || (message.audience === 'owner' && controls.consume(message.text))) return;
-    scheduler.enqueue(message);
-  }, connected => reportConnection('onebot', connected));
+    await mkdir(config.cwd, {recursive: true}).catch((cause: unknown) => {
+      throw new OperationError('create_session_directory', failureReason(cause), {cause});
+    });
+    const origin = new URL(address).origin;
+    const rpc = new DshRpcClient(origin, token);
+    const client = new DshClient(rpc);
+    const events = new DshEventStream(origin, rpc);
+    const binding = new SessionBinding(client, events, config, await createSessionRegistry(config));
+    const agent = new DshAgent(client, events, binding, controls);
+    const queue = scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
+    let dsh: DshStatus = {connected: false, recovery: 'idle'};
+    let oneBot: PlatformStatus = {state: 'connecting'};
+    const publish = () => {
+      const ready = !signal.aborted && dsh.connected && dsh.recovery === 'idle' && oneBot.state === 'connected';
+      reportStatus({ready, dsh, oneBot});
+    };
+    await agent.start(status => {
+      dsh = status;
+      queue.setAvailable(!signal.aborted && dsh.connected && dsh.recovery === 'idle');
+      publish();
+    }, (destination, result) => sendOwnerResult(output, destination, result), signal);
+    await platform.run({
+      receive(input) {
+        const message = acceptMessage(input, config);
+        if (!message || (message.audience === 'owner' && controls.consume(message.text))) return;
+        queue.enqueue(message);
+      },
+      report(status) {
+        oneBot = status;
+        publish();
+      },
+      signal,
+    });
+  } catch (error) {
+    if (!shutdown?.aborted) throw error;
+  } finally {
+    lifetime.abort();
+    scheduler?.setAvailable(false);
+    controls.clear();
+    replies.close();
+  }
 }

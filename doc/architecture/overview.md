@@ -51,6 +51,7 @@ flowchart TD
 ```
 
 - 由 `application.ts` 创建适配器并注入回调。调度器只调用注入的 `run(message)`，输出分发只通过 `PlatformPort.send()` 发送。应用通过 `AgentPort.run()` 执行回合。接入、调度和适配器禁止反向导入应用入口。 [应用组装](../../src/application.ts) · [接口契约](../../src/core/contracts.ts)
+- 应用持有 `PlatformPort.run()` 的运行期，并在退出时停止接收事件、关闭回复监听。`OneBotPlatform` 重试预期的连接故障，其余错误沿调用链交回进程入口。Desktop 通过 IPC 接收 OneBot 状态与桥接就绪状态。 [平台接入](../../src/platform/onebot.ts) · [进程入口](../../src/bridge.ts) · [Desktop 宿主](../../dsh/bridge.mts)
 - `core/contracts.ts` 保持零运行时依赖，只定义跨层消息、端口、回合结果及交互类型。`record.ts` 是共享的纯判断函数，可作为依赖末端。 [接口契约](../../src/core/contracts.ts) · [对象判断](../../src/record.ts)
 - `setup-dsh.mts` 在 DSH profile 注册会话确认插件、群预设及 MCP 工具服务。DSH 客户端通过 `/amadeus/session` 核验会话。DSH 通过标准输入输出调用 MCP 工具，MCP 进程通过 `/reply` 向桥接请求群回复。 [宿主安装](../../scripts/setup-dsh.mts) · [会话确认](../../dsh/session.mts) · [工具守卫](../../dsh/guard.mts) · [MCP 入口](../../src/mcp-snowluma-safe.ts)
 - Desktop 插件管理器加载 bundle 的宿主入口、MCP 与群预设。插件详情和设置页共用同一客户端组件。宿主就绪后，插件用 DSH 的 `connection.authenticatedUrl()` 获取启动地址，通过 IPC 交给桥接。桥接按 DSH 协议交换会话 Cookie，宿主断开 IPC 时退出。配置和状态存放在 `DSH_HOME/amadeus/`。 [Bundle 补丁](../../dsh/cordis.patch.yml) · [宿主入口](../../dsh/plugin.mts) · [设置接口](../../dsh/settings-api.mts)
