@@ -93,11 +93,16 @@ export class DshClient {
   }
 
   async confirmSession(id: string): Promise<void> {
-    const response = await this.request('/amadeus/session', {method: 'POST', headers: {'x-amadeus-session': id},
-      signal: AbortSignal.timeout(5000)});
+    const response = await this.request('/amadeus/session', {method: 'POST', headers: {'x-amadeus-session': id}});
     if (!response.ok) {
-      await response.body?.cancel();
-      if (response.status === 409) await this.rpc('session/projections', {request: {sessionId: id}});
+      if (response.status === 404) {
+        const failure: unknown = await response.json().catch(() => undefined);
+        if (isRecord(failure) && failure.code === 'session/not-found') {
+          throw Object.assign(new Error('DSH 会话不存在'), {code: failure.code});
+        }
+      } else {
+        await response.body?.cancel();
+      }
       throw new Error('DSH 会话权限未就绪');
     }
     z.object({ready: z.literal(true)}).parse(await response.json());

@@ -29,6 +29,8 @@ flowchart TD
     Storage --> Config
     Dispatcher --> Markdown["文本转换 output/markdown.ts"]
     Replies --> Sensitive["敏感文本规则 sensitive.ts"]
+    HostBridge["DSH 启动插件 dsh/bridge.mts"] --> Discovery
+    HostBridge --> Startup["启动设置、状态接口和 SnowLuma 启动适配器"]
     HostSession["DSH 宿主插件 dsh/session.mts"] --> Storage
     HostSession --> Config
     Mcp["MCP 进程 mcp-snowluma-safe.ts"] --> Config
@@ -42,6 +44,7 @@ flowchart TD
 - 由 `application.ts` 创建适配器并注入回调。调度器只调用注入的 `run(message)`，输出分发只通过 `PlatformPort.send()` 发送。应用通过 `AgentPort.run()` 执行回合。接入、调度和适配器禁止反向导入应用入口。 [应用组装](../../src/application.ts) · [接口契约](../../src/core/contracts.ts)
 - `core/contracts.ts` 保持零运行时依赖，只定义跨层消息、端口、回合结果及交互类型。`record.ts` 是共享的纯判断函数，可作为依赖末端。 [接口契约](../../src/core/contracts.ts) · [对象判断](../../src/record.ts)
 - `setup-dsh.mts` 在 DSH profile 注册会话确认插件、群预设及 MCP 工具服务。DSH 客户端通过 `/amadeus/session` 核验会话。DSH 通过标准输入输出调用 MCP 工具，MCP 进程通过 `/reply` 向桥接请求群回复。 [宿主安装](../../scripts/setup-dsh.mts) · [会话确认](../../dsh/session.mts) · [工具守卫](../../dsh/guard.mts) · [MCP 入口](../../src/mcp-snowluma-safe.ts)
+- Desktop profile 注册 Amadeus 设置页和启动插件。宿主就绪后，插件用 DSH 的 `connection.authenticatedUrl()` 获取当前进程签发的启动地址，通过父子进程 IPC 交给桥接。桥接按 DSH 的 HTTP 鉴权协议交换会话 Cookie，宿主断开 IPC 时退出。设置页通过宿主内的鉴权接口读状态、保存开关和重试。SnowLuma 适配器负责启动已安装的进程、定位机器人账号和验证 OneBot。 [启动插件](../../dsh/bridge.mts) · [设置接口](../../dsh/settings-api.mts) · [SnowLuma 启动](../../dsh/snowluma.mts)
 
 ## 消息流向
 
@@ -78,6 +81,9 @@ flowchart LR
 | [OneBot 适配器](../../src/platform/onebot.ts) | 禁止 | 通过 SnowLuma WebSocket 接收消息，通过 OneBot HTTP 发送文本并读取回执 |
 | [DSH 客户端](../../src/agent/client.ts)、[宿主探测](../../src/agent/discovery.ts) | 禁止 | 客户端负责本机 DSH 的鉴权、HTTP RPC、WebSocket 订阅及事件轮询。宿主探测负责回环 HTTP 探测，可调用 Windows 命令枚举端口和进程 |
 | [群回复端点](../../src/output/replies.ts)、[MCP 入口](../../src/mcp-snowluma-safe.ts) | 禁止。MCP 通过配置模块取端口 | 回复端点处理回环 `POST /reply`。MCP 通过标准输入输出接收工具调用，并向该端点发送回环 HTTP 请求 |
+| [Desktop 启动插件](../../dsh/bridge.mts) | 禁止 | 禁止。通过宿主服务取得启动地址，通过父子进程 IPC 交接 |
+| [启动设置](../../dsh/startup-settings.mts)、[设置接口](../../dsh/settings-api.mts) | 启动设置读写本机开关 | 设置接口处理 DSH 同源请求 |
+| [SnowLuma 启动适配器](../../dsh/snowluma.mts) | 校验用户配置的已安装入口 | 调用本机 SnowLuma 控制台和 OneBot 接口，可启动已安装的进程 |
 | [DSH 会话确认插件](../../dsh/session.mts) | 禁止直接读写，通过配置和会话映射模块读取本机数据 | 在 DSH 宿主上注册并响应 `POST /amadeus/session`，通过宿主 API 核验会话及配置主人私聊权限 |
 | [DSH 安装脚本](../../scripts/setup-dsh.mts) | 安装阶段读写选定 profile 的补丁及备份 | 禁止 |
 

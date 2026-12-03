@@ -15,7 +15,7 @@ await stat(path.join(directory, 'package.json'));
 const file = path.join(directory, 'cordis.patch.yml');
 const built = new URL('../', import.meta.url);
 const modulePath = (name: string) => new URL('dsh/' + name, built).href;
-const rows = [
+const rows: {id: string; name: string; config?: Record<string, unknown>}[] = [
   { id:'amadeus-session', name:modulePath('session.mjs') },
   { id:'amadeus-text-tool', name:'@deepseek-ai/dsh-mcp-client', config:{
     serverName:'amadeus', transport:'stdio', command:process.execPath, args:[fileURLToPath(new URL('src/mcp-snowluma-safe.js', built))],
@@ -31,6 +31,10 @@ const rows = [
     ],
   }},
 ];
+if (profile === 'desktop') {
+  rows.push({id: 'amadeus-desktop', name: new URL('../../dsh/settings/index.mjs', import.meta.url).href,
+    config: {node: process.execPath}});
+}
 
 let original = '';
 try { original = await readFile(file, 'utf8'); }
@@ -38,6 +42,7 @@ catch (error) { if (!hasCode(error, 'ENOENT')) throw error; }
 const operations = yaml.load(original) ?? [];
 if (!Array.isArray(operations)) throw new Error('profile patch 应为数组');
 const managedIds = new Set(rows.map(row => row.id));
+if (profile === 'desktop') managedIds.add('amadeus-bridge');
 const keep = [];
 for (const operation of operations as unknown[]) {
   if (!isRecord(operation) || !Array.isArray(operation.insert)) { keep.push(operation); continue; }
@@ -55,4 +60,6 @@ if (original !== content) {
   await writeFile(temp, content, {flag:'wx'});
   await rename(temp, file);
 }
-console.log('已配置当前项目的 QQ 文本预设和工具。请重启 DSH。');
+console.log(profile === 'desktop'
+  ? '已配置 Amadeus。重启 DSH Desktop 后将自动启动桥接。'
+  : '已配置当前项目的 QQ 文本预设和工具。请重启 DSH。');

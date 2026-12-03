@@ -3,13 +3,14 @@ import { loadConfig, presetFor } from '../src/config.js';
 import { readSessions } from '../src/agent/session-registry.js';
 
 export const name = 'amadeus-session';
-export const inject = ['webServer', 'connection', 'sessions', 'permissionPresets'];
+export const inject = ['webServer', 'connection', 'sessions', 'sessionController', 'permissionPresets'];
 
 interface Session { header?: {agentPreset?: string} }
 interface Host {
   webServer: {register(route: {kind: 'exact'; path: string; handler(req: IncomingMessage, res: ServerResponse): Promise<void>}): () => void};
   connection: {requestRejection(req: IncomingMessage): unknown};
   sessions: {get(id: string): Session | undefined};
+  sessionController: {resolveAgent(id: string): Promise<{agent: {session: Session}} | {error: {code: string}}>};
   permissionPresets: {set(session: Session, sandbox: string): unknown};
   effect(register: () => () => void): void;
 }
@@ -30,10 +31,24 @@ export function apply(ctx: Host): void {
         const cfg = await loadConfig();
         const sessions = await readSessions();
         const matches = Object.entries(sessions).filter(([, entry]) => entry.id === id);
-        const session = ctx.sessions.get(id);
-        if (!session || matches.length !== 1) { res.writeHead(409).end(); return; }
+        if (matches.length !== 1) { res.writeHead(409).end(); return; }
         const [key, entry] = matches[0];
-        if (!presetFor(key, cfg) || entry.preset !== presetFor(key, cfg) || session.header?.agentPreset !== entry.preset) {
+        if (entry.preset !== presetFor(key, cfg)) { res.writeHead(403).end(); return; }
+
+        let session = ctx.sessions.get(id);
+        if (!session) {
+          const restored = await ctx.sessionController.resolveAgent(id);
+          if ('error' in restored) {
+            if (restored.error.code === 'session/not-found') {
+              res.writeHead(404, {'content-type':'application/json'}).end(JSON.stringify({code:'session/not-found'}));
+            } else {
+              res.writeHead(503).end();
+            }
+            return;
+          }
+          session = restored.agent.session;
+        }
+        if (session.header?.agentPreset !== entry.preset) {
           res.writeHead(403).end(); return;
         }
         if (key.startsWith('private:')) await ctx.permissionPresets.set(session, cfg.sandbox);

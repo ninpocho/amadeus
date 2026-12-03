@@ -1,0 +1,15 @@
+{
+  "name": "amadeus-desktop",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": ["slots"]
+    }
+  }
+}

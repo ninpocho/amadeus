@@ -3,6 +3,7 @@ import type { Config } from '../config.js';
 import { validId } from '../config.js';
 import type { PlatformMessage, PlatformPort } from '../core/contracts.js';
 import { isRecord } from '../record.js';
+import { getOneBotAccount } from './onebot-account.js';
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -36,7 +37,7 @@ export class OneBotPlatform implements PlatformPort {
 
   constructor(private readonly gateway: Config['snow']) {}
 
-  async connect(receive: (message: PlatformMessage) => void): Promise<void> {
+  async connect(receive: (message: PlatformMessage) => void, onConnection = (_connected: boolean) => {}): Promise<void> {
     if (this.connection) return this.connection;
     const endpoint = new URL(this.gateway.wsUrl);
     if (!['ws:', 'wss:'].includes(endpoint.protocol) || endpoint.href.includes('#') || endpoint.username || endpoint.password) {
@@ -48,7 +49,7 @@ export class OneBotPlatform implements PlatformPort {
 
     const ready = Promise.withResolvers<void>();
     this.connection = ready.promise;
-    void this.followEvents(endpoint, receive, ready);
+    void this.followEvents(endpoint, receive, ready, onConnection);
     return this.connection;
   }
 
@@ -56,6 +57,7 @@ export class OneBotPlatform implements PlatformPort {
     endpoint: URL,
     receive: (message: PlatformMessage) => void,
     ready: PromiseWithResolvers<void>,
+    onConnection: (connected: boolean) => void,
   ): Promise<void> {
     let reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
     for (;;) {
@@ -72,11 +74,12 @@ export class OneBotPlatform implements PlatformPort {
             return;
           }
           const message = decodeMessage(body);
-          if (message) receive(message);
+          if (message && (!this.gateway.bot || message.selfId === this.gateway.bot)) receive(message);
         };
         const opened = () => {
           clearTimeout(deadline);
           reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+          onConnection(true);
           ready.resolve();
         };
         const disconnected = () => {
@@ -86,6 +89,7 @@ export class OneBotPlatform implements PlatformPort {
           socket.removeEventListener('close', disconnected);
           socket.removeEventListener('error', disconnected);
           if (socket.readyState < WebSocket.CLOSING) socket.close();
+          onConnection(false);
           finished();
         };
         const deadline = setTimeout(disconnected, CONNECT_TIMEOUT_MS);
@@ -107,6 +111,7 @@ export class OneBotPlatform implements PlatformPort {
     const id = Number(match[2]);
     const action = match[1] === 'private' ? 'send_private_msg' : 'send_group_msg';
     const destination = match[1] === 'private' ? {user_id: id} : {group_id: id};
+    if (this.gateway.bot && await getOneBotAccount(this.gateway) !== this.gateway.bot) return 'failed';
     try {
       const response = await fetch(this.gateway.httpUrl.replace(/\/+$/, '') + '/' + action, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),

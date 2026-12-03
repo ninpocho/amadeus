@@ -1,0 +1,133 @@
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { z } from 'zod';
+import type { Config } from '../src/config.js';
+import { getOneBotAccount } from '../src/platform/onebot-account.js';
+import { isLoopbackBaseUrl } from '../src/agent/discovery.js';
+
+export type SnowLumaStatus = 'idle' | 'starting' | 'waiting-account' | 'waiting-onebot' | 'verified'
+  | 'configuration' | 'authentication' | 'wrong-account' | 'ambiguous-account' | 'timeout' | 'failed';
+
+const processes = z.object({
+  list: z.array(z.object({
+    pid: z.number().int().positive().max(4194304),
+    uin: z.union([z.string(), z.number()]).nullish(),
+    loggedIn: z.boolean(),
+    status: z.string(),
+    account: z.object({uin: z.union([z.string(), z.number()])}).nullish(),
+  })),
+});
+const login = z.object({
+  success: z.literal(true),
+  token: z.string().min(1),
+  mustChangePassword: z.literal(false),
+});
+
+async function request(origin: string, route: string, signal: AbortSignal, init: RequestInit = {}): Promise<Response> {
+  return fetch(new URL(route, origin), {
+    ...init,
+    redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+  });
+}
+
+async function webUiAvailable(origin: string, signal: AbortSignal): Promise<boolean> {
+  let response: Response;
+  try {
+    response = await request(origin, '/api/ui/public', signal);
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('SnowLuma 控制台不可用');
+  }
+  z.object({appearance: z.object({customCss: z.literal('')})}).parse(await response.json());
+  return true;
+}
+
+async function launch(installDir: string, signal: AbortSignal): Promise<void> {
+  const executable = path.join(installDir, 'node.exe');
+  const entry = path.join(installDir, 'index.mjs');
+  const files = await Promise.all([stat(executable), stat(entry)]);
+  if (!files.every(file => file.isFile())) throw new Error('SnowLuma 启动文件无效');
+  signal.throwIfAborted();
+  const child = spawn(executable, [entry], {
+    cwd: installDir,
+    env: {...process.env, SNOWLUMA_HOOK_AUTOLOAD: '0'},
+    stdio: 'ignore',
+    detached: true,
+    windowsHide: true,
+  });
+  await once(child, 'spawn');
+  child.unref();
+}
+
+export async function startSnowLuma(
+  config: Config,
+  report: (status: SnowLumaStatus) => void,
+  cancellation: AbortSignal,
+): Promise<SnowLumaStatus> {
+  const {bot} = config.snow;
+  const {installDir, webUiUrl, webUiPassword} = config.snowStartup;
+  if (!bot || !isLoopbackBaseUrl(webUiUrl) || !isLoopbackBaseUrl(config.snow.httpUrl)) return 'configuration';
+  const wsUrl = URL.parse(config.snow.wsUrl);
+  if (!wsUrl || !['ws:', 'wss:'].includes(wsUrl.protocol) ||
+      !['127.0.0.1', 'localhost', '[::1]'].includes(wsUrl.hostname)) return 'configuration';
+
+  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(90_000)]);
+  try {
+    const account = await getOneBotAccount(config.snow, signal);
+    if (account) return account === bot ? 'verified' : 'wrong-account';
+    report('starting');
+    if (!await webUiAvailable(webUiUrl, signal)) {
+      if (process.platform !== 'win32' || !path.isAbsolute(installDir)) return 'configuration';
+      await launch(installDir, signal);
+      while (!await webUiAvailable(webUiUrl, signal)) await sleep(1_000, undefined, {signal});
+    }
+    if (!webUiPassword) return 'authentication';
+
+    const response = await request(webUiUrl, '/api/login', signal, {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({password: webUiPassword}),
+    });
+    const credentials = login.safeParse(await response.json());
+    if (!response.ok || !credentials.success) return 'authentication';
+    const headers = {authorization: 'Bearer ' + credentials.data.token};
+    const requested = new Set<number>();
+    for (;;) {
+      const account = await getOneBotAccount(config.snow, signal);
+      if (account) return account === bot ? 'verified' : 'wrong-account';
+
+      const response = await request(webUiUrl, '/api/processes', signal, {headers});
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel();
+        return 'authentication';
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        return 'failed';
+      }
+      const {list} = processes.parse(await response.json());
+      const candidates = list.filter(process => String(process.loggedIn ? process.uin : process.account?.uin) === bot);
+      if (candidates.length > 1) return 'ambiguous-account';
+      const candidate = candidates[0];
+      report(candidate ? 'waiting-onebot' : 'waiting-account');
+      if (candidate && !candidate.loggedIn && !requested.has(candidate.pid) && candidate.status === 'available') {
+        const result = await request(webUiUrl, '/api/processes/' + candidate.pid + '/load', signal, {method: 'POST', headers});
+        const payload = z.object({success: z.literal(true)}).safeParse(await result.json());
+        if (!result.ok || !payload.success) return 'failed';
+        requested.add(candidate.pid);
+      }
+      await sleep(1_500, undefined, {signal});
+    }
+  } catch {
+    if (cancellation.aborted) return 'idle';
+    return signal.aborted ? 'timeout' : 'failed';
+  }
+}

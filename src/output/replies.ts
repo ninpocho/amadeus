@@ -15,7 +15,10 @@ export class GroupReplyService {
     dshToken: string,
   ) {
     const urlToken = URL.parse(config.snow.wsUrl)?.searchParams.get('access_token');
-    this.secrets = [config.snow.accessToken, config.snow.wsToken, urlToken ?? '', config.dsh.authToken ?? '', dshToken];
+    this.secrets = [
+      config.snow.accessToken, config.snow.wsToken, urlToken ?? '', config.dsh.authToken ?? '',
+      config.snowStartup.webUiPassword, dshToken,
+    ];
     this.server = createServer({requestTimeout: 15000}, (request, response) => {
       void this.handle(request, response);
     });

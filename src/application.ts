@@ -32,15 +32,22 @@ async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDis
   }
 }
 
-export async function startApplication(): Promise<void> {
+export async function startApplication(
+  launchUrl?: string,
+  reportConnection = (_service: 'dsh' | 'onebot', _connected: boolean) => {},
+): Promise<void> {
   const config = await loadConfig();
-  let address = process.env.DSH_WEB_URL || config.dsh.baseUrl;
-  const token = process.env.DSH_LAUNCH_TOKEN || (address && new URL(address).searchParams.get('token')) || config.dsh.authToken;
-  if (!process.env.DSH_WEB_URL && (!address || (isLoopbackBaseUrl(address) && !await probeDshBaseUrl(new URL(address).origin)))) {
+  const explicitAddress = launchUrl ?? process.env.DSH_WEB_URL;
+  let address = explicitAddress || config.dsh.baseUrl;
+  const addressToken = address ? URL.parse(address)?.searchParams.get('token') : undefined;
+  const token = launchUrl === undefined
+    ? process.env.DSH_LAUNCH_TOKEN || addressToken || config.dsh.authToken
+    : addressToken;
+  if (!explicitAddress && (!address || (isLoopbackBaseUrl(address) && !await probeDshBaseUrl(new URL(address).origin)))) {
     address = await discoverDshBaseUrl() || address;
   }
   if (!isLoopbackBaseUrl(address)) throw new Error('请设置本机 DSH_WEB_URL');
-  if (!token) throw new Error('DSH_TOKEN_REQUIRED');
+  if (!token) throw new Error(launchUrl === undefined ? 'DSH_TOKEN_REQUIRED' : 'Amadeus 宿主启动地址缺少令牌');
   const platform = new OneBotPlatform(config.snow);
   const output = new OutputDispatcher(platform, destination => Boolean(presetFor(destination, config)));
   const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text), token);
@@ -51,10 +58,13 @@ export async function startApplication(): Promise<void> {
   await mkdir(config.cwd, {recursive: true});
   const agent = new DshAgent(new DshClient(new URL(address).origin, token), config, await createSessionRegistry(config), controls);
   const scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
-  await agent.start(ready => scheduler.setAvailable(ready));
+  await agent.start(ready => {
+    scheduler.setAvailable(ready);
+    reportConnection('dsh', ready);
+  });
   await platform.connect(input => {
     const message = acceptMessage(input, config);
     if (!message || (message.audience === 'owner' && controls.consume(message.text))) return;
     scheduler.enqueue(message);
-  }).catch(() => console.error('等待 SnowLuma 重新连接'));
+  }, connected => reportConnection('onebot', connected)).catch(() => console.error('等待 SnowLuma 重新连接'));
 }

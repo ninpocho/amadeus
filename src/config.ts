@@ -35,7 +35,9 @@ const configSchema = z.object({
   deny: z.object({groups: list, group: list, private: list, users: list}).optional(),
   dsh: z.object({baseUrl: z.string().optional(), authToken: z.string().optional()}).optional(),
   snowluma: z.object({wsUrl: z.string().optional(), httpUrl: z.string().optional(),
-    accessToken: z.string().optional(), wsToken: z.string().optional()}).optional(),
+    accessToken: z.string().optional(), wsToken: z.string().optional(), botQQ: id.nullish(),
+    installDir: z.string().optional(), webUiUrl: z.string().optional(), webUiPassword: z.string().optional(),
+  }).optional(),
 });
 
 export type Config = Awaited<ReturnType<typeof loadConfig>>;
@@ -49,6 +51,8 @@ export async function loadConfig() {
   const blockedUsers = ids(cfg.deny?.users);
   const blockedPrivate = ids(cfg.deny?.private);
   const owner = String(cfg.ownerQQ ?? '');
+  const bot = String(cfg.snowluma?.botQQ ?? '');
+  if (bot && (!validId(bot) || bot === owner)) throw new Error('snowluma.botQQ 无效或与主人账号相同');
   const sandbox = cfg.ownerPrivateSandbox || 'danger-full-access';
   if (!['read-only','workspace-write','danger-full-access'].includes(sandbox)) throw new Error('主人权限配置无效');
   return {
@@ -60,10 +64,16 @@ export async function loadConfig() {
     cwd: path.resolve(root, cfg.sessionCwd || 'state/agents'),
     dsh: cfg.dsh ?? {},
     snow: {
+      bot,
       wsUrl: cfg.snowluma?.wsUrl || 'ws://127.0.0.1:3001',
       httpUrl: cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000',
       accessToken: cfg.snowluma?.accessToken || '',
       wsToken: cfg.snowluma?.wsToken ?? cfg.snowluma?.accessToken ?? '',
+    },
+    snowStartup: {
+      installDir: cfg.snowluma?.installDir ?? '',
+      webUiUrl: cfg.snowluma?.webUiUrl || 'http://127.0.0.1:5099',
+      webUiPassword: cfg.snowluma?.webUiPassword ?? '',
     },
   };
 }
