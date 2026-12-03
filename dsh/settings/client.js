@@ -125,7 +125,9 @@ window.__ModuleLoader__.load({
           h('dt', null, '桥接'),
           h('dd', null, {running: '运行中', starting: '启动中', failed: '启动失败或已退出'}[status.bridge]),
           h('dt', null, 'DSH'),
-          h('dd', null, status.dshConnected ? '已连接' : '等待连接'),
+          h('dd', null, status.dshConnected
+            ? (status.dshTransport === 'polling' ? '已连接，使用 HTTP 轮询' : '已连接')
+            : (status.bridge === 'running' ? 'DSH 暂不可用，消息正在排队' : '等待连接')),
           ...(status.dshRecovery === 'retrying' ? [
             h('dt', null, '回合恢复'),
             h('dd', null, '等待重试主人私聊，连接后最多等待 30 秒'),

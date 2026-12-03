@@ -10,6 +10,8 @@ import type { DshRpcClient } from './rpc-client.js';
 const socketFrame = z.object({type: z.string(), streamId: z.string(), value: z.unknown().optional(), error: z.unknown().optional()});
 const eventPage = z.object({events: z.array(z.unknown()), latest: z.coerce.number().optional(),
   cursor: z.coerce.number().optional(), nextCursor: z.coerce.number().optional()});
+const HANDSHAKE_TIMEOUT_MS = 10_000;
+const POLL_FALLBACK_WINDOW_MS = 60_000;
 
 function sequence(raw: unknown): number {
   if (!isRecord(raw)) return 0;
@@ -18,6 +20,7 @@ function sequence(raw: unknown): number {
 }
 
 export type DshEvent = Frame | {type: 'session/missing'; sessionId: string};
+export type DshTransport = 'websocket' | 'polling';
 
 export class DshEventStream {
   private readonly desired = new Set<string>();
@@ -26,17 +29,19 @@ export class DshEventStream {
 
   constructor(private readonly base: string, private readonly rpc: DshRpcClient) {}
 
-  async listen(handle: (event: DshEvent) => void, report: (connected: boolean) => void,
+  async listen(handle: (event: DshEvent) => void, report: (transport: DshTransport | undefined) => void,
     activeSession: () => string | undefined): Promise<void> {
-    let lastFailure: FailureReason | undefined;
+    const loggedFailures = new Set<string>();
     for (;;) {
       let reason: FailureReason = 'connection_lost';
       let operation = 'read_event_stream';
       try {
-        for await (const frame of this.events(() => {
-          if (lastFailure) logEvent('info', 'dsh_events_reconnected', 'read_event_stream');
-          lastFailure = undefined;
-          report(true);
+        for await (const frame of this.events(transport => {
+          if (loggedFailures.size) {
+            logEvent('info', 'dsh_events_reconnected', transport === 'polling' ? 'poll_dsh_events' : 'read_event_stream');
+            loggedFailures.clear();
+          }
+          report(transport);
         }, activeSession())) {
           handle(frame);
         }
@@ -44,9 +49,12 @@ export class DshEventStream {
         reason = failureReason(error);
         if (error instanceof OperationError) operation = error.operation;
       }
-      if (reason !== lastFailure) logEvent('warn', 'dsh_events_disconnected', operation, reason);
-      lastFailure = reason;
-      report(false);
+      const failure = operation + '/' + reason;
+      if (!loggedFailures.has(failure)) {
+        loggedFailures.add(failure);
+        logEvent('warn', 'dsh_events_disconnected', operation, reason);
+      }
+      report(undefined);
       await sleep(2000);
     }
   }
@@ -54,9 +62,9 @@ export class DshEventStream {
   follow(id: string): void { this.desired.add(id); this.subscribe?.(id); }
   forget(id: string): void { this.desired.delete(id); }
 
-  private async *events(onOpen: () => void, recoveringSessionId?: string): AsyncGenerator<DshEvent> {
+  private async *events(onOpen: (transport: DshTransport) => void, recoveringSessionId?: string): AsyncGenerator<DshEvent> {
     if (Date.now() < this.pollUntil) {
-      try { yield* this.poll(onOpen, recoveringSessionId); }
+      try { yield* this.poll(() => onOpen('polling'), recoveringSessionId); }
       finally { this.pollUntil = 0; }
       return;
     }
@@ -76,7 +84,18 @@ export class DshEventStream {
     let reportedBadFrame = false;
     let clientId = '';
     const eventStreamId = randomUUID();
-    const close = () => { ended = true; wake?.(); };
+    const close = () => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(handshakeDeadline);
+      wake?.();
+    };
+    const handshakeDeadline = setTimeout(() => {
+      if (opened || ended) return;
+      this.pollUntil = Date.now() + POLL_FALLBACK_WINDOW_MS;
+      streamFailure = new OperationError('connect_dsh_websocket', 'timeout');
+      close();
+    }, HANDSHAKE_TIMEOUT_MS);
     const reportBadFrame = () => {
       if (reportedBadFrame) return;
       reportedBadFrame = true;
@@ -100,13 +119,15 @@ export class DshEventStream {
     const open = () => {
       if (ended) return;
       opened = true;
+      clearTimeout(handshakeDeadline);
       this.subscribe = subscribe;
       for (const id of this.desired) subscribe(id);
       openStream(eventStreamId, '$events', {});
-      if (!ended) onOpen();
+      if (!ended) onOpen('websocket');
     };
     const disconnected = (event: Event) => {
-      if (!opened) this.pollUntil = Date.now() + 60000;
+      if (ended) return;
+      if (!opened) this.pollUntil = Date.now() + POLL_FALLBACK_WINDOW_MS;
       if (!streamFailure && event.type === 'error') {
         const cause: unknown = 'error' in event ? event.error : undefined;
         streamFailure = new OperationError('read_event_stream', failureReason(cause, 'connection_lost'), {cause});
@@ -171,15 +192,18 @@ export class DshEventStream {
         else await new Promise<void>(resolve => { wake = resolve; });
       }
     } finally {
-      ended = true;
+      close();
       this.subscribe = undefined;
       this.rpc.invalidate(exchange);
       for (const timer of timers) clearTimeout(timer);
       socket.removeEventListener('open', open);
       socket.removeEventListener('message', receive);
-      socket.removeEventListener('error', disconnected);
-      socket.removeEventListener('close', disconnected);
-      socket.close();
+      try {
+        if (socket.readyState < WebSocket.CLOSING) socket.close();
+      } finally {
+        socket.removeEventListener('error', disconnected);
+        socket.removeEventListener('close', disconnected);
+      }
     }
   }
 

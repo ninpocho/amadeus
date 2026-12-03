@@ -5,6 +5,7 @@ import { isRecord } from '../src/record.js';
 import { registerSettings, type SettingsHost } from './settings-api.mjs';
 import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
+import type { DshTransport } from '../src/agent/event-stream.js';
 import { logEvent, logFailure } from '../src/log.js';
 
 export const name = 'amadeus-bridge';
@@ -24,12 +25,13 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
     let child: ChildProcess | undefined;
     let bridgeState: 'starting' | 'running' | 'failed' = 'starting';
     let dshConnected = false;
+    let dshTransport: DshTransport | undefined;
     let dshRecovery: RecoveryState = 'idle';
     let oneBotConnected = false;
     const startup = createSnowLumaStartup();
     const ready = ctx.get('loader')?.await();
     const unregister = registerSettings(ctx, async () => ({
-      ...await startup.status(), bridge: bridgeState, dshConnected, dshRecovery, oneBotConnected,
+      ...await startup.status(), bridge: bridgeState, dshConnected, dshTransport, dshRecovery, oneBotConnected,
     }), startup.update, async () => {
       await ready;
       await startup.start();
@@ -56,6 +58,8 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
         if (!isRecord(report) || typeof report.connected !== 'boolean') return;
         if (report.service === 'dsh') {
           dshConnected = report.connected;
+          const {transport} = report;
+          dshTransport = dshConnected && (transport === 'websocket' || transport === 'polling') ? transport : undefined;
           const {recovery} = report;
           if (recovery === 'idle' || recovery === 'retrying') {
             dshRecovery = recovery;
@@ -70,6 +74,7 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
       bridge.on('exit', (code, signal) => {
         bridgeState = 'failed';
         dshConnected = false;
+        dshTransport = undefined;
         dshRecovery = 'idle';
         oneBotConnected = false;
         if (signal) {

@@ -9,8 +9,8 @@ async function start(): Promise<void> {
   process.once('disconnect', () => process.exit(0));
   const launchUrl: unknown = await new Promise(resolve => process.once('message', resolve));
   if (typeof launchUrl !== 'string' || !launchUrl) throw new OperationError('read_launch_url', 'invalid_config');
-  await startApplication(launchUrl, (service, connected, recovery) => {
-    if (process.connected) process.send?.({service, connected, recovery}, () => {});
+  await startApplication(launchUrl, (service, connected, recovery, transport) => {
+    if (process.connected) process.send?.({service, connected, recovery, transport}, () => {});
   });
 }
 

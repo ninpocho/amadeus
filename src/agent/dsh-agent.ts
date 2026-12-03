@@ -3,7 +3,7 @@ import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
 import { readActiveTurn } from './active-turn.js';
 import type { DshClient } from './client.js';
-import type { DshEvent, DshEventStream } from './event-stream.js';
+import type { DshEvent, DshEventStream, DshTransport } from './event-stream.js';
 import type { Interaction } from './events.js';
 import { ownerRequest } from './interaction.js';
 import type { SessionBinding } from './session-binding.js';
@@ -13,6 +13,7 @@ export type RecoveryState = 'idle' | 'retrying';
 
 export interface DshStatus {
   connected: boolean;
+  transport?: DshTransport;
   recovery: RecoveryState;
 }
 
@@ -44,9 +45,9 @@ export class DshAgent implements AgentPort {
       ? {turn: watchTurn(record), text: record.retryText} : undefined;
     if (record && !retry) await discardTurnRecord(record.requestId);
     let recovery: RecoveryState = retry ? 'retrying' : 'idle';
-    let connected = false;
+    let transport: DshTransport | undefined;
     const ready = Promise.withResolvers<void>();
-    const publish = () => report({connected, recovery});
+    const publish = () => report({connected: transport !== undefined, transport, recovery});
     if (retry) {
       this.active = retry.turn;
       this.events.follow(retry.turn.record.sessionId);
@@ -63,9 +64,9 @@ export class DshAgent implements AgentPort {
       }).catch(error => logFailure('warn', 'turn_recovery_failed', 'retry_turn', error));
     }
     publish();
-    void this.events.listen(frame => this.handle(frame), available => {
-      connected = available;
-      if (available) ready.resolve();
+    void this.events.listen(frame => this.handle(frame), connectedTransport => {
+      transport = connectedTransport;
+      if (transport) ready.resolve();
       else {
         this.interactionConnection.abort();
         this.interactionConnection = new AbortController();

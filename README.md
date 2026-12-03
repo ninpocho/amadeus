@@ -17,6 +17,8 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 
 Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。旧配置的 `consolePort` 仍可指定桥接监听端口。
 
+DSH 的 WebSocket 握手超过 10 秒时，桥接会尝试 HTTP 轮询。Amadeus 设置页会显示当前使用轮询或 DSH 暂不可用。连接恢复后继续处理等待消息。
+
 其他 profile 可使用手工入口。在源码目录运行 `npm run build` 和 `npm run setup:dsh -- <profile>`，重启 DSH 后运行 `npm start`。地址优先取 `DSH_WEB_URL`，其次取 `dsh.baseUrl`。令牌按顺序取 `DSH_LAUNCH_TOKEN`、地址中的 `token` 和 `dsh.authToken`。
 
 ### 随 Desktop 启动 SnowLuma

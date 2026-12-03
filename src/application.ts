@@ -4,7 +4,7 @@ import { loadConfig, presetFor } from './config.js';
 import { discoverDshBaseUrl, isLoopbackBaseUrl, probeDshBaseUrl } from './agent/discovery.js';
 import { DshClient } from './agent/client.js';
 import { DshAgent, type RecoveryState } from './agent/dsh-agent.js';
-import { DshEventStream } from './agent/event-stream.js';
+import { DshEventStream, type DshTransport } from './agent/event-stream.js';
 import { DshRpcClient } from './agent/rpc-client.js';
 import { SessionBinding } from './agent/session-binding.js';
 import { createSessionRegistry } from './agent/session-registry.js';
@@ -48,7 +48,7 @@ async function sendOwnerResult(output: OutputDispatcher, destination: string, re
 
 export async function startApplication(
   launchUrl?: string,
-  reportConnection = (_service: 'dsh' | 'onebot', _connected: boolean, _recovery?: RecoveryState) => {},
+  reportConnection = (_service: 'dsh' | 'onebot', _connected: boolean, _recovery?: RecoveryState, _transport?: DshTransport) => {},
 ): Promise<void> {
   const config = await loadConfig();
   const explicitAddress = launchUrl ?? process.env.DSH_WEB_URL;
@@ -81,9 +81,9 @@ export async function startApplication(
   const binding = new SessionBinding(client, events, config, await createSessionRegistry(config));
   const agent = new DshAgent(client, events, binding, controls);
   const scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
-  await agent.start(({connected, recovery}) => {
+  await agent.start(({connected, recovery, transport}) => {
     scheduler.setAvailable(connected && recovery === 'idle');
-    reportConnection('dsh', connected, recovery);
+    reportConnection('dsh', connected, recovery, transport);
   }, (destination, result) => sendOwnerResult(output, destination, result));
   await platform.connect(input => {
     const message = acceptMessage(input, config);
