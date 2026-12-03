@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { isRecord } from './record.js';
+import { isRecord, validId } from './record.js';
 import { failureReason, OperationError } from './failure.js';
 import path from 'node:path';
 
@@ -29,9 +29,7 @@ function ids(list: unknown): Set<string> {
   return new Set(list.map(String));
 }
 
-export function validId(id: unknown): boolean {
-  return (typeof id === 'string' || typeof id === 'number') && /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id));
-}
+export { validId } from './record.js';
 
 const id = z.union([z.string(), z.number()]);
 const list = z.array(id).optional();

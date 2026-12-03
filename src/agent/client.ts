@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { isRecord } from '../record.js';
 import { failureReason, httpFailure, OperationError } from '../failure.js';
-import { sessionSnapshot, type SessionFrame } from './events.js';
+import { sessionSnapshot } from './events.js';
 import type { DshRpcClient } from './rpc-client.js';
 
 const presetList = z.object({presets: z.array(z.object({id: z.string()}))});
@@ -57,9 +57,9 @@ export class DshClient {
     await this.rpc.call('$events/result', {clientId, eventId, outcome: {kind: 'result', value}}, signal);
   }
 
-  async readSessionEvents(sessionId: string, signal: AbortSignal): Promise<SessionFrame> {
+  async readSessionEvents(sessionId: string, signal: AbortSignal, maxMessages = 200) {
     const {records} = historyPage.parse(await this.rpc.call('session/events', {
-      request: {address: {kind: 'session', sessionId}, maxMessages: 200},
+      request: {address: {kind: 'session', sessionId}, maxMessages},
     }, signal));
     return sessionSnapshot(sessionId, records);
   }

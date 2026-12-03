@@ -39,6 +39,117 @@ window.__ModuleLoader__.load({
       return response.json();
     }
 
+    async function personaRequest(body, signal) {
+      const response = await fetch('/amadeus/persona', {
+        method: body ? 'POST' : 'GET',
+        headers: body ? {'content-type': 'application/json', 'x-amadeus-settings': '1'} : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+        cache: 'no-store',
+        signal: signal ?? AbortSignal.timeout(10_000),
+      });
+      if (response.status === 409) throw new Error('设置已在另一页面更新。请重新打开此页后再编辑。');
+      if (response.status === 400) throw new Error('请检查群号、重复的群配置及 mask 内容。');
+      if (!response.ok) throw new Error('无法读取或保存人格设置。');
+      return response.json();
+    }
+
+    function PersonaSettings() {
+      const [settings, setSettings] = useState(null);
+      const [saving, setSaving] = useState(false);
+      const [feedback, setFeedback] = useState('');
+      const [error, setError] = useState('');
+      useEffect(() => {
+        const controller = new AbortController();
+        void personaRequest(undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
+          .then(setSettings).catch(() => {
+            if (!controller.signal.aborted) setError('无法加载人格设置。');
+          });
+        return () => controller.abort();
+      }, []);
+
+      async function save(event) {
+        event.preventDefault();
+        setSaving(true);
+        setFeedback('');
+        setError('');
+        try {
+          setSettings(await personaRequest(settings));
+          setFeedback('已保存。受影响的 QQ 会话将在下次来信时切换，旧记录可以在 DSH 查看。');
+        } catch (failure) {
+          setError(failure.message);
+        } finally {
+          setSaving(false);
+        }
+      }
+
+      const profile = settings?.profile;
+      const patch = change => {
+        setSettings(current => ({...current, profile: {...current.profile, ...change}}));
+        setFeedback('');
+        setError('');
+      };
+      function editMask(id, change) {
+        patch({masks: profile.masks.map(mask => mask.id === id ? {...mask, ...change} : mask)});
+      }
+      function removeMask(id) {
+        patch({
+          masks: profile.masks.filter(mask => mask.id !== id),
+          ownerMask: profile.ownerMask === id ? null : profile.ownerMask,
+          groups: profile.groups.filter(group => group.maskId !== id),
+        });
+      }
+      function editGroup(index, change) {
+        patch({groups: profile.groups.map((group, position) => position === index ? {...group, ...change} : group)});
+      }
+      function selectMask(value, onChange, placeholder, required = false) {
+        return h('select', {value, required, onChange: event => onChange(event.target.value)},
+          h('option', {value: ''}, placeholder),
+          ...profile.masks.map(mask => h('option', {key: mask.id, value: mask.id}, mask.name || '未命名 mask')),
+        );
+      }
+
+      return h('details', null,
+        h('summary', null, 'QQ 人格与场景'),
+        error && h('p', {role: 'alert'}, error),
+        feedback && h('p', {role: 'status'}, feedback),
+        profile && h('form', {onSubmit: save},
+          h('fieldset', {disabled: saving},
+            h('legend', null, '角色底座'),
+            h('textarea', {'aria-label': '角色底座', rows: 6, maxLength: 6000, value: profile.base,
+              placeholder: '写下角色的身份、性格和通用语气。所有 QQ 会话共用。',
+              style: {width: '100%'}, onChange: event => patch({base: event.target.value})}),
+          ),
+          h('fieldset', {disabled: saving},
+            h('legend', null, '可复用的场景 mask'),
+            ...profile.masks.map(mask => h('fieldset', {key: mask.id},
+              h('legend', null, mask.name || '新 mask'),
+              h('label', null, '名称 ', h('input', {required: true, maxLength: 48, value: mask.name,
+                onChange: event => editMask(mask.id, {name: event.target.value})})),
+              h('textarea', {'aria-label': '场景提示词', required: true, rows: 3, maxLength: 600, value: mask.text,
+                style: {width: '100%'}, onChange: event => editMask(mask.id, {text: event.target.value})}),
+              h('button', {type: 'button', onClick: () => removeMask(mask.id)}, '移除 mask 及引用'),
+            )),
+            h('button', {type: 'button', disabled: profile.masks.length >= 32,
+              onClick: () => patch({masks: [...profile.masks, {id: crypto.randomUUID(), name: '', text: ''}]})}, '新增 mask'),
+          ),
+          h('fieldset', {disabled: saving},
+            h('legend', null, '场景分配'),
+            h('label', null, '主人私聊 ', selectMask(profile.ownerMask ?? '', id => patch({ownerMask: id || null}), '仅使用角色底座')),
+            h('p', null, '未指定 mask 的群使用默认公开场合提示。'),
+            ...profile.groups.map((group, index) => h('div', {key: index},
+              h('label', null, 'QQ群号 ', h('input', {required: true, inputMode: 'numeric', pattern: '[1-9][0-9]*',
+                maxLength: 16, value: group.groupId, onChange: event => editGroup(index, {groupId: event.target.value})})),
+              h('label', null, ' 场景 ', selectMask(group.maskId, id => editGroup(index, {maskId: id}), '选择 mask', true)),
+              h('button', {type: 'button', onClick: () => patch({groups: profile.groups.filter((_, position) => position !== index)})}, '移除分配'),
+            )),
+            h('button', {type: 'button', disabled: !profile.masks.length || profile.groups.length >= 256,
+              onClick: () => patch({groups: [...profile.groups, {groupId: '', maskId: ''}]})}, '为群选择 mask'),
+          ),
+          h('button', {type: 'submit', disabled: saving}, saving ? '正在保存…' : '保存人格设置'),
+        ),
+      );
+    }
+
     function StartupSettings() {
       const [status, setStatus] = useState(null);
       const [saving, setSaving] = useState(false);
@@ -170,6 +281,7 @@ window.__ModuleLoader__.load({
           onClick: () => void update({retry: true}),
         }, '重试连接'),
         error && h('p', {role: 'alert'}, error),
+        h(PersonaSettings),
       );
     }
 

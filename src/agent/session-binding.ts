@@ -1,40 +1,60 @@
 import { presetFor, type Config } from '../config.js';
 import { OperationError } from '../failure.js';
+import { logFailure } from '../log.js';
+import { summarizeHandoff } from '../persona/handoff.js';
+import { composePersona } from '../persona/profile.js';
+import { personaRevision, readPersonaProfile, saveSessionPersona } from '../persona/storage.js';
 import { hasCode } from '../record.js';
 import type { DshClient } from './client.js';
 import type { DshEventStream } from './event-stream.js';
 import type { SessionRegistry } from './session-registry.js';
 
 export class SessionBinding {
-  constructor(private readonly client: Pick<DshClient, 'confirmSession' | 'createSession'>,
+  constructor(private readonly client: Pick<DshClient, 'confirmSession' | 'createSession' | 'readSessionEvents'>,
     private readonly events: Pick<DshEventStream, 'follow' | 'forget'>, private readonly config: Config,
-    private readonly sessions: SessionRegistry) {}
+    private readonly sessions: SessionRegistry, private readonly secrets: readonly string[]) {}
 
   ownsPrivateSession(conversationId: string, sessionId: string): boolean {
     return this.config.ownerAllowed && conversationId === 'private:' + this.config.owner &&
       this.sessions.get(conversationId)?.id === sessionId;
   }
 
-  async bind(conversationId: string, signal: AbortSignal): Promise<string> {
+  async bind(conversationId: string, signal: AbortSignal): Promise<{sessionId: string; handoff?: string}> {
     const preset = presetFor(conversationId, this.config);
     if (!preset) throw new OperationError('bind_session', 'permission_denied');
+    const {profile} = await readPersonaProfile();
+    const persona = composePersona(profile, conversationId);
+    const revision = personaRevision(persona);
     const previous = this.sessions.get(conversationId);
-    if (previous) {
+    const changingPersona = previous !== undefined && previous.personaRevision !== revision;
+    if (previous && !changingPersona) {
       this.events.follow(previous.id);
       try {
         await this.client.confirmSession(previous.id, signal);
-        return previous.id;
+        return {sessionId: previous.id};
       } catch (error) {
         signal.throwIfAborted();
         if (!hasCode(error, 'session/not-found')) throw error;
-        this.events.forget(previous.id);
       }
     }
-    const id = await this.client.createSession(this.config.cwd, preset, signal);
-    await this.sessions.set(conversationId, {id, preset}, signal);
+    let handoff: string | undefined;
+    if (changingPersona) {
+      const historySignal = AbortSignal.any([signal, AbortSignal.timeout(1800)]);
+      try {
+        const history = await this.client.readSessionEvents(previous.id, historySignal, 20);
+        handoff = summarizeHandoff(history, conversationId.startsWith('group:'), this.secrets);
+      } catch (error) {
+        signal.throwIfAborted();
+        logFailure('warn', 'persona_handoff_history_unavailable', 'read_session_history', error);
+      }
+    }
+    const sessionId = await this.client.createSession(this.config.cwd, preset, signal);
+    await saveSessionPersona(sessionId, preset, persona, signal);
+    await this.sessions.set(conversationId, {id: sessionId, preset, personaRevision: revision}, signal);
     signal.throwIfAborted();
-    this.events.follow(id);
-    await this.client.confirmSession(id, signal);
-    return id;
+    if (previous) this.events.forget(previous.id);
+    this.events.follow(sessionId);
+    await this.client.confirmSession(sessionId, signal);
+    return {sessionId, handoff};
   }
 }

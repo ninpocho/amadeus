@@ -2,21 +2,34 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfig, presetFor } from '../src/config.js';
 import { readSessions } from '../src/agent/session-registry.js';
 import { logFailure } from '../src/log.js';
+import { personaRevision, readSessionPersona } from '../src/persona/storage.js';
 
 export const name = 'amadeus-session';
-export const inject = ['webServer', 'connection', 'sessions', 'sessionController', 'permissionPresets'];
+export const inject = ['webServer', 'connection', 'sessions', 'sessionController', 'permissionPresets', 'systemPrompt'];
 
-interface Session { header?: {agentPreset?: string} }
+interface Session { id?: string; header?: {agentPreset?: string} }
 interface Host {
   webServer: {register(route: {kind: 'exact'; path: string; handler(req: IncomingMessage, res: ServerResponse): Promise<void>}): () => void};
   connection: {requestRejection(req: IncomingMessage): unknown};
   sessions: {get(id: string): Session | undefined};
   sessionController: {resolveAgent(id: string): Promise<{agent: {session: Session}} | {error: {code: string}}>};
   permissionPresets: {set(session: Session, sandbox: string): unknown};
+  systemPrompt: {section(section: {name: string; order: number; interpolate: boolean;
+    text: (context: {scope?: {session?: Session}}) => string}): () => void};
   effect(register: () => () => void): void;
 }
 
 export function apply(ctx: Host): void {
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'amadeus:qq-persona',
+    order: 9500,
+    interpolate: false,
+    text({scope}) {
+      const session = scope?.session;
+      const preset = session?.header?.agentPreset;
+      return session?.id && preset ? readSessionPersona(session.id, preset) : '';
+    },
+  }));
   const dispose = ctx.webServer.register({
     kind: 'exact', path: '/amadeus/session',
     async handler(req, res) {
@@ -51,6 +64,10 @@ export function apply(ctx: Host): void {
         }
         if (session.header?.agentPreset !== entry.preset) {
           res.writeHead(403).end(); return;
+        }
+        if (personaRevision(readSessionPersona(id, entry.preset)) !== entry.personaRevision) {
+          res.writeHead(503).end();
+          return;
         }
         if (key.startsWith('private:')) await ctx.permissionPresets.set(session, cfg.sandbox);
         res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({ready:true}));

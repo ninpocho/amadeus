@@ -90,7 +90,8 @@ export async function startApplication(
     const rpc = new DshRpcClient(origin, token);
     const client = new DshClient(rpc);
     const events = new DshEventStream(origin, rpc);
-    const binding = new SessionBinding(client, events, config, await createSessionRegistry(config));
+    const binding = new SessionBinding(client, events, config, await createSessionRegistry(config),
+      [token, config.dsh.authToken ?? '', config.snow.accessToken, config.snow.wsToken, config.snowStartup.webUiPassword]);
     const agent = new DshAgent(client, events, binding, controls);
     const queue = scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
     let dsh: DshStatus = {connected: false, recovery: 'idle'};

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentResult, ChatMessage } from '../core/contracts.js';
 import { OperationError } from '../failure.js';
 import { logEvent, logFailure } from '../log.js';
+import { attachHandoff } from '../persona/handoff.js';
 import { hasCode } from '../record.js';
 import { clearActiveTurn, saveActiveTurn, type ActiveTurn } from './active-turn.js';
 import { UncertainSubmission, type DshClient } from './client.js';
@@ -63,17 +64,18 @@ export class TurnExecution {
     };
     try {
       return await this.execute(TURN_BUDGET_MS[message.audience], async signal => {
-        const sessionId = await this.binding.bind(message.conversationId, signal);
+        const {sessionId, handoff} = await this.binding.bind(message.conversationId, signal);
         signal.throwIfAborted();
+        const text = attachHandoff(replyTicket ? '请用 qq_send_message 回复，凭据为 ' + replyTicket + '\n群消息：' + message.text
+          : message.text, handoff ?? '');
         const record = {sessionId, conversationId: message.conversationId, requestId: randomUUID()};
         if (message.audience === 'owner') {
           recordToDiscard = record.requestId;
-          await saveActiveTurn({...record, retryText: message.text}, signal);
+          await saveActiveTurn({...record, retryText: text}, signal);
           signal.throwIfAborted();
         }
         const turn = watchTurn(record);
         activate(turn);
-        const text = replyTicket ? '请用 qq_send_message 回复，凭据为 ' + replyTicket + '\n群消息：' + message.text : message.text;
         return {turn, text};
       }, discard);
     } finally {

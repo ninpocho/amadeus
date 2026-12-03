@@ -34,6 +34,8 @@ flowchart TD
     Stream --> Events
     Rpc --> Discovery
     Binding --> Config
+    Binding --> PersonaStore["人格配置与会话快照 persona/storage.ts"]
+    Binding --> PersonaPolicy["人格组装与历史摘录 persona/"]
     Platform --> Config
     Storage --> Config
     Dispatcher --> Markdown["文本转换 output/markdown.ts"]
@@ -42,6 +44,7 @@ flowchart TD
     HostBridge --> Startup["启动设置、状态接口和 SnowLuma 启动适配器"]
     HostSession["DSH 宿主插件 dsh/session.mts"] --> Storage
     HostSession --> Config
+    HostSession --> PersonaStore
     Mcp["MCP 进程 mcp-snowluma-safe.ts"] --> Config
     Platform -.-> Contracts["接口契约 core/contracts.ts"]
     Input -.-> Contracts
@@ -97,6 +100,7 @@ flowchart LR
 | [启动设置](../../dsh/startup-settings.mts)、[设置接口](../../dsh/settings-api.mts) | 启动设置读写本机开关 | 设置接口处理 DSH 同源请求 |
 | [SnowLuma 启动适配器](../../dsh/snowluma.mts) | 校验用户配置的已安装入口 | 调用本机 SnowLuma 控制台和 OneBot 接口，可启动已安装的进程 |
 | [DSH 会话确认插件](../../dsh/session.mts) | 禁止直接读写，通过配置和会话映射模块读取本机数据 | 在 DSH 宿主上注册并响应 `POST /amadeus/session`，通过宿主 API 核验会话及配置主人私聊权限 |
+| [人格存储](../../src/persona/storage.ts) | Desktop 宿主原子替换人格设置，桥接写会话快照，DSH 按会话读取快照 | 禁止 |
 | [DSH 安装脚本](../../scripts/setup-dsh.mts) | 安装阶段读写选定 profile 的补丁及备份 | 禁止 |
 
 `bridge.ts` 负责进程启动与退出。运行边界通过 `log.ts` 输出固定事件、操作和原因码。错误包装在进程内保留原始异常作为 `cause`，日志只使用预定义字段，避免写入 QQ 号、消息内容或令牌。 [进程入口](../../src/bridge.ts) · [日志](../../src/log.ts) · [仓库约定](../../AGENTS.md)
@@ -112,6 +116,7 @@ flowchart LR
 | 文本与基础判断 | `mdToPlain()`、`splitForQQ()`、`isRecord()`、`hasCode()`。应用敏感文本规则时，每次匹配应独立于前一次匹配。 [文本转换](../../src/output/markdown.ts) · [对象判断](../../src/record.ts) · [敏感文本规则](../../src/sensitive.ts) |
 | DSH 事件解析与交互转换 | `sessionFrame()`、`waterfall()`、`polledFrame()` 及审批、提问的文案和回答值转换。实际提交回答由 `ownerRequest()` 返回的 `answer()` 通过注入的 `respond` 执行。 [事件解析](../../src/agent/events.ts) · [交互转换](../../src/agent/interaction.ts) |
 | 调度排序 | `precedes()` 只比较消息类型和入队序号。 [调度](../../src/scheduler/global.ts) |
+| 人格和历史摘录 | `composePersona()` 选择场景并组装人格，`summarizeHandoff()` 从历史事件提取有界文本，`attachHandoff()` 将摘录拼到触发切换的普通消息。 [场景组装](../../src/persona/profile.ts) · [历史摘录](../../src/persona/handoff.ts) |
 
 `events.ts` 通过返回值报告无效输入，`DshEventStream` 在连接边界记录无效 WebSocket 帧。 [事件解析](../../src/agent/events.ts) · [事件订阅](../../src/agent/event-stream.ts)
 
