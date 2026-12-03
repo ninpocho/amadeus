@@ -27,7 +27,9 @@ const rows: {id: string; name: string; config?: Record<string, unknown>}[] = [
         prefix:'你在 QQ 群里。要回复时，使用 mcp__amadeus__qq_send_message，传本次回复凭据和文本。凭据只供工具使用。',
       }},
       {id:'amadeus-group-guard', name:modulePath('guard.mjs')},
-      {id:'compaction',name:'@deepseek-ai/dsh-compaction-basic'},
+      {id:'compaction', name:'cordis:group', group:true, isolate:{compaction:true}, config:[
+        {id:'compaction-basic', name:'@deepseek-ai/dsh-compaction-basic'},
+      ]},
     ],
   }},
 ];
