@@ -12,6 +12,13 @@ const activeTurn = z.object({
 });
 export type ActiveTurn = z.infer<typeof activeTurn>;
 const file = path.join(stateDir, 'active-turn.json');
+let writes = Promise.resolve();
+
+function serializeWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = writes.then(write);
+  writes = result.then(() => {}, () => {});
+  return result;
+}
 
 export async function readActiveTurn(): Promise<ActiveTurn | undefined> {
   try { return activeTurn.parse(JSON.parse(await readFile(file, 'utf8'))); }
@@ -20,19 +27,29 @@ export async function readActiveTurn(): Promise<ActiveTurn | undefined> {
   }
 }
 
-export async function saveActiveTurn(turn: ActiveTurn): Promise<void> {
-  const temporary = file + '.' + randomUUID() + '.tmp';
-  try {
-    await writeFile(temporary, JSON.stringify(turn), {mode: 0o600, flag: 'wx'});
-    await rename(temporary, file);
-  } catch (cause) {
-    await rm(temporary, {force: true}).catch(() => {});
-    throw new OperationError('save_active_turn', failureReason(cause), {cause});
-  }
+export function saveActiveTurn(turn: ActiveTurn, signal: AbortSignal): Promise<void> {
+  return serializeWrite(async () => {
+    signal.throwIfAborted();
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    try {
+      await writeFile(temporary, JSON.stringify(turn), {mode: 0o600, flag: 'wx', signal});
+      signal.throwIfAborted();
+      await rename(temporary, file);
+    } catch (cause) {
+      await rm(temporary, {force: true}).catch(() => {});
+      throw new OperationError('save_active_turn', failureReason(cause), {cause});
+    }
+  });
 }
 
-export function clearActiveTurn(): Promise<void> {
-  return rm(file, {force: true}).catch((cause: unknown) => {
-    throw new OperationError('clear_active_turn', failureReason(cause), {cause});
+export function clearActiveTurn(requestId: string, signal?: AbortSignal): Promise<boolean> {
+  return serializeWrite(async () => {
+    signal?.throwIfAborted();
+    if ((await readActiveTurn())?.requestId !== requestId) return false;
+    signal?.throwIfAborted();
+    await rm(file, {force: true}).catch((cause: unknown) => {
+      throw new OperationError('clear_active_turn', failureReason(cause), {cause});
+    });
+    return true;
   });
 }

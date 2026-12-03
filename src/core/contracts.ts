@@ -20,10 +20,9 @@ export interface PlatformPort {
 
 export type SendReceipt = {status: 'sent'} | {status: 'failed' | 'unknown'; error: Error};
 
-export interface AgentResult {
-  reason: 'completed' | 'error' | 'cancelled';
-  text: string;
-}
+export type AgentResult =
+  | {reason: 'completed' | 'error' | 'cancelled'; text: string}
+  | {reason: 'timed_out'; queue: 'removed' | 'not_submitted' | 'unknown'};
 
 export interface AgentInteraction {
   id: string;

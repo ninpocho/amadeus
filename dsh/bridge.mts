@@ -4,7 +4,7 @@ import { isLoopbackBaseUrl } from '../src/agent/discovery.js';
 import { isRecord } from '../src/record.js';
 import { registerSettings, type SettingsHost } from './settings-api.mjs';
 import { createSnowLumaStartup } from './startup.mjs';
-import type { RecoveryState } from '../src/agent/turn-recovery.js';
+import type { RecoveryState } from '../src/agent/dsh-agent.js';
 import { logEvent, logFailure } from '../src/log.js';
 
 export const name = 'amadeus-bridge';

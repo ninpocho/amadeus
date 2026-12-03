@@ -1,4 +1,4 @@
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { hasCode, isRecord } from '../record.js';
@@ -42,20 +42,32 @@ export async function createSessionRegistry(cfg: Config) {
     if (entry.preset !== presetFor(key, cfg)) delete entries[key];
   }
   await mkdir(stateDir, {recursive:true});
-  async function persist(sessions: typeof entries): Promise<void> {
+  async function persist(sessions: typeof entries, signal?: AbortSignal): Promise<void> {
     const data = JSON.stringify({version: 1, sessions}, null, 2) + '\n';
     const temporary = mappingFile + '.' + randomUUID() + '.tmp';
-    await writeFile(temporary, data, {mode: 0o600});
-    await rename(temporary, mappingFile);
+    try {
+      await writeFile(temporary, data, {mode: 0o600, flag: 'wx', signal});
+      signal?.throwIfAborted();
+      await rename(temporary, mappingFile);
+    } catch (error) {
+      await rm(temporary, {force: true}).catch(() => {});
+      throw error;
+    }
   }
   await persist(entries);
+  let writes = Promise.resolve();
   return {
     get(conversationId: string) { return entries[conversationId]; },
-    hasSession(id: string) { return Object.values(entries).some(entry => entry.id === id); },
-    async set(conversationId: string, entry: {id: string; preset: string}) {
-      const updated = {...entries, [conversationId]: entry};
-      await persist(updated);
-      entries = updated;
+    set(conversationId: string, entry: {id: string; preset: string}, signal: AbortSignal) {
+      const update = writes.then(async () => {
+        signal.throwIfAborted();
+        if (Object.values(entries).some(current => current.id === entry.id)) throw new Error('DSH 会话标识重复');
+        const updated = {...entries, [conversationId]: entry};
+        await persist(updated, signal);
+        entries = updated;
+      });
+      writes = update.catch(() => {});
+      return update;
     },
   };
 }

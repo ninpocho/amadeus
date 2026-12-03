@@ -15,16 +15,25 @@ flowchart TD
     App --> Agent["回合协调 agent/dsh-agent.ts"]
     App --> Dispatcher["输出分发 output/dispatcher.ts"]
     App --> Replies["群回复端点 output/replies.ts"]
-    App --> Client["DSH 通信 agent/client.ts"]
+    App --> Client["DSH 协议门面 agent/client.ts"]
+    App --> Rpc["认证与 HTTP RPC agent/rpc-client.ts"]
+    App --> Stream["事件订阅与轮询 agent/event-stream.ts"]
+    App --> Binding["会话绑定 agent/session-binding.ts"]
     App --> Discovery["宿主探测 agent/discovery.ts"]
     App --> Storage["会话映射与活跃回合存储"]
     App --> Config["配置与访问策略 config.ts"]
     Agent --> Client
+    Agent --> Execution["回合执行与截止时间"]
     Agent --> Storage
-    Agent --> Config
     Agent --> Events["事件解析与交互转换"]
-    Client --> Discovery
+    Execution --> Storage
+    Execution --> Tracker["请求关联与回合文本 agent/turn-tracker.ts"]
+    Client --> Rpc
     Client --> Events
+    Stream --> Rpc
+    Stream --> Events
+    Rpc --> Discovery
+    Binding --> Config
     Platform --> Config
     Storage --> Config
     Dispatcher --> Markdown["文本转换 output/markdown.ts"]
@@ -67,7 +76,9 @@ flowchart LR
 
 输入策略允许主人私聊和获准群的显式点名。主人对当前提问或审批的回答经 `OwnerInteractions` 交回 DSH，绕过聊天队列。队列按会话先进先出，当前回合结束后优先执行等待中的主人私聊。 [输入过滤](../../src/input/normalize.ts) · [主人交互](../../src/input/owner-interactions.ts) · [调度](../../src/scheduler/global.ts)
 
-群工具只接收一次性凭据和文本，桥接根据凭据中绑定的会话确定原群。`DshAgent` 暂存尚未确认提交的主人私聊，恢复时先清除记录，再沿用原请求 ID 最多补发一次。补发和在线投递结果未知共用 30 秒等待上限。回合跟踪器按请求 ID 关联 DSH 事件。 [群回复端点](../../src/output/replies.ts) · [活跃回合存储](../../src/agent/active-turn.ts) · [回合协调](../../src/agent/dsh-agent.ts) · [回合跟踪](../../src/agent/events.ts)
+群工具只接收一次性凭据和文本，桥接根据凭据中绑定的会话确定原群。回合执行模块暂存尚未确认提交的主人私聊，恢复时先清除记录，再沿用原请求 ID 最多补发一次。补发和在线投递结果未知共用 30 秒等待上限。 [群回复端点](../../src/output/replies.ts) · [活跃回合存储](../../src/agent/active-turn.ts) · [回合执行](../../src/agent/turn-execution.ts)
+
+回合预算覆盖会话绑定、提交、事件等待和最后的核验。实时事件与历史快照共用请求关联逻辑。宿主队列移除使用匹配的请求 ID 定位稳定条目，超时后桥接撤销本轮的群回复凭据和待处理交互。 [会话绑定](../../src/agent/session-binding.ts) · [回合跟踪](../../src/agent/turn-tracker.ts) · [应用组装](../../src/application.ts)
 
 ## 直接 I/O 边界
 
@@ -79,7 +90,7 @@ flowchart LR
 | [配置](../../src/config.ts) | 读取本机 JSON 配置，并为持久化模块提供 JSON 读取函数 | 禁止 |
 | [会话映射](../../src/agent/session-registry.ts)、[活跃回合存储](../../src/agent/active-turn.ts) | 读取和原子替换各自的状态文件。会话映射可读取旧映射并创建状态目录，活跃回合存储可清除已结束的记录 | 禁止 |
 | [OneBot 适配器](../../src/platform/onebot.ts) | 禁止 | 通过 SnowLuma WebSocket 接收消息，通过 OneBot HTTP 发送文本并读取回执 |
-| [DSH 客户端](../../src/agent/client.ts)、[宿主探测](../../src/agent/discovery.ts) | 禁止 | 客户端负责本机 DSH 的鉴权、HTTP RPC、WebSocket 订阅及事件轮询。宿主探测负责回环 HTTP 探测，可调用 Windows 命令枚举端口和进程 |
+| [DSH RPC](../../src/agent/rpc-client.ts)、[事件订阅](../../src/agent/event-stream.ts)、[宿主探测](../../src/agent/discovery.ts) | 禁止 | RPC 客户端负责本机 DSH 的鉴权和 HTTP RPC，事件订阅负责 WebSocket 及轮询。宿主探测负责回环 HTTP 探测，可调用 Windows 命令枚举端口和进程 |
 | [群回复端点](../../src/output/replies.ts)、[MCP 入口](../../src/mcp-snowluma-safe.ts) | 禁止。MCP 通过配置模块取端口 | 回复端点处理回环 `POST /reply`。MCP 通过标准输入输出接收工具调用，并向该端点发送回环 HTTP 请求 |
 | [Desktop 启动插件](../../dsh/bridge.mts) | 禁止 | 禁止。通过宿主服务取得启动地址，通过父子进程 IPC 交接 |
 | [启动设置](../../dsh/startup-settings.mts)、[设置接口](../../dsh/settings-api.mts) | 启动设置读写本机开关 | 设置接口处理 DSH 同源请求 |
@@ -101,6 +112,6 @@ flowchart LR
 | DSH 事件解析与交互转换 | `sessionFrame()`、`waterfall()`、`polledFrame()` 及审批、提问的文案和回答值转换。实际提交回答由 `ownerRequest()` 返回的 `answer()` 通过注入的 `respond` 执行。 [事件解析](../../src/agent/events.ts) · [交互转换](../../src/agent/interaction.ts) |
 | 调度排序 | `precedes()` 只比较消息类型和入队序号。 [调度](../../src/scheduler/global.ts) |
 
-`events.ts` 通过返回值报告无效输入，WebSocket 的无效帧由 `DshClient` 在连接边界记录。 [事件解析](../../src/agent/events.ts) · [DSH 客户端](../../src/agent/client.ts)
+`events.ts` 通过返回值报告无效输入，`DshEventStream` 在连接边界记录无效 WebSocket 帧。 [事件解析](../../src/agent/events.ts) · [事件订阅](../../src/agent/event-stream.ts)
 
-`GlobalScheduler`、`OwnerInteractions`、`DshAgent` 和 `createTurnTracker()` 都持有运行状态。它们可更新自己的队列、回合或交互状态，直接磁盘和网络 I/O 仍由对应适配器执行。`OutputDispatcher` 通过 `PlatformPort` 转交发送请求，群工具守卫由 DSH 注入工具接口完成注册，其判断回调只检查工具名。 [调度](../../src/scheduler/global.ts) · [主人交互](../../src/input/owner-interactions.ts) · [回合协调](../../src/agent/dsh-agent.ts) · [回合跟踪](../../src/agent/events.ts) · [输出分发](../../src/output/dispatcher.ts) · [工具守卫](../../dsh/guard.mts)
+`GlobalScheduler`、`OwnerInteractions`、`DshAgent` 和 `createTurnTracker()` 都持有运行状态。它们可更新自己的队列、回合或交互状态，直接磁盘和网络 I/O 仍由对应适配器执行。`OutputDispatcher` 通过 `PlatformPort` 转交发送请求，群工具守卫由 DSH 注入工具接口完成注册，其判断回调只检查工具名。 [调度](../../src/scheduler/global.ts) · [主人交互](../../src/input/owner-interactions.ts) · [回合协调](../../src/agent/dsh-agent.ts) · [回合跟踪](../../src/agent/turn-tracker.ts) · [输出分发](../../src/output/dispatcher.ts) · [工具守卫](../../dsh/guard.mts)
