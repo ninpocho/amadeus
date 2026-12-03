@@ -4,6 +4,8 @@ import { isLoopbackBaseUrl } from '../src/agent/discovery.js';
 import { isRecord } from '../src/record.js';
 import { registerSettings, type SettingsHost } from './settings-api.mjs';
 import { createSnowLumaStartup } from './startup.mjs';
+import type { RecoveryState } from '../src/agent/turn-recovery.js';
+import { logEvent, logFailure } from '../src/log.js';
 
 export const name = 'amadeus-bridge';
 export const inject = ['webServer', 'connection'];
@@ -16,20 +18,24 @@ interface Host extends SettingsHost {
 
 const entry = fileURLToPath(new URL('../src/bridge.js', import.meta.url));
 
-export function apply(ctx: Host, config: {node: string}): void {
+export function apply(ctx: Host, config: {node?: string} = {}): void {
   ctx.effect(() => {
     let disposed = false;
     let child: ChildProcess | undefined;
     let bridgeState: 'starting' | 'running' | 'failed' = 'starting';
     let dshConnected = false;
+    let dshRecovery: RecoveryState = 'idle';
     let oneBotConnected = false;
     const startup = createSnowLumaStartup();
     const ready = ctx.get('loader')?.await();
     const unregister = registerSettings(ctx, async () => ({
-      ...await startup.status(), bridge: bridgeState, dshConnected, oneBotConnected,
+      ...await startup.status(), bridge: bridgeState, dshConnected, dshRecovery, oneBotConnected,
     }), startup.update, async () => {
       await ready;
       await startup.start();
+    }, async password => {
+      await ready;
+      return startup.savePassword(password);
     });
 
     async function start(): Promise<void> {
@@ -40,7 +46,7 @@ export function apply(ctx: Host, config: {node: string}): void {
       if (!isLoopbackBaseUrl(origin)) throw new Error('DSH 宿主必须监听回环地址');
       const launchUrl = ctx.connection.authenticatedUrl(origin);
       const bridge = fork(entry, ['--dsh-managed'], {
-        execPath: config.node,
+        execPath: config.node ?? process.execPath,
         execArgv: [],
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       });
@@ -48,32 +54,42 @@ export function apply(ctx: Host, config: {node: string}): void {
       bridge.on('spawn', () => { bridgeState = 'running'; });
       bridge.on('message', (report: unknown) => {
         if (!isRecord(report) || typeof report.connected !== 'boolean') return;
-        if (report.service === 'dsh') dshConnected = report.connected;
+        if (report.service === 'dsh') {
+          dshConnected = report.connected;
+          const {recovery} = report;
+          if (recovery === 'idle' || recovery === 'waiting' || recovery === 'blocked' || recovery === 'cleanup_failed') {
+            dshRecovery = recovery;
+          }
+        }
         if (report.service === 'onebot') oneBotConnected = report.connected;
       });
-      bridge.on('error', () => {
+      bridge.on('error', error => {
         bridgeState = 'failed';
-        if (!disposed) console.error('Amadeus 桥接进程错误');
+        if (!disposed) logFailure('error', 'bridge_process_failed', 'run_bridge_process', error);
       });
       bridge.on('exit', () => {
+        const alreadyFailed = bridgeState === 'failed';
         bridgeState = 'failed';
         dshConnected = false;
+        dshRecovery = 'idle';
         oneBotConnected = false;
-        if (!disposed) console.error('Amadeus 桥接已退出');
+        if (!disposed && !alreadyFailed) logEvent('error', 'bridge_process_exited', 'run_bridge_process');
       });
       bridge.send(launchUrl, error => {
         if (error && !disposed) {
-          console.error('Amadeus 宿主交接失败');
+          logFailure('error', 'bridge_handoff_failed', 'send_launch_url', error);
           bridge.kill();
         }
       });
     }
 
-    void start().catch(() => {
+    void start().catch(error => {
       bridgeState = 'failed';
-      if (!disposed) console.error('Amadeus 宿主启动失败');
+      if (!disposed) logFailure('error', 'bridge_host_start_failed', 'launch_bridge', error);
     });
-    void Promise.resolve(ready).then(startup.start).catch(() => console.error('Amadeus 网关自动启动失败'));
+    void Promise.resolve(ready).then(startup.start).catch(error => {
+      if (!disposed) logFailure('error', 'snowluma_auto_start_failed', 'start_snowluma', error);
+    });
 
     return async () => {
       disposed = true;

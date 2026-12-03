@@ -3,11 +3,19 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { presetFor, type Config } from '../config.js';
 import type { AgentInteraction, AgentPort, AgentResult, ChatMessage } from '../core/contracts.js';
 import { hasCode } from '../record.js';
-import { DshClient, UncertainSubmission } from './client.js';
-import { createTurnCollector, type Frame } from './events.js';
+import { DshClient, UncertainSubmission, type DshEvent } from './client.js';
+import { createTurnCollector } from './events.js';
 import { ownerRequest } from './interaction.js';
 import { clearActiveTurn, readActiveTurn, saveActiveTurn, type ActiveTurn } from './active-turn.js';
 import type { SessionRegistry } from './session-registry.js';
+import { TurnRecovery, type RecoveryState } from './turn-recovery.js';
+import { failureReason, OperationError, type FailureReason } from '../failure.js';
+import { logEvent, logFailure } from '../log.js';
+
+export interface DshStatus {
+  connected: boolean;
+  recovery: RecoveryState;
+}
 
 function watch(record: ActiveTurn) {
   return {record, result: Promise.withResolvers<AgentResult>(), collector: createTurnCollector()};
@@ -21,29 +29,31 @@ interface ControlEvents {
 export class DshAgent implements AgentPort {
   private active?: ReturnType<typeof watch>;
   private connected = false;
-  private recovering = false;
+  private recovery?: TurnRecovery;
   private readonly recent = new Map<string, Set<string | number>>();
 
   constructor(private readonly client: DshClient, private readonly config: Config,
     private readonly sessions: SessionRegistry, private readonly controls: ControlEvents) {}
 
-  async start(setAvailable: (ready: boolean) => void): Promise<void> {
+  async start(report: (status: DshStatus) => void): Promise<void> {
+    const publish = () => report({connected: this.connected, recovery: this.recovery?.state ?? 'idle'});
     const record = await readActiveTurn();
     if (record) {
-      this.recovering = true;
-      this.active = watch(record);
+      this.recovery = new TurnRecovery(record, clearActiveTurn, state => {
+        if (state === 'idle') {
+          this.recovery = undefined;
+          this.controls.clear();
+        }
+        publish();
+      });
       this.client.follow(record.sessionId);
-      void this.active.result.promise.then(async () => {
-        await this.finish();
-        this.recovering = false;
-        setAvailable(this.connected);
-      }).catch(() => console.error('无法清理已恢复的回合记录，调度暂停'));
     }
-    void this.listen(setAvailable);
+    publish();
+    void this.listen(publish);
   }
 
   async run(message: ChatMessage, replyTicket?: string): Promise<AgentResult> {
-    if (this.active) throw new Error('上一回合尚未完成');
+    if (this.active || this.recovery) throw new OperationError('start_turn', 'invalid_state');
     const sessionId = await this.bind(message.conversationId);
     const requestId = randomUUID();
     const pending = watch({sessionId, conversationId: message.conversationId, requestId});
@@ -58,7 +68,7 @@ export class DshAgent implements AgentPort {
         await this.finish();
         throw error;
       }
-      console.error('DSH 投递状态未知，正在等待当前回合的结束事件');
+      logFailure('warn', 'dsh_submission_uncertain', 'submit_prompt', error);
     }
     const result = await pending.result.promise;
     await this.finish();
@@ -73,7 +83,7 @@ export class DshAgent implements AgentPort {
 
   private async bind(conversationId: string): Promise<string> {
     const preset = presetFor(conversationId, this.config);
-    if (!preset) throw new Error('来源无权限');
+    if (!preset) throw new OperationError('bind_session', 'permission_denied');
     const previous = this.sessions.get(conversationId);
     if (previous) {
       try {
@@ -93,34 +103,52 @@ export class DshAgent implements AgentPort {
     return id;
   }
 
-  private async listen(setAvailable: (ready: boolean) => void): Promise<void> {
+  private async listen(publish: () => void): Promise<void> {
+    let lastFailure: FailureReason | undefined;
     for (;;) {
+      let reason: FailureReason = 'connection_lost';
+      let operation = 'read_event_stream';
       try {
         for await (const frame of this.client.events(() => {
           this.connected = true;
-          setAvailable(!this.recovering);
-        })) {
+          if (lastFailure) logEvent('info', 'dsh_events_reconnected', 'read_event_stream');
+          lastFailure = undefined;
+          publish();
+          void this.recovery?.verifySession(id => this.client.checkSessionExists(id));
+        }, this.recovery?.record.sessionId)) {
           await this.handle(frame);
         }
-      } catch { console.error('DSH 事件连接中断，正在重连'); }
+      } catch (error) {
+        reason = failureReason(error);
+        if (error instanceof OperationError) operation = error.operation;
+      }
+      if (reason !== lastFailure) logEvent('warn', 'dsh_events_disconnected', operation, reason);
+      lastFailure = reason;
       this.connected = false;
-      setAvailable(false);
+      publish();
       this.controls.clear();
       await sleep(2000);
     }
   }
 
-  private async handle(frame: Frame): Promise<void> {
+  private async handle(frame: DshEvent): Promise<void> {
     const pending = this.active;
+    const recovery = this.recovery;
+    if (frame.type === 'session/missing') {
+      recovery?.sessionMissing(frame.sessionId);
+      return;
+    }
     if (frame.type === 'approval/requested' || frame.type === 'question/requested') {
       const owner = 'private:' + this.config.owner;
-      if (!pending || frame.sessionId !== pending.record.sessionId || pending.record.conversationId !== owner ||
+      const record = pending?.record ?? (recovery?.acceptsInput ? recovery.record : undefined);
+      if (!record || frame.sessionId !== record.sessionId || record.conversationId !== owner ||
           !this.config.ownerAllowed || this.sessions.get(owner)?.id !== frame.sessionId) return;
       await this.client.confirmSession(frame.sessionId);
-      if (pending !== this.active) return;
+      if (pending !== this.active || recovery !== this.recovery || (recovery && !recovery.acceptsInput)) return;
       this.controls.offer(ownerRequest(frame, value => this.client.respond(frame.clientId, frame.eventId, value)));
       return;
     }
+    recovery?.observe(frame);
     let recent = this.recent.get(frame.sessionId);
     if (!recent) { recent = new Set(); this.recent.set(frame.sessionId, recent); }
     const snapshot = frame.type === 'session/snapshot';

@@ -1,0 +1,33 @@
+- insert:
+    - id: amadeus-desktop
+      name: amadeus-desktop
+      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+    - id: amadeus-text-tool
+      name: '@deepseek-ai/dsh-mcp-client'
+      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+      config:
+        serverName: amadeus
+        transport: stdio
+        command: !!js process.execPath
+        args:
+          - !!js process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('amadeus-desktop/mcp')
+        env:
+          DSH_HOME: !!js dshHomePath()
+          ELECTRON_RUN_AS_NODE: "1"
+    - id: preset-amadeus-text
+      name: '@deepseek-ai/dsh-agent-preset'
+      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+      config:
+        id: amadeus-qq-text
+        name: Amadeus QQ 群聊
+        description: 仅回应群内点名
+        order: 10
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你在 QQ 群里。要回复时，使用 mcp__amadeus__qq_send_message，传本次回复凭据和文本。凭据只供工具使用。
+          - id: amadeus-group-guard
+            name: amadeus-desktop/group-guard
+          - id: compaction
+            name: '@deepseek-ai/dsh-compaction-basic'

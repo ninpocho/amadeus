@@ -10,27 +10,34 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 
 ## 安装与启动
 
-1. 准备 Node.js 22.13+、DSH 和已登录的 SnowLuma，打开 OneBot WebSocket 与 HTTP 接口。
-2. 在仓库根目录运行 `npm ci --include=dev`。安装过程会编译 TypeScript 到 `build/`。首次安装将 `config.example.json` 复制为 `config.json`。升级时沿用原文件。设置 `ownerQQ`、`allow.groups` 和 SnowLuma 地址。HTTP 令牌填入 `snowluma.accessToken`，WebSocket 令牌填入 `snowluma.wsToken`，两个端点使用同一令牌时也要分别填写。
-3. 从旧版迁移时，先停止旧桥接。使用干净的 DSH profile，或在原 profile 中停用旧桥接插件并移除旧的 QQ 和搜索 MCP 注册项。保留原配置和聊天记录。
-4. Desktop 用户先停止手动启动的桥接，再运行 `npm run setup:dsh -- desktop` 并完全重启 DSH Desktop。Desktop 会使用当次启动的回环地址和 DSH 签发的凭据自动启动桥接。修改桥接配置后重启 Desktop。
-5. 使用其他 profile 时，运行 `npm run setup:dsh -- <profile>` 并重启 DSH。手动运行 `npm start` 时，桥接按顺序读取 `DSH_LAUNCH_TOKEN`、DSH 地址中的 `token` 查询参数、`dsh.authToken`。地址优先取 `DSH_WEB_URL`，其次取 `dsh.baseUrl`，Windows 可探测运行中的本机 DSH。令牌或配置变更后重启桥接。
+1. 准备 Windows 版 DSH Desktop 0.2.2-rc.5 或更新版本，以及启用了 OneBot HTTP 和 WebSocket 的 SnowLuma。从源码打包时，准备 Node.js 22.13+，在仓库根目录运行 `npm ci --include=dev` 和 `npm pack --pack-destination build`。
+2. 首次安装时，将 `config.example.json` 复制到 `%USERPROFILE%\.dsh\amadeus\config.json`，使用自定义 `DSH_HOME` 时改用其下的 `amadeus` 目录。填写 `ownerQQ`、`allow.groups` 和 SnowLuma 地址。HTTP 令牌填入 `snowluma.accessToken`，WebSocket 有独立令牌时填入 `snowluma.wsToken`。
+3. 从手工注册版升级时，完全退出 Desktop 并停止手动启动的桥接。在旧仓库根目录运行 `npm run build` 和 `npm run migrate:dsh`。迁移会复制配置与状态文件，保留会话工作目录，并备份旧 profile 补丁到 `~/.dsh/_backups/amadeus/desktop/`，然后移除旧 Amadeus 注册项。
+4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.8.9.tgz`。安装后在 **插件 → 已安装 → amadeus-desktop** 查看详情和连接状态，也可从 **设置 → Amadeus** 进入同一配置界面。
 
-安装脚本更新选定 profile 的 `cordis.patch.yml`，并将原补丁备份到 `~/.dsh/_backups/amadeus/<profile>/`。升级和移动仓库后重新注册，使宿主加载 `build/` 中的入口。旧配置的 `consolePort` 仍可指定桥接监听端口。
+Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。旧配置的 `consolePort` 仍可指定桥接监听端口。
+
+其他 profile 可使用手工入口。在源码目录运行 `npm run build` 和 `npm run setup:dsh -- <profile>`，重启 DSH 后运行 `npm start`。地址优先取 `DSH_WEB_URL`，其次取 `dsh.baseUrl`。令牌按顺序取 `DSH_LAUNCH_TOKEN`、地址中的 `token` 和 `dsh.authToken`。
 
 ### 随 Desktop 启动 SnowLuma
 
-在本机 `config.json` 的 `snowluma` 里填写 `botQQ`（机器人账号）、`installDir`（已安装的 Windows 版 SnowLuma 目录）、`webUiUrl`（控制台回环地址，默认 `http://127.0.0.1:5099`）和 `webUiPassword`（控制台登录密码）。机器人与主人使用不同账号。已有安装运行 `npm run build` 和 `npm run setup:dsh -- desktop` 后完全重启 Desktop。
+在本机 `config.json` 的 `snowluma` 里填写 `botQQ`（机器人账号）、`installDir`（已安装的 Windows 版 SnowLuma 目录）和 `webUiUrl`（控制台回环地址，默认 `http://127.0.0.1:5099`）。机器人与主人使用不同账号。
 
-打开 **设置 → Amadeus**，开启「随 DSH 启动 SnowLuma」。开关默认关闭，启用后立即尝试连接并记住选择。以后登录机器人 QQ 后打开 DSH Desktop，等待页面显示 OneBot 已连接。适配器按 SnowLuma 2.4.2 的控制台接口匹配唯一机器人进程，并通过 OneBot HTTP 核对账号。控制台要求二次验证时，请手动登录控制台并连接机器人。完成首次改密或协议确认后，可以在 Amadeus 设置页重试。
+打开 **设置 → Amadeus**，选择「登录并保存 SnowLuma 凭据」，输入控制台密码。宿主验证登录后，把密码存入当前 Windows 用户的凭据管理器。保存成功后会移除当前配置里的旧 `snowluma.webUiPassword` 字段。
 
-运行中的 SnowLuma 会被复用。关闭开关会取消本次等待并停用后续自动启动，SnowLuma 进程由用户在控制台管理。控制台密码保存在本机配置，页面状态仅显示连接结果。
+开启「随 DSH 启动 SnowLuma」。以后登录机器人 QQ 后打开 DSH Desktop，等待页面显示 OneBot 已连接。适配器按 SnowLuma 2.4.2 的控制台接口匹配唯一机器人进程，并通过 OneBot HTTP 核对账号。控制台要求二次验证时，请手动登录控制台并连接机器人。密码改变后，可以通过「更新 SnowLuma 凭据」重新保存。
+
+运行中的 SnowLuma 会被复用。关闭开关会取消本次等待并停用后续自动启动，SnowLuma 进程由用户在控制台管理。
 
 桥接源码位于 `src/`，DSH 插件位于 `dsh/`，安装脚本位于 `scripts/`。修改后运行 `npm run typecheck` 和 `npm run build`，再重启受影响的进程。
 
 ## 数据与回滚
 
-桥接在 `state/text-sessions.json` 保存会话映射，在 `state/active-turn.json` 保存执行中的回合标识。重启时优先等待该回合结束，宿主快照也可确认已知回合的结束状态。如果宿主无法确认上一回合是否执行或已结束，后续消息会继续排队。确认 DSH 中该回合已结束后，可停止桥接，将 `active-turn.json` 移至本机备份目录，再启动桥接。
+bundle 的数据位于 `DSH_HOME/amadeus/`，包安装和卸载独立于该目录。桥接在其中的 `state/text-sessions.json` 保存会话映射，在 `state/active-turn.json` 保存执行中的回合标识。重启时收到匹配的结束事件或宿主明确报告会话不存在后，桥接清理回合记录并恢复调度。清理失败时桥接保留阻塞并重试。
+
+30 秒内仍未确认时，Desktop 的 Amadeus 设置页会显示旧回合状态未知，后续消息继续排队。桥接在 DSH 重连后重新核验，迟到的结束事件也能恢复调度。若已在 DSH 确认旧请求结束且不会再执行，可停止桥接，将 `active-turn.json` 移至本机备份目录，再启动桥接。
+
+诊断日志写入标准错误流，使用固定的事件、操作和原因码。排查时可以按 `event` 与 `reason` 搜索，例如 `bridge_start_failed` 和 `invalid_json`。
 
 首次启动可接回唯一且权限匹配的旧主人会话。旧群的历史留在 DSH，新群会话使用文本专用预设。回退到上一个精简版可使用 `38d310e` 重新构建。恢复旧 bundle 时使用 `4edabd6` 和对应的 profile 备份。
 

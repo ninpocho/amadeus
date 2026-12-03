@@ -44,7 +44,7 @@ flowchart TD
 - 由 `application.ts` 创建适配器并注入回调。调度器只调用注入的 `run(message)`，输出分发只通过 `PlatformPort.send()` 发送。应用通过 `AgentPort.run()` 执行回合。接入、调度和适配器禁止反向导入应用入口。 [应用组装](../../src/application.ts) · [接口契约](../../src/core/contracts.ts)
 - `core/contracts.ts` 保持零运行时依赖，只定义跨层消息、端口、回合结果及交互类型。`record.ts` 是共享的纯判断函数，可作为依赖末端。 [接口契约](../../src/core/contracts.ts) · [对象判断](../../src/record.ts)
 - `setup-dsh.mts` 在 DSH profile 注册会话确认插件、群预设及 MCP 工具服务。DSH 客户端通过 `/amadeus/session` 核验会话。DSH 通过标准输入输出调用 MCP 工具，MCP 进程通过 `/reply` 向桥接请求群回复。 [宿主安装](../../scripts/setup-dsh.mts) · [会话确认](../../dsh/session.mts) · [工具守卫](../../dsh/guard.mts) · [MCP 入口](../../src/mcp-snowluma-safe.ts)
-- Desktop profile 注册 Amadeus 设置页和启动插件。宿主就绪后，插件用 DSH 的 `connection.authenticatedUrl()` 获取当前进程签发的启动地址，通过父子进程 IPC 交给桥接。桥接按 DSH 的 HTTP 鉴权协议交换会话 Cookie，宿主断开 IPC 时退出。设置页通过宿主内的鉴权接口读状态、保存开关和重试。SnowLuma 适配器负责启动已安装的进程、定位机器人账号和验证 OneBot。 [启动插件](../../dsh/bridge.mts) · [设置接口](../../dsh/settings-api.mts) · [SnowLuma 启动](../../dsh/snowluma.mts)
+- Desktop 插件管理器加载 bundle 的宿主入口、MCP 与群预设。插件详情和设置页共用同一客户端组件。宿主就绪后，插件用 DSH 的 `connection.authenticatedUrl()` 获取启动地址，通过 IPC 交给桥接。桥接按 DSH 协议交换会话 Cookie，宿主断开 IPC 时退出。配置和状态存放在 `DSH_HOME/amadeus/`。 [Bundle 补丁](../../dsh/cordis.patch.yml) · [宿主入口](../../dsh/plugin.mts) · [设置接口](../../dsh/settings-api.mts)
 
 ## 消息流向
 
@@ -67,7 +67,7 @@ flowchart LR
 
 输入策略允许主人私聊和获准群的显式点名。主人对当前提问或审批的回答经 `OwnerInteractions` 交回 DSH，绕过聊天队列。队列按会话先进先出，当前回合结束后优先执行等待中的主人私聊。 [输入过滤](../../src/input/normalize.ts) · [主人交互](../../src/input/owner-interactions.ts) · [调度](../../src/scheduler/global.ts)
 
-群工具只接收一次性凭据和文本，桥接根据凭据中绑定的会话确定原群。`DshAgent` 在提交前保存活跃回合，启动时如发现旧回合，则等宿主事件或快照确认结束后再开放调度。 [群回复端点](../../src/output/replies.ts) · [活跃回合存储](../../src/agent/active-turn.ts) · [回合协调](../../src/agent/dsh-agent.ts)
+群工具只接收一次性凭据和文本，桥接根据凭据中绑定的会话确定原群。`DshAgent` 在提交前保存活跃回合。`TurnRecovery` 消化宿主的结束事件和明确的会话缺失信号，确认后清理本地记录并恢复调度。恢复超时和清理失败都通过独立的恢复状态报告给 Desktop。 [群回复端点](../../src/output/replies.ts) · [活跃回合存储](../../src/agent/active-turn.ts) · [回合恢复](../../src/agent/turn-recovery.ts)
 
 ## 直接 I/O 边界
 
@@ -87,7 +87,7 @@ flowchart LR
 | [DSH 会话确认插件](../../dsh/session.mts) | 禁止直接读写，通过配置和会话映射模块读取本机数据 | 在 DSH 宿主上注册并响应 `POST /amadeus/session`，通过宿主 API 核验会话及配置主人私聊权限 |
 | [DSH 安装脚本](../../scripts/setup-dsh.mts) | 安装阶段读写选定 profile 的补丁及备份 | 禁止 |
 
-`bridge.ts` 处理进程启动、固定事件日志及退出状态。日志使用固定事件描述，禁止写入 QQ 号、消息内容或令牌。 [进程入口](../../src/bridge.ts) · [仓库约定](../../AGENTS.md)
+`bridge.ts` 负责进程启动与退出。运行边界通过 `log.ts` 输出固定事件、操作和原因码。错误包装在进程内保留原始异常作为 `cause`，日志只使用预定义字段，避免写入 QQ 号、消息内容或令牌。 [进程入口](../../src/bridge.ts) · [日志](../../src/log.ts) · [仓库约定](../../AGENTS.md)
 
 ## 必须保持纯函数的逻辑
 
@@ -101,6 +101,6 @@ flowchart LR
 | DSH 事件解析与交互转换 | `sessionFrame()`、`waterfall()`、`polledFrame()` 及审批、提问的文案和回答值转换。实际提交回答由 `ownerRequest()` 返回的 `answer()` 通过注入的 `respond` 执行。 [事件解析](../../src/agent/events.ts) · [交互转换](../../src/agent/interaction.ts) |
 | 调度排序 | `precedes()` 只比较消息类型和入队序号。 [调度](../../src/scheduler/global.ts) |
 
-当前 `events.ts` 的 `parseFrame()` 会直接记录无效帧，调用它的解析函数因此仍存在日志副作用。纯函数约束要求将该日志移到 `DshClient`，并由解析逻辑通过返回值报告无效输入。 [事件解析](../../src/agent/events.ts) · [DSH 客户端](../../src/agent/client.ts)
+`events.ts` 通过返回值报告无效输入，WebSocket 的无效帧由 `DshClient` 在连接边界记录。 [事件解析](../../src/agent/events.ts) · [DSH 客户端](../../src/agent/client.ts)
 
 `GlobalScheduler`、`OwnerInteractions`、`DshAgent` 和 `createTurnCollector()` 都持有运行状态。它们可更新自己的队列、回合或交互状态，直接磁盘和网络 I/O 仍由对应适配器执行。`OutputDispatcher` 通过 `PlatformPort` 转交发送请求，群工具守卫由 DSH 注入工具接口完成注册，其判断回调只检查工具名。 [调度](../../src/scheduler/global.ts) · [主人交互](../../src/input/owner-interactions.ts) · [回合协调](../../src/agent/dsh-agent.ts) · [回合收集](../../src/agent/events.ts) · [输出分发](../../src/output/dispatcher.ts) · [工具守卫](../../dsh/guard.mts)

@@ -1,4 +1,5 @@
 import type { AgentInteraction } from '../core/contracts.js';
+import { logFailure } from '../log.js';
 
 export class OwnerInteractions {
   private readonly pending: AgentInteraction[] = [];
@@ -36,14 +37,17 @@ export class OwnerInteractions {
         this.pending.shift();
         if (this.pending[0]) this.display(this.pending[0].prompt);
       }
-    } catch {
-      if (this.pending[0] === request) this.display('交互响应失败，请重试。');
+    } catch (error) {
+      if (this.pending[0] === request) {
+        logFailure('warn', 'owner_interaction_failed', 'respond_to_dsh', error);
+        this.display('交互响应失败，请重试。');
+      }
     } finally {
       if (this.answering === request) this.answering = undefined;
     }
   }
 
   private display(text: string): void {
-    void this.send(text).catch(() => console.error('主人交互提示发送失败'));
+    void this.send(text).catch(error => logFailure('warn', 'owner_notification_failed', 'send_owner_prompt', error));
   }
 }

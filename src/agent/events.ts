@@ -16,11 +16,11 @@ const eventFrame = z.discriminatedUnion('type', [
 ]);
 export type Frame = z.infer<typeof eventFrame>;
 export type Interaction = Extract<Frame, {clientId: string}>;
+export type SessionFrame = Exclude<Frame, Interaction>;
 
 function parseFrame(value: unknown): Frame | undefined {
   const parsed = eventFrame.safeParse(value);
   if (parsed.success) return parsed.data;
-  console.error('忽略格式无效的 DSH 事件');
 }
 
 export function sessionFrame(sessionId: string, value: Record<string, unknown>): Frame | undefined {

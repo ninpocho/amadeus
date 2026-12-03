@@ -18,8 +18,7 @@
     "accessToken": "",
     "botQQ": null,
     "installDir": "",
-    "webUiUrl": "http://127.0.0.1:5099",
-    "webUiPassword": ""
+    "webUiUrl": "http://127.0.0.1:5099"
   },
   "agentPort": 3100,
   "queueLimit": 20

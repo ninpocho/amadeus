@@ -1,18 +1,45 @@
 {
-  "name": "amadeus",
+  "name": "amadeus-desktop",
   "version": "0.8.9",
+  "description": "QQ text bridge for DeepSeek Harness Desktop",
   "private": true,
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.13.0",
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./bundle-build/dsh/plugin.mjs",
+    "./client": "./dsh/settings/client.js",
+    "./group-guard": "./dsh/group-guard/index.mjs",
+    "./mcp": "./bundle-build/src/mcp-snowluma-safe.js"
+  },
+  "files": [
+    "bundle-build/src",
+    "bundle-build/dsh",
+    "dsh/cordis.patch.yml",
+    "dsh/group-guard",
+    "dsh/settings/client.js",
+    "config.example.json"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh/cordis.patch.yml",
+      "platforms": ["win32"]
+    },
+    "client": {
+      "platform": "web",
+      "inject": ["slots"]
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node build/src/bridge.js",
     "setup:dsh": "node build/scripts/setup-dsh.mjs",
-    "postinstall": "npm run build"
+    "migrate:dsh": "node build/scripts/migrate-dsh.mjs",
+    "prepack": "tsc -p tsconfig.json --outDir bundle-build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

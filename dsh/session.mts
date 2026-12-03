@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfig, presetFor } from '../src/config.js';
 import { readSessions } from '../src/agent/session-registry.js';
+import { logFailure } from '../src/log.js';
 
 export const name = 'amadeus-session';
 export const inject = ['webServer', 'connection', 'sessions', 'sessionController', 'permissionPresets'];
@@ -53,7 +54,8 @@ export function apply(ctx: Host): void {
         }
         if (key.startsWith('private:')) await ctx.permissionPresets.set(session, cfg.sandbox);
         res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({ready:true}));
-      } catch {
+      } catch (error) {
+        logFailure('error', 'dsh_session_check_failed', 'confirm_session', error);
         res.writeHead(503).end();
       }
     },

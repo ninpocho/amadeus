@@ -8,7 +8,7 @@ export class OutputDispatcher {
     if (!this.allowed(destination)) throw new Error('发送目标已禁用');
     for (const part of splitForQQ(text)) {
       const receipt = await this.platform.send(destination, part);
-      if (receipt !== 'sent') throw new Error('未取得平台发送回执');
+      if (receipt.status !== 'sent') throw receipt.error;
     }
   }
 

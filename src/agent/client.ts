@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { isRecord } from '../record.js';
-import { polledFrame, sessionFrame, waterfall, type Frame } from './events.js';
+import { polledFrame, sessionFrame, waterfall, type Frame, type SessionFrame } from './events.js';
 import { isLoopbackBaseUrl } from './discovery.js';
+import { failureReason, httpFailure, OperationError } from '../failure.js';
+import { logEvent } from '../log.js';
 
 const rpcResult = z.object({type: z.literal('server-response'), rpcId: z.string(), result: z.discriminatedUnion('ok', [
   z.object({ok: z.literal(true), value: z.unknown()}),
@@ -12,6 +14,7 @@ const rpcResult = z.object({type: z.literal('server-response'), rpcId: z.string(
 const presetList = z.object({presets: z.array(z.object({id: z.string()}))});
 const workspace = z.object({workspace: z.object({workspaceId: z.string().min(1)})});
 const session = z.object({sessionId: z.string().min(1)});
+const sessionState = z.object({active: z.boolean(), running: z.boolean()});
 const promptResult = z.object({command: z.object({text: z.string().optional()}).nullish()}).nullish();
 const socketFrame = z.object({type: z.string(), streamId: z.string(), value: z.unknown().optional(), error: z.unknown().optional()});
 const eventPage = z.object({events: z.array(z.unknown()), latest: z.coerce.number().optional(),
@@ -23,7 +26,9 @@ function sequence(raw: unknown): number {
   return Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
-export class UncertainSubmission extends Error {}
+export class UncertainSubmission extends OperationError {}
+export type DshEvent = Frame | {type: 'session/missing'; sessionId: string};
+type RpcMethod = 'agentPresets/list' | 'workspace/create' | 'session/create' | 'session/prompt' | 'session/state' | '$events/result';
 
 export class DshClient {
   private cookie?: Promise<string>;
@@ -39,10 +44,12 @@ export class DshClient {
   private async exchange(): Promise<string> {
     const url = new URL('/', this.base);
     url.searchParams.set('token', this.token);
-    const response = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(15000)});
+    const response = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(15000)})
+      .catch((cause: unknown) => { throw new OperationError('authenticate_dsh', failureReason(cause, 'network_error'), {cause}); });
     await response.body?.cancel();
     const cookie = response.headers.getSetCookie().map(item => item.split(';', 1)[0]).join('; ');
-    if (!cookie || response.status >= 400) throw new Error('DSH 令牌交换失败');
+    if (!cookie || response.status >= 400) throw new OperationError('authenticate_dsh',
+      response.status >= 400 ? httpFailure(response.status) : 'authentication_failed');
     return cookie;
   }
 
@@ -63,8 +70,9 @@ export class DshClient {
       const result = await fetch(new URL(path, this.base), {
         signal: AbortSignal.timeout(15000), ...init, headers, redirect: 'error',
       }).catch((error: unknown) => {
-        if (path === '/api/session/prompt') throw new UncertainSubmission();
-        throw error;
+        const reason = failureReason(error, 'network_error');
+        if (path === '/api/session/prompt') throw new UncertainSubmission('submit_prompt', reason, {cause: error});
+        throw new OperationError('request_dsh', reason, {cause: error});
       });
       if (result.status !== 401 || attempt > 0) return result;
       await result.body?.cancel();
@@ -72,23 +80,26 @@ export class DshClient {
     }
   }
 
-  private async rpc(method: string, args: Record<string, unknown>): Promise<unknown> {
+  private async rpc(method: RpcMethod, args: Record<string, unknown>): Promise<unknown> {
     const rpcId = randomUUID();
     const request = {type: 'client-request', rpcId, method, payload: {args}};
     const response = await this.request('/api/' + method, {method: 'POST', headers: {'content-type':'application/json'},
       body: JSON.stringify(request, (_key, value: unknown) => typeof value === 'string' ? value.toWellFormed() : value)});
+    const ErrorType = method === 'session/prompt' ? UncertainSubmission : OperationError;
     if (!response.ok) {
       await response.body?.cancel();
-      if (method === 'session/prompt' && response.status >= 500) throw new UncertainSubmission();
-      throw new Error('DSH RPC HTTP ' + response.status);
+      if (response.status >= 500) throw new ErrorType(method, httpFailure(response.status));
+      throw new OperationError(method, httpFailure(response.status));
     }
-    const envelope = rpcResult.safeParse(await response.json().catch(() => undefined));
-    if (!envelope.success || envelope.data.rpcId !== rpcId) {
-      if (method === 'session/prompt') throw new UncertainSubmission();
-      throw new Error('DSH RPC 回执不匹配');
-    }
+    const body: unknown = await response.json().catch((cause: unknown) => {
+      throw new ErrorType(method, failureReason(cause, 'invalid_response'), {cause});
+    });
+    const envelope = rpcResult.safeParse(body);
+    if (!envelope.success) throw new ErrorType(method, 'invalid_response', {cause: envelope.error});
+    if (envelope.data.rpcId !== rpcId) throw new ErrorType(method, 'invalid_response');
     const {result} = envelope.data;
-    if (!result.ok) throw Object.assign(new Error('DSH RPC 请求失败'), {code: result.error.code});
+    if (!result.ok) throw Object.assign(new OperationError(method, failureReason(result.error, 'request_rejected')),
+      {code: result.error.code});
     return result.value;
   }
 
@@ -96,21 +107,28 @@ export class DshClient {
     const response = await this.request('/amadeus/session', {method: 'POST', headers: {'x-amadeus-session': id}});
     if (!response.ok) {
       if (response.status === 404) {
-        const failure: unknown = await response.json().catch(() => undefined);
+        const failure: unknown = await response.json().catch((cause: unknown) => {
+          throw new OperationError('confirm_session', 'invalid_response', {cause});
+        });
         if (isRecord(failure) && failure.code === 'session/not-found') {
           throw Object.assign(new Error('DSH 会话不存在'), {code: failure.code});
         }
       } else {
         await response.body?.cancel();
       }
-      throw new Error('DSH 会话权限未就绪');
+      throw new OperationError('confirm_session', httpFailure(response.status));
     }
     z.object({ready: z.literal(true)}).parse(await response.json());
   }
 
+  async checkSessionExists(sessionId: string): Promise<void> {
+    const result = sessionState.safeParse(await this.rpc('session/state', {request: {sessionId}}));
+    if (!result.success) throw new OperationError('verify_session', 'invalid_response', {cause: result.error});
+  }
+
   async createSession(cwd: string, preset: string): Promise<string> {
     const {presets} = presetList.parse(await this.rpc('agentPresets/list', {}));
-    if (!presets.some(item => item.id === preset)) throw new Error('缺少 DSH 会话预设');
+    if (!presets.some(item => item.id === preset)) throw new OperationError('find_session_preset', 'not_found');
     const created = workspace.parse(await this.rpc('workspace/create', {request: {path: cwd}}));
     return session.parse(await this.rpc('session/create', {request: {
       workspaceId: created.workspace.workspaceId, agentPreset: preset,
@@ -120,7 +138,7 @@ export class DshClient {
   async prompt(sessionId: string, text: string, requestId = randomUUID()): Promise<string | undefined> {
     const request = {sessionId, requestId, mode: 'queue', content: [{type: 'text', text}]};
     const result = promptResult.safeParse(await this.rpc('session/prompt', {request}));
-    if (!result.success) throw new UncertainSubmission();
+    if (!result.success) throw new UncertainSubmission('submit_prompt', 'invalid_response', {cause: result.error});
     return result.data?.command?.text;
   }
 
@@ -131,9 +149,9 @@ export class DshClient {
   follow(id: string): void { this.desired.add(id); this.subscribe?.(id); }
   forget(id: string): void { this.desired.delete(id); }
 
-  async *events(onOpen: () => void): AsyncGenerator<Frame> {
+  async *events(onOpen: () => void, recoveringSessionId?: string): AsyncGenerator<DshEvent> {
     if (Date.now() < this.pollUntil) {
-      try { yield* this.poll(onOpen); }
+      try { yield* this.poll(onOpen, recoveringSessionId); }
       finally { this.pollUntil = 0; }
       return;
     }
@@ -145,16 +163,27 @@ export class DshClient {
     const socket = new Socket(url, {headers: {cookie}});
     const streams = new Map<string, string>();
     const subscribed = new Set<string>();
-    const inbox: Frame[] = [];
+    const inbox: DshEvent[] = [];
     let wake: (() => void) | undefined;
     let opened = false;
     let ended = false;
+    let streamFailure: OperationError | undefined;
+    let reportedBadFrame = false;
     let clientId = '';
     const eventStreamId = randomUUID();
     const close = () => { ended = true; wake?.(); };
+    const reportBadFrame = () => {
+      if (reportedBadFrame) return;
+      reportedBadFrame = true;
+      logEvent('warn', 'dsh_frame_discarded', 'read_event_stream', 'invalid_response');
+    };
+    const enqueue = (frame: DshEvent) => { inbox.push(frame); wake?.(); };
     function openStream(streamId: string, endpoint: string, args: Record<string, unknown>) {
       try { socket.send(JSON.stringify({type: 'open', streamId, endpoint, payload: {args}})); }
-      catch { close(); }
+      catch (cause) {
+        streamFailure = new OperationError('open_event_stream', failureReason(cause, 'connection_lost'), {cause});
+        close();
+      }
     }
     const subscribe = (sessionId: string) => {
       if (ended || subscribed.has(sessionId)) return;
@@ -171,8 +200,12 @@ export class DshClient {
       openStream(eventStreamId, '$events', {});
       if (!ended) onOpen();
     };
-    const disconnected = () => {
+    const disconnected = (event: Event) => {
       if (!opened) this.pollUntil = Date.now() + 60000;
+      if (!streamFailure && event.type === 'error') {
+        const cause: unknown = 'error' in event ? event.error : undefined;
+        streamFailure = new OperationError('read_event_stream', failureReason(cause, 'connection_lost'), {cause});
+      }
       close();
     };
     const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -182,19 +215,27 @@ export class DshClient {
       try {
         if (typeof event.data !== 'string') throw new Error();
         message = socketFrame.parse(JSON.parse(event.data));
-      } catch { console.error('忽略格式无效的 DSH WebSocket 帧'); return; }
+      } catch { reportBadFrame(); return; }
       const {type, streamId, value, error} = message;
       const global = streamId === eventStreamId;
       const id = streams.get(streamId);
       if (type === 'end' || type === 'error') {
+        if (type === 'error' && !global && id && isRecord(error) && error.code === 'session/not-found') {
+          streams.delete(streamId);
+          subscribed.delete(id);
+          this.forget(id);
+          enqueue({type: 'session/missing', sessionId: id});
+          return;
+        }
+        if (type === 'error' && (global || id)) {
+          streamFailure = new OperationError('read_event_stream', failureReason(error, 'host_error'), {cause: error});
+          return close();
+        }
         if (global) return close();
         if (!id) return;
         streams.delete(streamId);
         subscribed.delete(id);
-        if (type === 'error') {
-          if (isRecord(error) && error.code === 'session/not-found') this.forget(id);
-          else close();
-        } else if (this.desired.has(id)) {
+        if (this.desired.has(id)) {
           const timer = setTimeout(() => {
             timers.delete(timer);
             if (this.desired.has(id)) subscribe(id);
@@ -207,7 +248,8 @@ export class DshClient {
       if (global && value.type === 'ready' && typeof value.clientId === 'string') clientId = value.clientId;
       const frame = global && clientId && value.type === 'waterfall' ? waterfall(clientId, value)
         : id && this.desired.has(id) ? sessionFrame(id, value) : undefined;
-      if (frame) { inbox.push(frame); wake?.(); }
+      if (frame) enqueue(frame);
+      else if (id && this.desired.has(id) && (value.type === 'event' || value.type === 'snapshot')) reportBadFrame();
     };
     socket.addEventListener('open', open);
     socket.addEventListener('message', receive);
@@ -217,7 +259,10 @@ export class DshClient {
       for (;;) {
         const next = inbox.shift();
         if (next) yield next;
-        else if (ended) return;
+        else if (ended) {
+          if (streamFailure) throw streamFailure;
+          return;
+        }
         else await new Promise<void>(resolve => { wake = resolve; });
       }
     } finally {
@@ -233,14 +278,18 @@ export class DshClient {
     }
   }
 
-  private async *poll(onOpen: () => void): AsyncGenerator<Frame> {
+  private async *poll(onOpen: () => void, recoveringSessionId?: string): AsyncGenerator<Frame> {
     let cursor: number | undefined;
     const seen = new Set<string>();
     for (;;) {
       const response = await this.request('/api/events' + (cursor === undefined ? '' : '?cursor=' + cursor));
-      if (!response.ok) { await response.body?.cancel(); throw new Error('DSH 事件轮询失败'); }
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new OperationError('poll_dsh_events', httpFailure(response.status));
+      }
       const page = eventPage.parse(await response.json());
       let high = Math.max(cursor ?? 0, page.latest ?? page.cursor ?? page.nextCursor ?? 0);
+      const recovered: Extract<SessionFrame, {type: 'session/snapshot'}>['records'] = [];
       for (const item of page.events) {
         const seq = sequence(item);
         high = Math.max(high, seq);
@@ -255,8 +304,15 @@ export class DshClient {
           if (!first.done) seen.delete(first.value);
         }
         if (cursor !== undefined && this.desired.has(frame.sessionId)) yield frame;
+        if (cursor === undefined && frame.sessionId === recoveringSessionId &&
+            frame.type === 'session/event') recovered.push(frame.event);
       }
-      if (cursor === undefined) onOpen();
+      if (cursor === undefined) {
+        if (recoveringSessionId && recovered.length) {
+          yield {type: 'session/snapshot', sessionId: recoveringSessionId, records: recovered};
+        }
+        onOpen();
+      }
       cursor = high;
       await sleep(1500);
     }

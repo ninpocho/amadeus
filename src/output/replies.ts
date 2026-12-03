@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { Config } from '../config.js';
 import { isRecord } from '../record.js';
 import { containsSensitiveText } from '../sensitive.js';
+import { logFailure } from '../log.js';
 
 export class GroupReplyService {
   readonly server;
@@ -61,7 +62,13 @@ export class GroupReplyService {
         if (length > 8192) return reply(413, '请求过大');
         chunks.push(part);
       }
-      const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      let body: unknown;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch (error) {
+        if (error instanceof SyntaxError) return reply(400, '无效 JSON');
+        throw error;
+      }
       const text = isRecord(body) ? body.text : undefined;
       if (!isRecord(body) || Object.keys(body).length !== 1 || typeof text !== 'string' || !text.trim() || text.length > 500) {
         return reply(400, '仅接受一条 1 到 500 字的文本');
@@ -73,7 +80,8 @@ export class GroupReplyService {
       await this.sendText(entry.conversationId, text);
       reply(200, '已发送');
     } catch (error) {
-      reply(error instanceof SyntaxError ? 400 : 502, error instanceof SyntaxError ? '无效 JSON' : '未取得平台发送回执');
+      logFailure('warn', 'group_reply_failed', 'send_group_reply', error);
+      reply(502, '未取得平台发送回执');
     }
   }
 

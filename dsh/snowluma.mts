@@ -7,9 +7,15 @@ import { z } from 'zod';
 import type { Config } from '../src/config.js';
 import { getOneBotAccount } from '../src/platform/onebot-account.js';
 import { isLoopbackBaseUrl } from '../src/agent/discovery.js';
+import { isRecord } from '../src/record.js';
+import { readSnowLumaPassword } from './windows-credentials.mjs';
+import { httpFailure, OperationError } from '../src/failure.js';
+import { logFailure } from '../src/log.js';
 
 export type SnowLumaStatus = 'idle' | 'starting' | 'waiting-account' | 'waiting-onebot' | 'verified'
-  | 'configuration' | 'authentication' | 'wrong-account' | 'ambiguous-account' | 'timeout' | 'failed';
+  | 'configuration' | 'authentication' | 'two-factor' | 'credential-store' | 'wrong-account'
+  | 'ambiguous-account' | 'timeout' | 'failed';
+type AuthenticationFailure = 'authentication' | 'two-factor';
 
 const processes = z.object({
   list: z.array(z.object({
@@ -44,7 +50,7 @@ async function webUiAvailable(origin: string, signal: AbortSignal): Promise<bool
   }
   if (!response.ok) {
     await response.body?.cancel();
-    throw new Error('SnowLuma 控制台不可用');
+    throw new OperationError('check_snowluma_console', httpFailure(response.status));
   }
   z.object({appearance: z.object({customCss: z.literal('')})}).parse(await response.json());
   return true;
@@ -67,13 +73,49 @@ async function launch(installDir: string, signal: AbortSignal): Promise<void> {
   child.unref();
 }
 
+async function ensureWebUi(config: Config['snowStartup'], signal: AbortSignal): Promise<boolean> {
+  if (!isLoopbackBaseUrl(config.webUiUrl)) return false;
+  if (await webUiAvailable(config.webUiUrl, signal)) return true;
+  if (process.platform !== 'win32' || !path.isAbsolute(config.installDir)) return false;
+  await launch(config.installDir, signal);
+  do {
+    await sleep(1_000, undefined, {signal});
+  } while (!await webUiAvailable(config.webUiUrl, signal));
+  return true;
+}
+
+async function authenticate(origin: string, password: string, signal: AbortSignal): Promise<
+  {token: string} | {error: AuthenticationFailure}
+> {
+  const response = await request(origin, '/api/login', signal, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({password}),
+  });
+  const payload: unknown = await response.json().catch(() => undefined);
+  if (isRecord(payload) && payload.needsTotp === true) return {error: 'two-factor'};
+  const credentials = login.safeParse(payload);
+  if (!response.ok || !credentials.success) return {error: 'authentication'};
+  return {token: credentials.data.token};
+}
+
+export async function verifySnowLumaPassword(
+  config: Config['snowStartup'],
+  password: string,
+  signal: AbortSignal,
+): Promise<AuthenticationFailure | 'configuration' | undefined> {
+  if (!await ensureWebUi(config, signal)) return 'configuration';
+  const result = await authenticate(config.webUiUrl, password, signal);
+  if ('error' in result) return result.error;
+}
+
 export async function startSnowLuma(
   config: Config,
   report: (status: SnowLumaStatus) => void,
   cancellation: AbortSignal,
 ): Promise<SnowLumaStatus> {
   const {bot} = config.snow;
-  const {installDir, webUiUrl, webUiPassword} = config.snowStartup;
+  const {webUiUrl, webUiPassword} = config.snowStartup;
   if (!bot || !isLoopbackBaseUrl(webUiUrl) || !isLoopbackBaseUrl(config.snow.httpUrl)) return 'configuration';
   const wsUrl = URL.parse(config.snow.wsUrl);
   if (!wsUrl || !['ws:', 'wss:'].includes(wsUrl.protocol) ||
@@ -84,21 +126,18 @@ export async function startSnowLuma(
     const account = await getOneBotAccount(config.snow, signal);
     if (account) return account === bot ? 'verified' : 'wrong-account';
     report('starting');
-    if (!await webUiAvailable(webUiUrl, signal)) {
-      if (process.platform !== 'win32' || !path.isAbsolute(installDir)) return 'configuration';
-      await launch(installDir, signal);
-      while (!await webUiAvailable(webUiUrl, signal)) await sleep(1_000, undefined, {signal});
+    if (!await ensureWebUi(config.snowStartup, signal)) return 'configuration';
+    let password;
+    try {
+      password = await readSnowLumaPassword(webUiUrl) ?? webUiPassword;
+    } catch (error) {
+      logFailure('error', 'snowluma_credentials_load_failed', 'read_snowluma_credentials', error);
+      return 'credential-store';
     }
-    if (!webUiPassword) return 'authentication';
-
-    const response = await request(webUiUrl, '/api/login', signal, {
-      method: 'POST',
-      headers: {'content-type': 'application/json'},
-      body: JSON.stringify({password: webUiPassword}),
-    });
-    const credentials = login.safeParse(await response.json());
-    if (!response.ok || !credentials.success) return 'authentication';
-    const headers = {authorization: 'Bearer ' + credentials.data.token};
+    if (!password) return 'authentication';
+    const credentials = await authenticate(webUiUrl, password, signal);
+    if ('error' in credentials) return credentials.error;
+    const headers = {authorization: 'Bearer ' + credentials.token};
     const requested = new Set<number>();
     for (;;) {
       const account = await getOneBotAccount(config.snow, signal);
@@ -111,7 +150,7 @@ export async function startSnowLuma(
       }
       if (!response.ok) {
         await response.body?.cancel();
-        return 'failed';
+        throw new OperationError('list_snowluma_processes', httpFailure(response.status));
       }
       const {list} = processes.parse(await response.json());
       const candidates = list.filter(process => String(process.loggedIn ? process.uin : process.account?.uin) === bot);
@@ -120,14 +159,19 @@ export async function startSnowLuma(
       report(candidate ? 'waiting-onebot' : 'waiting-account');
       if (candidate && !candidate.loggedIn && !requested.has(candidate.pid) && candidate.status === 'available') {
         const result = await request(webUiUrl, '/api/processes/' + candidate.pid + '/load', signal, {method: 'POST', headers});
+        if (!result.ok) {
+          await result.body?.cancel();
+          throw new OperationError('load_snowluma_process', httpFailure(result.status));
+        }
         const payload = z.object({success: z.literal(true)}).safeParse(await result.json());
-        if (!result.ok || !payload.success) return 'failed';
+        if (!payload.success) throw new OperationError('load_snowluma_process', 'invalid_response', {cause: payload.error});
         requested.add(candidate.pid);
       }
       await sleep(1_500, undefined, {signal});
     }
-  } catch {
+  } catch (error) {
     if (cancellation.aborted) return 'idle';
+    logFailure('warn', 'snowluma_start_failed', 'start_snowluma', signal.aborted ? signal.reason : error);
     return signal.aborted ? 'timeout' : 'failed';
   }
 }

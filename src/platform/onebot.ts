@@ -1,9 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Config } from '../config.js';
 import { validId } from '../config.js';
-import type { PlatformMessage, PlatformPort } from '../core/contracts.js';
+import type { PlatformMessage, PlatformPort, SendReceipt } from '../core/contracts.js';
 import { isRecord } from '../record.js';
-import { getOneBotAccount } from './onebot-account.js';
+import { requireOneBotAccount } from './onebot-account.js';
+import { failureReason, httpFailure, OperationError, type FailureReason } from '../failure.js';
+import { logEvent, logFailure } from '../log.js';
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;
@@ -39,9 +41,10 @@ export class OneBotPlatform implements PlatformPort {
 
   async connect(receive: (message: PlatformMessage) => void, onConnection = (_connected: boolean) => {}): Promise<void> {
     if (this.connection) return this.connection;
-    const endpoint = new URL(this.gateway.wsUrl);
-    if (!['ws:', 'wss:'].includes(endpoint.protocol) || endpoint.href.includes('#') || endpoint.username || endpoint.password) {
-      throw new Error('SnowLuma WebSocket 地址无效');
+    const endpoint = URL.parse(this.gateway.wsUrl);
+    if (!endpoint || !['ws:', 'wss:'].includes(endpoint.protocol) || endpoint.href.includes('#') ||
+        endpoint.username || endpoint.password) {
+      throw new OperationError('configure_onebot_address', 'invalid_config');
     }
     if (this.gateway.wsToken && !endpoint.searchParams.has('access_token')) {
       endpoint.searchParams.set('access_token', this.gateway.wsToken);
@@ -49,7 +52,10 @@ export class OneBotPlatform implements PlatformPort {
 
     const ready = Promise.withResolvers<void>();
     this.connection = ready.promise;
-    void this.followEvents(endpoint, receive, ready, onConnection);
+    void this.followEvents(endpoint, receive, ready, onConnection).catch(error => {
+      logFailure('error', 'onebot_event_loop_failed', 'read_onebot_events', error);
+      ready.resolve();
+    });
     return this.connection;
   }
 
@@ -60,8 +66,9 @@ export class OneBotPlatform implements PlatformPort {
     onConnection: (connected: boolean) => void,
   ): Promise<void> {
     let reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+    let lastFailure: FailureReason | undefined;
     for (;;) {
-      await new Promise<void>(finished => {
+      const reason = await new Promise<FailureReason>(finished => {
         const socket = new WebSocket(endpoint);
         socket.binaryType = 'arraybuffer';
         const receiveFrame = (event: MessageEvent<unknown>) => {
@@ -79,10 +86,12 @@ export class OneBotPlatform implements PlatformPort {
         const opened = () => {
           clearTimeout(deadline);
           reconnectDelay = INITIAL_RECONNECT_DELAY_MS;
+          if (lastFailure) logEvent('info', 'onebot_reconnected', 'read_onebot_events');
+          lastFailure = undefined;
           onConnection(true);
           ready.resolve();
         };
-        const disconnected = () => {
+        const disconnect = (reason: FailureReason) => {
           clearTimeout(deadline);
           socket.removeEventListener('open', opened);
           socket.removeEventListener('message', receiveFrame);
@@ -90,37 +99,59 @@ export class OneBotPlatform implements PlatformPort {
           socket.removeEventListener('error', disconnected);
           if (socket.readyState < WebSocket.CLOSING) socket.close();
           onConnection(false);
-          finished();
+          finished(reason);
         };
-        const deadline = setTimeout(disconnected, CONNECT_TIMEOUT_MS);
+        const disconnected = (event: Event) => {
+          disconnect(failureReason('error' in event ? event.error : undefined, 'connection_lost'));
+        };
+        const deadline = setTimeout(() => disconnect('timeout'), CONNECT_TIMEOUT_MS);
         socket.addEventListener('open', opened, {once: true});
         socket.addEventListener('message', receiveFrame);
         socket.addEventListener('close', disconnected, {once: true});
         socket.addEventListener('error', disconnected, {once: true});
       });
-      if (reconnectDelay === INITIAL_RECONNECT_DELAY_MS) console.error('SnowLuma 连接中断，正在重连');
-      ready.reject(new Error('SnowLuma WebSocket 尚未就绪'));
+      if (reason !== lastFailure) logEvent('warn', 'onebot_disconnected', 'read_onebot_events', reason);
+      lastFailure = reason;
+      ready.resolve();
       await sleep(reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY_MS);
     }
   }
 
-  async send(conversationId: string, text: string): Promise<'sent' | 'failed' | 'unknown'> {
+  async send(conversationId: string, text: string): Promise<SendReceipt> {
     const match = /^(private|group):([1-9]\d*)$/.exec(conversationId);
     if (!match || !validId(match[2])) throw new Error('平台会话标识无效');
     const id = Number(match[2]);
     const action = match[1] === 'private' ? 'send_private_msg' : 'send_group_msg';
     const destination = match[1] === 'private' ? {user_id: id} : {group_id: id};
-    if (this.gateway.bot && await getOneBotAccount(this.gateway) !== this.gateway.bot) return 'failed';
+    if (this.gateway.bot) {
+      try {
+        if (await requireOneBotAccount(this.gateway) !== this.gateway.bot) {
+          return {status: 'failed', error: new OperationError('verify_onebot_account', 'permission_denied')};
+        }
+      } catch (cause) {
+        return {status: 'failed', error: new OperationError('verify_onebot_account', failureReason(cause), {cause})};
+      }
+    }
     try {
       const response = await fetch(this.gateway.httpUrl.replace(/\/+$/, '') + '/' + action, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
         headers: {'content-type': 'application/json', ...(this.gateway.accessToken ? {authorization: 'Bearer ' + this.gateway.accessToken} : {})},
         body: JSON.stringify({...destination, message: [{type: 'text', data: {text: text.replace(/\[CQ:/gi, '[CQ：')}}]}),
       });
+      if (!response.ok) {
+        const reason = httpFailure(response.status);
+        await response.body?.cancel();
+        return {status: 'unknown', error: new OperationError('send_onebot_text', reason)};
+      }
       const body: unknown = await response.json();
-      if (isRecord(body) && response.ok && body.status === 'ok' && body.retcode === 0) return 'sent';
-      return isRecord(body) && body.status === 'failed' ? 'failed' : 'unknown';
-    } catch { return 'unknown'; }
+      if (isRecord(body) && body.status === 'ok' && body.retcode === 0) return {status: 'sent'};
+      const failed = isRecord(body) && body.status === 'failed';
+      const reason = failed ? 'request_rejected' : 'invalid_response';
+      return {status: failed ? 'failed' : 'unknown', error: new OperationError('send_onebot_text', reason)};
+    } catch (cause) {
+      const error = new OperationError('send_onebot_text', failureReason(cause, 'network_error'), {cause});
+      return {status: 'unknown', error};
+    }
   }
 }

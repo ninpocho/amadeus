@@ -15,8 +15,10 @@ export interface ChatMessage {
 
 export interface PlatformPort {
   connect(receive: (message: PlatformMessage) => void): Promise<void>;
-  send(conversationId: string, text: string): Promise<'sent' | 'failed' | 'unknown'>;
+  send(conversationId: string, text: string): Promise<SendReceipt>;
 }
+
+export type SendReceipt = {status: 'sent'} | {status: 'failed' | 'unknown'; error: Error};
 
 export interface AgentResult {
   reason: 'completed' | 'error' | 'cancelled';

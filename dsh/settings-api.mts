@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isRecord } from '../src/record.js';
+import { logFailure } from '../src/log.js';
 
 export interface SettingsHost {
   webServer: {getOrigin(): string; register(route: {
@@ -15,6 +16,7 @@ export function registerSettings(
   status: () => Promise<object>,
   update: (enabled: boolean) => Promise<void>,
   retry: () => Promise<void>,
+  savePassword: (password: string) => Promise<string | undefined>,
 ): () => void {
   return ctx.webServer.register({
     kind: 'exact',
@@ -38,21 +40,32 @@ export function registerSettings(
         for await (const chunk of request) {
           const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           length += part.length;
-          if (length > 1024) return reply(413);
+          if (length > 2048) return reply(413);
           chunks.push(part);
         }
-        const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        let body: unknown;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch (error) {
+          if (error instanceof SyntaxError) return reply(400);
+          throw error;
+        }
         if (!isRecord(body) || Object.keys(body).length !== 1) return reply(400);
         if (typeof body.autoStartSnowLuma === 'boolean') {
           await update(body.autoStartSnowLuma);
         } else if (body.retry === true) {
           await retry();
+        } else if (typeof body.snowLumaPassword === 'string' &&
+            body.snowLumaPassword.length > 0 && body.snowLumaPassword.length <= 256) {
+          const credentialError = await savePassword(body.snowLumaPassword);
+          return reply(200, {...await status(), credentialError});
         } else {
           return reply(400);
         }
         return reply(200, await status());
       } catch (error) {
-        return reply(error instanceof SyntaxError ? 400 : 503);
+        logFailure('error', 'desktop_settings_failed', 'handle_desktop_settings', error);
+        return reply(503);
       }
     },
   });

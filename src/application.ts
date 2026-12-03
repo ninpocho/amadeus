@@ -12,6 +12,9 @@ import { GlobalScheduler } from './scheduler/global.js';
 import { OutputDispatcher } from './output/dispatcher.js';
 import { GroupReplyService } from './output/replies.js';
 import type { AgentPort, ChatMessage } from './core/contracts.js';
+import type { RecoveryState } from './agent/turn-recovery.js';
+import { failureReason, OperationError } from './failure.js';
+import { logFailure } from './log.js';
 
 async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDispatcher,
   replies: Pick<GroupReplyService, 'issue' | 'revoke'>): Promise<void> {
@@ -19,8 +22,8 @@ async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDis
   let result;
   try {
     result = await agent.run(message, ticket);
-  } catch {
-    console.error('Agent 消息投递失败');
+  } catch (error) {
+    logFailure('error', 'agent_delivery_failed', 'run_turn', error);
     await output.sendText(message.conversationId, '本次消息投递失败，请检查桥接与 DSH。');
     return;
   } finally {
@@ -34,7 +37,7 @@ async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDis
 
 export async function startApplication(
   launchUrl?: string,
-  reportConnection = (_service: 'dsh' | 'onebot', _connected: boolean) => {},
+  reportConnection = (_service: 'dsh' | 'onebot', _connected: boolean, _recovery?: RecoveryState) => {},
 ): Promise<void> {
   const config = await loadConfig();
   const explicitAddress = launchUrl ?? process.env.DSH_WEB_URL;
@@ -46,25 +49,29 @@ export async function startApplication(
   if (!explicitAddress && (!address || (isLoopbackBaseUrl(address) && !await probeDshBaseUrl(new URL(address).origin)))) {
     address = await discoverDshBaseUrl() || address;
   }
-  if (!isLoopbackBaseUrl(address)) throw new Error('请设置本机 DSH_WEB_URL');
-  if (!token) throw new Error(launchUrl === undefined ? 'DSH_TOKEN_REQUIRED' : 'Amadeus 宿主启动地址缺少令牌');
+  if (!isLoopbackBaseUrl(address)) throw new OperationError('configure_dsh_address', 'invalid_config');
+  if (!token) throw new OperationError('read_dsh_launch_token', 'not_found');
   const platform = new OneBotPlatform(config.snow);
   const output = new OutputDispatcher(platform, destination => Boolean(presetFor(destination, config)));
   const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text), token);
   const controls = new OwnerInteractions(text => output.sendText('private:' + config.owner, text));
   replies.server.listen(config.port, '127.0.0.1');
-  await once(replies.server, 'listening');
+  await once(replies.server, 'listening').catch((cause: unknown) => {
+    throw new OperationError('listen_group_reply', failureReason(cause), {cause});
+  });
 
-  await mkdir(config.cwd, {recursive: true});
+  await mkdir(config.cwd, {recursive: true}).catch((cause: unknown) => {
+    throw new OperationError('create_session_directory', failureReason(cause), {cause});
+  });
   const agent = new DshAgent(new DshClient(new URL(address).origin, token), config, await createSessionRegistry(config), controls);
   const scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
-  await agent.start(ready => {
-    scheduler.setAvailable(ready);
-    reportConnection('dsh', ready);
+  await agent.start(({connected, recovery}) => {
+    scheduler.setAvailable(connected && recovery === 'idle');
+    reportConnection('dsh', connected, recovery);
   });
   await platform.connect(input => {
     const message = acceptMessage(input, config);
     if (!message || (message.audience === 'owner' && controls.consume(message.text))) return;
     scheduler.enqueue(message);
-  }, connected => reportConnection('onebot', connected)).catch(() => console.error('等待 SnowLuma 重新连接'));
+  }, connected => reportConnection('onebot', connected));
 }

@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../core/contracts.js';
+import { logEvent, logFailure } from '../log.js';
 
 interface WaitingMessage {
   message: ChatMessage;
@@ -24,7 +25,7 @@ export class GlobalScheduler {
     const queue = this.queues.get(message.conversationId) ?? [];
     if (queue.length === this.limit) {
       queue.shift();
-      console.error('会话队列已满，已丢弃最早的等待消息');
+      logEvent('warn', 'waiting_message_dropped', 'enqueue_turn');
     }
     queue.push({message, sequence: ++this.sequence});
     this.queues.set(message.conversationId, queue);
@@ -60,7 +61,7 @@ export class GlobalScheduler {
         const next = this.takeNext();
         if (!next) break;
         try { await this.run(next); }
-        catch { console.error('回合处理失败'); }
+        catch (error) { logFailure('error', 'turn_processing_failed', 'dispatch_turn', error); }
       }
     } finally {
       this.running = false;
