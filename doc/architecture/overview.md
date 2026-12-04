@@ -100,7 +100,7 @@ flowchart LR
 | [启动设置](../../dsh/startup-settings.mts)、[设置接口](../../dsh/settings-api.mts) | 启动设置读写本机开关 | 设置接口处理 DSH 同源请求 |
 | [SnowLuma 启动适配器](../../dsh/snowluma.mts) | 校验用户配置的已安装入口 | 调用本机 SnowLuma 控制台和 OneBot 接口，可启动已安装的进程 |
 | [DSH 会话确认插件](../../dsh/session.mts) | 禁止直接读写，通过配置和会话映射模块读取本机数据 | 在 DSH 宿主上注册并响应 `POST /amadeus/session`，通过宿主 API 核验会话及配置主人私聊权限 |
-| [人格存储](../../src/persona/storage.ts) | Desktop 宿主原子替换人格设置，桥接写会话快照，DSH 按会话读取快照 | 禁止 |
+| [人格设置](../../src/persona/settings.ts)、[人格存储](../../src/persona/storage.ts) | 读取本机 JSON 和 Markdown。桥接导出旧配置，保存有效配置与会话快照。DSH 按会话读取快照 | 禁止 |
 | [DSH 安装脚本](../../scripts/setup-dsh.mts) | 安装阶段读写选定 profile 的补丁及备份 | 禁止 |
 
 `bridge.ts` 负责进程启动与退出。运行边界通过 `log.ts` 输出固定事件、操作和原因码。错误包装在进程内保留原始异常作为 `cause`，日志只使用预定义字段，避免写入 QQ 号、消息内容或令牌。 [进程入口](../../src/bridge.ts) · [日志](../../src/log.ts) · [仓库约定](../../AGENTS.md)

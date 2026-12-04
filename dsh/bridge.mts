@@ -2,7 +2,9 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isLoopbackBaseUrl } from '../src/agent/discovery.js';
 import { isRecord } from '../src/record.js';
-import { registerPersonaSettings, registerSettings, type SettingsHost } from './settings-api.mjs';
+import { registerSettings, type SettingsHost } from './settings-api.mjs';
+import { personaConfigFile } from '../src/config.js';
+import { hasPersonaConfigError } from '../src/persona/settings.js';
 import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
 import type { DshTransport } from '../src/agent/event-stream.js';
@@ -32,9 +34,9 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
     let bridgeReady = false;
     const startup = createSnowLumaStartup();
     const ready = ctx.get('loader')?.await();
-    const unregisterPersona = registerPersonaSettings(ctx);
     const unregister = registerSettings(ctx, async () => ({
       ...await startup.status(), bridge: bridgeState, ready: bridgeReady, dshConnected, dshTransport, dshRecovery, oneBot,
+      personaConfigFile, personaConfigError: await hasPersonaConfigError(),
     }), startup.update, async () => {
       await ready;
       await startup.start();
@@ -111,7 +113,6 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
 
     return async () => {
       disposed = true;
-      unregisterPersona();
       unregister();
       startup.dispose();
       const bridge = child;

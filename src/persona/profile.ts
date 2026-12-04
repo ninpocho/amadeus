@@ -8,7 +8,7 @@ const maskId = z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const mask = z.object({id: maskId, name: z.string().trim().min(1).max(48), text: z.string().trim().min(1).max(MASK_LIMIT)}).strict();
 const group = z.object({groupId: z.string().refine(validId), maskId}).strict();
 
-export const profileSchema = z.object({
+export const legacyProfileSchema = z.object({
   base: z.string().trim().max(BASE_LIMIT),
   masks: z.array(mask).max(32),
   ownerMask: maskId.nullable(),
@@ -21,15 +21,18 @@ export const profileSchema = z.object({
     profile.groups.every(item => ids.has(item.maskId));
 });
 
+export const profileSchema = z.object({
+  base: z.string().max(BASE_LIMIT),
+  owner: z.string().max(MASK_LIMIT),
+  groups: z.record(z.string().refine(validId), z.string().min(1).max(MASK_LIMIT)),
+}).strict();
+
 export type PersonaProfile = z.infer<typeof profileSchema>;
-export const emptyProfile: PersonaProfile = {base: '', masks: [], ownerMask: null, groups: []};
+export const emptyProfile: PersonaProfile = {base: '', owner: '', groups: {}};
 
 export function composePersona(profile: PersonaProfile, conversationId: string): string {
   const isGroup = conversationId.startsWith('group:');
-  const selection = isGroup
-    ? profile.groups.find(item => item.groupId === conversationId.slice('group:'.length))?.maskId
-    : profile.ownerMask;
-  const scene = profile.masks.find(item => item.id === selection)?.text ?? (isGroup ? GROUP_MASK : '');
+  const scene = isGroup ? profile.groups[conversationId.slice('group:'.length)] ?? GROUP_MASK : profile.owner;
   return [
     profile.base && '【角色底座】\n' + profile.base,
     scene && '【当前场景】\n' + scene,

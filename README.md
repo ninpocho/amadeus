@@ -13,7 +13,7 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 1. 准备 Windows 版 DSH Desktop 0.2.2-rc.5 或更新版本，以及启用了 OneBot HTTP 和 WebSocket 的 SnowLuma。从源码打包时，准备 Node.js 22.13+，在仓库根目录运行 `npm ci --include=dev` 和 `npm pack --pack-destination build`。
 2. 首次安装时，将 `config.example.json` 复制到 `%USERPROFILE%\.dsh\amadeus\config.json`，使用自定义 `DSH_HOME` 时改用其下的 `amadeus` 目录。填写 `ownerQQ`、`allow.groups` 和 SnowLuma 地址。HTTP 令牌填入 `snowluma.accessToken`，WebSocket 有独立令牌时填入 `snowluma.wsToken`。
 3. 从手工注册版升级时，完全退出 Desktop 并停止手动启动的桥接。在旧仓库根目录运行 `npm run build` 和 `npm run migrate:dsh`。迁移会复制配置与状态文件，保留会话工作目录，并备份旧 profile 补丁到 `~/.dsh/_backups/amadeus/desktop/`，然后移除旧 Amadeus 注册项。
-4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.1.0.tgz`。安装后在 **插件 → 已安装 → amadeus-desktop** 查看详情和连接状态，也可从 **设置 → Amadeus** 进入同一配置界面。
+4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.1.0.tgz`。在 **插件 → 已安装 → amadeus-desktop** 查看用法和人格配置路径，在 **设置 → Amadeus** 查看连接状态及管理 SnowLuma。
 
 Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。旧配置的 `consolePort` 仍可指定桥接监听端口。
 
@@ -37,9 +37,24 @@ SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBo
 
 ### QQ 人格与场景
 
-在 **设置 → Amadeus → QQ 人格与场景** 编辑一份共享的角色底座，再创建可复用的场景 mask。在「场景分配」按群号选择 mask，主人私聊也可单独选择。未分配的群使用默认公开场合提示，提醒角色保护私聊和其他群的内容。群的准入由 `config.json` 管理。
+在 `DSH_HOME/amadeus/persona.json` 配置人格。默认路径为 `%USERPROFILE%\.dsh\amadeus\persona.json`，插件详情显示当前使用的路径。
 
-受影响的会话在下次来信时切换。Amadeus 给新会话固定一份角色底座和场景的快照，DSH 在组装系统提示词时读取它。编辑未使用的 mask 或只改名称会保留原会话。旧会话可在 DSH 查看。
+```json
+{
+  "base": "persona/amadeus.md",
+  "owner": "persona/private.md",
+  "groups": {
+    "20001": "persona/tech-group.md",
+    "20002": "persona/tech-group.md"
+  }
+}
+```
+
+`base` 是全部 QQ 会话共用的角色底座，`owner` 是主人私聊的场景，`groups` 按群号匹配场景。路径可用本机绝对路径，或相对 `persona.json` 的路径。文件使用 UTF-8 Markdown，角色底座最多 6000 字符，场景最多 600 字符且需包含正文。各字段可省略，留空配置可写成 `{}`。未分配的群使用默认公开场合提示，群的准入由 `config.json` 管理。
+
+修改配置或 Markdown 后，Amadeus 在下次来信时读取文件。仅当该会话组装出的提示词有变化时才换会话，新会话使用固定快照，旧会话可在 DSH 查看。配置或引用文件有误时沿用上一次有效配置，可在 **设置 → Amadeus** 查看提示。
+
+升级后首次启动时，如果还没有 `persona.json`，Amadeus 会将旧版网页保存的人格导出为 JSON 和 Markdown，原文件保留在 `state/persona/profile.json`。
 
 换会话时会尝试摘录同一会话近期的最多四段文本，随触发切换的普通消息交给新会话。群聊只摘录桥接提交的入站消息，主人私聊也可摘录角色的文本回复。历史不可用时直接继续处理收到的消息。
 
@@ -49,7 +64,7 @@ bundle 的数据位于 `DSH_HOME/amadeus/`，包安装和卸载独立于该目�
 
 普通回合从出队开始计时，群聊最多 2 分钟，主人私聊最多 15 分钟。重启补发和在线投递结果未知时，等待上限为 30 秒。预算内最后 5 秒用于核验 DSH 历史及移除仍在排队的匹配请求。到期后继续调度等待消息。旧请求可能仍在 DSH 执行，同一会话的新请求由 DSH 排队。
 
-角色配置保存在 `state/persona/profile.json`，各 DSH 会话的人格快照保存在 `state/persona/sessions/`。
+上一次有效的人格保存在 `state/persona/last-good.json`，各 DSH 会话的人格快照保存在 `state/persona/sessions/`。
 
 诊断日志写入标准错误流，使用固定的事件、操作和原因码。Desktop 会记录主动关闭、子进程的退出码或终止信号。排查时可以按 `event` 与 `reason` 搜索，例如 `bridge_start_failed` 和 `invalid_json`。
 

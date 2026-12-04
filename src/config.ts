@@ -14,6 +14,7 @@ export const installedDataDir = path.join(dshHome, 'amadeus');
 const dataDir = !existsSync(path.join(installedDataDir, 'config.json')) &&
   existsSync(path.join(packageRoot, 'config.json')) ? packageRoot : installedDataDir;
 export const stateDir = path.join(dataDir, 'state');
+export const personaConfigFile = path.join(dataDir, 'persona.json');
 export const groupPreset = 'amadeus-qq-text';
 const configFile = path.join(dataDir, 'config.json');
 

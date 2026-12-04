@@ -2,8 +2,8 @@ import { presetFor, type Config } from '../config.js';
 import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
 import { summarizeHandoff } from '../persona/handoff.js';
-import { composePersona } from '../persona/profile.js';
-import { personaRevision, readPersonaProfile, saveSessionPersona } from '../persona/storage.js';
+import { composePersona, type PersonaProfile } from '../persona/profile.js';
+import { personaRevision, saveSessionPersona } from '../persona/storage.js';
 import { hasCode } from '../record.js';
 import type { DshClient } from './client.js';
 import type { DshEventStream } from './event-stream.js';
@@ -12,7 +12,8 @@ import type { SessionRegistry } from './session-registry.js';
 export class SessionBinding {
   constructor(private readonly client: Pick<DshClient, 'confirmSession' | 'createSession' | 'readSessionEvents'>,
     private readonly events: Pick<DshEventStream, 'follow' | 'forget'>, private readonly config: Config,
-    private readonly sessions: SessionRegistry, private readonly secrets: readonly string[]) {}
+    private readonly sessions: SessionRegistry, private readonly secrets: readonly string[],
+    private readonly readPersona: () => Promise<PersonaProfile>) {}
 
   ownsPrivateSession(conversationId: string, sessionId: string): boolean {
     return this.config.ownerAllowed && conversationId === 'private:' + this.config.owner &&
@@ -22,7 +23,7 @@ export class SessionBinding {
   async bind(conversationId: string, signal: AbortSignal): Promise<{sessionId: string; handoff?: string}> {
     const preset = presetFor(conversationId, this.config);
     if (!preset) throw new OperationError('bind_session', 'permission_denied');
-    const {profile} = await readPersonaProfile();
+    const profile = await this.readPersona();
     const persona = composePersona(profile, conversationId);
     const revision = personaRevision(persona);
     const previous = this.sessions.get(conversationId);

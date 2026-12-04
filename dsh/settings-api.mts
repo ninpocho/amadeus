@@ -1,7 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { z } from 'zod';
-import { profileSchema } from '../src/persona/profile.js';
-import { createPersonaSettingsWriter, readPersonaProfile } from '../src/persona/storage.js';
 import { isRecord } from '../src/record.js';
 import { logFailure } from '../src/log.js';
 
@@ -44,34 +41,6 @@ async function readSettingsBody(request: IncomingMessage, limit: number): Promis
     if (error instanceof SyntaxError) return {status: 400};
     throw error;
   }
-}
-
-const personaUpdate = z.object({profile: profileSchema, revision: z.string().regex(/^[0-9a-f]{64}$/)}).strict();
-
-export function registerPersonaSettings(ctx: SettingsHost): () => void {
-  const save = createPersonaSettingsWriter();
-  return ctx.webServer.register({
-    kind: 'exact',
-    path: '/amadeus/persona',
-    async handler(request, response) {
-      if (!isSettingsOwner(ctx, request)) return settingsReply(response, 403);
-      try {
-        if (request.method === 'GET') return settingsReply(response, 200, await readPersonaProfile());
-        if (request.method !== 'POST') return settingsReply(response, 405);
-        if (!isSettingsWrite(ctx, request)) return settingsReply(response, 403);
-        const payload = await readSettingsBody(request, 192 * 1024);
-        if ('status' in payload) return settingsReply(response, payload.status);
-        const parsed = personaUpdate.safeParse(payload.body);
-        if (!parsed.success) return settingsReply(response, 400);
-        const result = await save(parsed.data.profile, parsed.data.revision);
-        if (!result) return settingsReply(response, 409);
-        return settingsReply(response, 200, result);
-      } catch (error) {
-        logFailure('error', 'persona_settings_failed', 'handle_persona_settings', error);
-        return settingsReply(response, 503);
-      }
-    },
-  });
 }
 
 export function registerSettings(

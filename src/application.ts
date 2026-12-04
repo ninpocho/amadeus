@@ -17,6 +17,7 @@ import { GroupReplyService } from './output/replies.js';
 import type { AgentPort, AgentResult, ChatMessage, PlatformStatus } from './core/contracts.js';
 import { failureReason, OperationError } from './failure.js';
 import { logFailure } from './log.js';
+import { createPersonaReader } from './persona/settings.js';
 
 async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDispatcher,
   replies: Pick<GroupReplyService, 'issue' | 'revoke'>): Promise<void> {
@@ -91,7 +92,8 @@ export async function startApplication(
     const client = new DshClient(rpc);
     const events = new DshEventStream(origin, rpc);
     const binding = new SessionBinding(client, events, config, await createSessionRegistry(config),
-      [token, config.dsh.authToken ?? '', config.snow.accessToken, config.snow.wsToken, config.snowStartup.webUiPassword]);
+      [token, config.dsh.authToken ?? '', config.snow.accessToken, config.snow.wsToken, config.snowStartup.webUiPassword],
+      await createPersonaReader());
     const agent = new DshAgent(client, events, binding, controls);
     const queue = scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
     let dsh: DshStatus = {connected: false, recovery: 'idle'};
