@@ -1,6 +1,6 @@
 {
   "name": "amadeus-desktop",
-  "version": "0.8.9",
+  "version": "0.1.0",
   "description": "QQ text bridge for DeepSeek Harness Desktop",
   "private": true,
   "license": "MIT",

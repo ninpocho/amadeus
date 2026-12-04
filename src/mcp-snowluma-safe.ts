@@ -9,7 +9,7 @@ const config = await loadConfig().catch((error: unknown) => {
   logFailure('error', 'mcp_start_failed', 'load_config', error);
   process.exit(1);
 });
-const server = new McpServer({ name: 'amadeus', version: '0.8.9' });
+const server = new McpServer({ name: 'amadeus', version: '0.1.0' });
 server.tool('qq_send_message', '向本次点名所在的群回复一条文本。',
   { ticket: z.string().regex(/^ama_[0-9a-f]{48}$/), text: z.string().trim().min(1).max(500) },
   async ({ ticket, text }) => {

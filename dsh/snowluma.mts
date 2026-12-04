@@ -66,7 +66,6 @@ async function launch(installDir: string, signal: AbortSignal): Promise<void> {
     cwd: installDir,
     env: {...process.env, SNOWLUMA_HOOK_AUTOLOAD: '0'},
     stdio: 'ignore',
-    detached: true,
     windowsHide: true,
   });
   await once(child, 'spawn');

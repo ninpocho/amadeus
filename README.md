@@ -13,7 +13,7 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 1. 准备 Windows 版 DSH Desktop 0.2.2-rc.5 或更新版本，以及启用了 OneBot HTTP 和 WebSocket 的 SnowLuma。从源码打包时，准备 Node.js 22.13+，在仓库根目录运行 `npm ci --include=dev` 和 `npm pack --pack-destination build`。
 2. 首次安装时，将 `config.example.json` 复制到 `%USERPROFILE%\.dsh\amadeus\config.json`，使用自定义 `DSH_HOME` 时改用其下的 `amadeus` 目录。填写 `ownerQQ`、`allow.groups` 和 SnowLuma 地址。HTTP 令牌填入 `snowluma.accessToken`，WebSocket 有独立令牌时填入 `snowluma.wsToken`。
 3. 从手工注册版升级时，完全退出 Desktop 并停止手动启动的桥接。在旧仓库根目录运行 `npm run build` 和 `npm run migrate:dsh`。迁移会复制配置与状态文件，保留会话工作目录，并备份旧 profile 补丁到 `~/.dsh/_backups/amadeus/desktop/`，然后移除旧 Amadeus 注册项。
-4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.8.9.tgz`。安装后在 **插件 → 已安装 → amadeus-desktop** 查看详情和连接状态，也可从 **设置 → Amadeus** 进入同一配置界面。
+4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.1.0.tgz`。安装后在 **插件 → 已安装 → amadeus-desktop** 查看详情和连接状态，也可从 **设置 → Amadeus** 进入同一配置界面。
 
 Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。旧配置的 `consolePort` 仍可指定桥接监听端口。
 
