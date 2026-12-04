@@ -1,0 +1,122 @@
+import type { AgentInteraction, AgentPort, AgentResult, ChatMessage } from '../core/contracts.js';
+import { OperationError } from '../failure.js';
+import { logFailure } from '../log.js';
+import { readActiveTurn } from './active-turn.js';
+import type { DshClient } from './client.js';
+import type { DshEvent, DshEventStream, DshTransport } from './event-stream.js';
+import type { Interaction } from './events.js';
+import { ownerRequest } from './interaction.js';
+import type { SessionBinding } from './session-binding.js';
+import { discardTurnRecord, TurnExecution, watchTurn } from './turn-execution.js';
+
+export type RecoveryState = 'idle' | 'retrying';
+
+export interface DshStatus {
+  connected: boolean;
+  transport?: DshTransport;
+  recovery: RecoveryState;
+}
+
+interface ControlEvents {
+  offer(request: AgentInteraction): void;
+  clear(): void;
+}
+
+type PendingTurn = ReturnType<typeof watchTurn>;
+
+export class DshAgent implements AgentPort {
+  private active?: PendingTurn;
+  private running = false;
+  private interactions = Promise.resolve();
+  private interactionConnection = new AbortController();
+  private readonly execution: TurnExecution;
+
+  constructor(private readonly client: DshClient, private readonly events: DshEventStream,
+    private readonly binding: SessionBinding, private readonly controls: ControlEvents) {
+    this.execution = new TurnExecution(client, binding);
+  }
+
+  async start(report: (status: DshStatus) => void,
+    deliverRecovered: (destination: string, result: AgentResult) => Promise<void>, signal: AbortSignal): Promise<void> {
+    const record = await readActiveTurn().catch(error => {
+      logFailure('error', 'turn_recovery_read_failed', 'read_active_turn', error);
+    });
+    signal.throwIfAborted();
+    const retry = record?.retryText && this.binding.ownsPrivateSession(record.conversationId, record.sessionId)
+      ? {turn: watchTurn(record), text: record.retryText} : undefined;
+    if (record && !retry) await discardTurnRecord(record.requestId);
+    let recovery: RecoveryState = retry ? 'retrying' : 'idle';
+    let transport: DshTransport | undefined;
+    const ready = Promise.withResolvers<void>();
+    const publish = () => report({connected: transport !== undefined, transport, recovery});
+    if (retry) {
+      this.active = retry.turn;
+      this.events.follow(retry.turn.record.sessionId);
+      void ready.promise.then(async () => {
+        if (signal.aborted) return;
+        let result: AgentResult;
+        try {
+          result = await this.execution.retry(retry.turn, retry.text);
+        } finally {
+          this.finish();
+          recovery = 'idle';
+          publish();
+        }
+        if (!signal.aborted) await deliverRecovered(retry.turn.record.conversationId, result);
+      }).catch(error => logFailure('warn', 'turn_recovery_failed', 'retry_turn', error));
+    }
+    publish();
+    void this.events.listen(frame => this.handle(frame), connectedTransport => {
+      transport = connectedTransport;
+      if (transport) ready.resolve();
+      else {
+        this.interactionConnection.abort();
+        this.interactionConnection = new AbortController();
+        this.controls.clear();
+      }
+      publish();
+    }, () => this.active?.record.sessionId, signal).catch(error => {
+      logFailure('error', 'dsh_event_loop_failed', 'read_event_stream', error);
+    });
+  }
+
+  async run(message: ChatMessage, replyTicket?: string): Promise<AgentResult> {
+    if (this.running || this.active) throw new OperationError('start_turn', 'invalid_state');
+    this.running = true;
+    try {
+      return await this.execution.run(message, replyTicket, turn => { this.active = turn; });
+    } finally {
+      this.finish();
+      this.running = false;
+    }
+  }
+
+  private finish(): void {
+    this.active?.dispose();
+    this.active = undefined;
+    this.controls.clear();
+  }
+
+  private handle(frame: DshEvent): void {
+    const turn = this.active;
+    if (!turn || frame.sessionId !== turn.record.sessionId || turn.outcome) return;
+    if (frame.type === 'session/missing') {
+      turn.settle({text: '', reason: 'error'});
+    } else if (frame.type === 'approval/requested' || frame.type === 'question/requested') {
+      if (!turn.started || !this.binding.ownsPrivateSession(turn.record.conversationId, frame.sessionId)) return;
+      const signal = AbortSignal.any([turn.signal, this.interactionConnection.signal]);
+      this.interactions = this.interactions.then(() => this.offerInteraction(frame, signal)).catch(error => {
+        if (!signal.aborted) logFailure('warn', 'owner_interaction_check_failed', 'confirm_session', error);
+      });
+    } else {
+      turn.observe(frame);
+    }
+  }
+
+  private async offerInteraction(frame: Interaction, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    await this.client.confirmSession(frame.sessionId, signal);
+    if (signal.aborted) return;
+    this.controls.offer(ownerRequest(frame, value => this.client.respond(frame.clientId, frame.eventId, value, signal)));
+  }
+}

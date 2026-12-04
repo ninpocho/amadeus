@@ -1,22 +1,66 @@
 # Amadeus
 
-Amadeus 把 QQ 接入 DeepSeek Harness（DSH）。SnowLuma 收发 QQ 消息，本地桥接按来源分流，DSH 插件提供设置界面并配置 agent 会话。本项目基于 [Mieksido/surfcore](https://github.com/Mieksido/surfcore)，沿用 [MIT 许可](LICENSE)。[English](README.en.md)
+Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。主人私聊可以使用现有 DSH 本机工具并在 QQ 回答提问、批准或拒绝操作。获准的群只在明确 @ 机器人时唤醒，每群独立会话，每次点名可向原群回复一条文本。
 
-为兼容已有安装，DSH 插件包名、数据目录和部分接口仍使用 `surfcore`。`dist/` 中的旧安装器和强制更新提示词属于上游历史产物，请使用下方安装指南安装 Amadeus。
+## 运行时结构
 
-| 项 | 值 |
-| --- | --- |
-| 版本 | `0.8.9` |
-| 目标 DSH | `0.2.1-rc.2` 或更新 |
+平台接入（`src/platform/`）连接 SnowLuma 并解析 OneBot 消息。输入处理（`src/input/`）决定消息是否进入会话，并将主人对审批和提问的回答交回当前回合。调度（`src/scheduler/`）为每个会话维护 FIFO 队列。Agent 适配器（`src/agent/`）管理 DSH 会话、事件订阅和回合完成。输出（`src/output/`）负责文本转换、群回复凭据和平台回执。`src/application.ts` 组装各层。
 
-## 使用
+一个桥接实例同时执行一个聊天回合。当前回合结束后优先取主人私聊，其余消息按到达顺序执行。每个会话最多保留 `queueLimit` 条等待消息，默认 20。队列满时淘汰本会话最早的一条。等待队列保存在内存，重启后清空。
 
-在 Windows 上准备 Node.js 22.13 或更新版本、DSH 和已登录 QQ 的 SnowLuma，然后按[安装指南](docs/manuals/INSTALL.md)配置。主人私聊可以使用本机工具；群聊使用 QQ 预设，按唤醒规则参与对话。群名单和权限细节见[能力边界](docs/standards/BOUNDARIES.md)。
+## 安装与启动
 
-## 语音
+1. 准备 Windows 版 DSH Desktop 0.2.2-rc.5 或更新版本，以及启用了 OneBot HTTP 和 WebSocket 的 SnowLuma。从源码打包时，准备 Node.js 22.13+，在仓库根目录运行 `npm ci --include=dev` 和 `npm pack --pack-destination build`。
+2. 首次安装时，将 `config.example.json` 复制到 `%USERPROFILE%\.dsh\amadeus\config.json`，使用自定义 `DSH_HOME` 时改用其下的 `amadeus` 目录。填写 `ownerQQ`、`allow.groups` 和 SnowLuma 地址。HTTP 令牌填入 `snowluma.accessToken`，WebSocket 有独立令牌时填入 `snowluma.wsToken`。
+3. 从手工注册版升级时，完全退出 Desktop 并停止手动启动的桥接。在旧仓库根目录运行 `npm run build` 和 `npm run migrate:dsh`。迁移会复制配置与状态文件，保留会话工作目录，并备份旧 profile 补丁到 `~/.dsh/_backups/amadeus/desktop/`，然后移除旧 Amadeus 注册项。
+4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.1.0.tgz`。安装后在 **插件 → 已安装 → amadeus-desktop** 查看详情和连接状态，也可从 **设置 → Amadeus** 进入同一配置界面。
 
-AI 发语音默认关闭；在设置页「语音」与工具开关里打开后，模型可通过 `qq_send_voice`、`qq_list_voices` 使用语音。语音引擎是可选安装包，见[语音子系统](docs/work/SUBSYSTEM-VOICE.md)。
+Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。旧配置的 `consolePort` 仍可指定桥接监听端口。
 
-## 维护
+DSH 的 WebSocket 握手超过 10 秒时，桥接会尝试 HTTP 轮询。Amadeus 设置页会显示当前使用轮询或 DSH 暂不可用。连接恢复后继续处理等待消息。
 
-从[架构与消息流](docs/architecture/ARCHITECTURE.md)开始阅读代码。配置样例在 [config.example.json](config.example.json)，本机令牌与聊天数据的处理见 [SECURITY.md](SECURITY.md)。离线审计使用 `npm run test:audit`，协议或桥接改动另跑 `npm run test:regressions`。角色、记忆、语音和排障资料见[文档索引](docs/README.md)。
+SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBot 连接状态，OneBot 已连接且 DSH 可以调度时显示「已就绪」。OneBot 连接循环异常退出时，桥接关闭回复端口并退出。
+
+其他 profile 可使用手工入口。在源码目录运行 `npm run build` 和 `npm run setup:dsh -- <profile>`，重启 DSH 后运行 `npm start`。地址优先取 `DSH_WEB_URL`，其次取 `dsh.baseUrl`。令牌按顺序取 `DSH_LAUNCH_TOKEN`、地址中的 `token` 和 `dsh.authToken`。
+
+### 随 Desktop 启动 SnowLuma
+
+在本机 `config.json` 的 `snowluma` 里填写 `botQQ`（机器人账号）、`installDir`（已安装的 Windows 版 SnowLuma 目录）和 `webUiUrl`（控制台回环地址，默认 `http://127.0.0.1:5099`）。机器人与主人使用不同账号。
+
+打开 **设置 → Amadeus**，选择「登录并保存 SnowLuma 凭据」，输入控制台密码。宿主验证登录后，把密码存入当前 Windows 用户的凭据管理器。保存成功后会移除当前配置里的旧 `snowluma.webUiPassword` 字段。
+
+开启「随 DSH 启动 SnowLuma」。以后登录机器人 QQ 后打开 DSH Desktop，等待页面显示 OneBot 已连接。适配器按 SnowLuma 2.4.2 的控制台接口匹配唯一机器人进程，并通过 OneBot HTTP 核对账号。控制台要求二次验证时，请手动登录控制台并连接机器人。密码改变后，可以通过「更新 SnowLuma 凭据」重新保存。
+
+运行中的 SnowLuma 会被复用。关闭开关会取消本次等待并停用后续自动启动，SnowLuma 进程由用户在控制台管理。
+
+桥接源码位于 `src/`，DSH 插件位于 `dsh/`，安装脚本位于 `scripts/`。修改后运行 `npm run typecheck` 和 `npm run build`，再重启受影响的进程。
+
+### QQ 人格与场景
+
+在 **设置 → Amadeus → QQ 人格与场景** 编辑一份共享的角色底座，再创建可复用的场景 mask。在「场景分配」按群号选择 mask，主人私聊也可单独选择。未分配的群使用默认公开场合提示，提醒角色保护私聊和其他群的内容。群的准入由 `config.json` 管理。
+
+受影响的会话在下次来信时切换。Amadeus 给新会话固定一份角色底座和场景的快照，DSH 在组装系统提示词时读取它。编辑未使用的 mask 或只改名称会保留原会话。旧会话可在 DSH 查看。
+
+换会话时会尝试摘录同一会话近期的最多四段文本，随触发切换的普通消息交给新会话。群聊只摘录桥接提交的入站消息，主人私聊也可摘录角色的文本回复。历史不可用时直接继续处理收到的消息。
+
+## 数据与回滚
+
+bundle 的数据位于 `DSH_HOME/amadeus/`，包安装和卸载独立于该目录。桥接在 `state/text-sessions.json` 保存会话映射，主人私聊在收到提交回执前会将本轮文本和请求标识暂存在 `state/active-turn.json`。桥接重启后沿用原会话和请求 ID 最多补发一次，补发前清除暂存记录。群聊只在收到时提交，内存等待队列随进程退出而清空。
+
+普通回合从出队开始计时，群聊最多 2 分钟，主人私聊最多 15 分钟。重启补发和在线投递结果未知时，等待上限为 30 秒。预算内最后 5 秒用于核验 DSH 历史及移除仍在排队的匹配请求。到期后继续调度等待消息。旧请求可能仍在 DSH 执行，同一会话的新请求由 DSH 排队。
+
+角色配置保存在 `state/persona/profile.json`，各 DSH 会话的人格快照保存在 `state/persona/sessions/`。
+
+诊断日志写入标准错误流，使用固定的事件、操作和原因码。Desktop 会记录主动关闭、子进程的退出码或终止信号。排查时可以按 `event` 与 `reason` 搜索，例如 `bridge_start_failed` 和 `invalid_json`。
+
+首次启动可接回唯一且权限匹配的旧主人会话。旧群的历史留在 DSH，新群会话使用文本专用预设。回退到上一个精简版可使用 `38d310e` 重新构建。恢复旧 bundle 时使用 `4edabd6` 和对应的 profile 备份。
+
+## 验收
+
+用合成账号和临时 profile 验证主人私聊收发、审批、两个群分别 @、未点名及未授权消息丢弃、重启复用会话。群工具只接受一次性凭据和文本，目标由桥接确定。群预设缺失或宿主无法确认会话身份时，桥接报告投递失败。
+
+## 许可证与致谢
+
+Amadeus 独立维护，采用 MIT 许可。感谢 Surfcore 提供的实现和经验。 [Surfcore](https://github.com/Mieksido/surfcore) · [MIT 许可与历史版权声明](LICENSE)
+
+DSH、SnowLuma 及 npm 依赖各自适用其许可。Amadeus 使用 Node.js 的 WebSocket 和 HTTP 客户端与独立运行的 SnowLuma 的 OneBot 接口通信。
