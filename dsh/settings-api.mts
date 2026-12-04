@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isRecord } from '../src/record.js';
 import { logFailure } from '../src/log.js';
+import { generatePersonaTemplates } from '../src/persona/settings.js';
 
 export interface SettingsHost {
   webServer: {getOrigin(): string; register(route: {
@@ -64,6 +65,9 @@ export function registerSettings(
         if ('status' in payload) return reply(payload.status);
         const {body} = payload;
         if (!isRecord(body) || Object.keys(body).length !== 1) return reply(400);
+        if (body.generatePersonaTemplates === true) {
+          return reply(200, {created: await generatePersonaTemplates()});
+        }
         if (typeof body.autoStartSnowLuma === 'boolean') {
           await update(body.autoStartSnowLuma);
         } else if (body.retry === true) {

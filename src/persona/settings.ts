@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { personaConfigFile, readObject, stateDir } from '../config.js';
 import { logFailure } from '../log.js';
 import { hasCode, validId } from '../record.js';
-import { emptyProfile, legacyProfileSchema, profileSchema } from './profile.js';
+import { emptyProfile, GROUP_MASK, profileSchema } from './profile.js';
 import { writePersonaFile, writePersonaJson } from './storage.js';
 
 const filePath = z.string().trim().min(1).refine(value => !value.includes('\0') && !value.includes('://'));
@@ -14,9 +14,7 @@ const filesSchema = z.object({
   groups: z.record(z.string().refine(validId), filePath).optional(),
 }).strict();
 const dataDirectory = path.dirname(personaConfigFile);
-const legacyFile = path.join(stateDir, 'persona', 'profile.json');
 const cacheFile = path.join(stateDir, 'persona', 'last-good.json');
-const legacySchema = z.object({version: z.literal(1), profile: legacyProfileSchema}).strict();
 const starterBase = 'persona/amadeus.md';
 
 function readOptional(file: string) {
@@ -48,38 +46,24 @@ async function readPersonaFiles() {
   return profileSchema.parse({base, owner, groups: Object.fromEntries(groups)});
 }
 
-async function exportLegacyProfile(raw: object) {
-  const {profile} = legacySchema.parse(raw);
-  const directory = path.join(dataDirectory, 'persona');
-  await mkdir(directory, {recursive: true});
-  const exportedDirectory = await mkdtemp(path.join(directory, 'migrated-'));
-  async function exportDocument(filename: string, text: string) {
-    const file = path.join(exportedDirectory, filename);
-    await writeFile(file, text + '\n', {mode: 0o600, flag: 'wx'});
-    return path.relative(dataDirectory, file).split(path.sep).join('/');
-  }
-  const masks = new Map(await Promise.all(profile.masks.map(async (mask, index) =>
-    [mask.id, await exportDocument('mask-' + (index + 1) + '.md', mask.text)] as const)));
-  const base = profile.base ? await exportDocument('base.md', profile.base) : undefined;
-  const owner = profile.ownerMask ? masks.get(profile.ownerMask) : undefined;
-  const groups = Object.fromEntries(profile.groups.map(({groupId, maskId}) => [groupId, masks.get(maskId)]));
-  await writePersonaJson(personaConfigFile, {base, owner, groups}, {exclusive: true});
-}
-
-function ignoreExisting(error: unknown): void {
-  if (!hasCode(error, 'EEXIST')) throw error;
-}
-
-async function initializePersonaConfig(): Promise<void> {
-  const legacy = await readOptional(legacyFile);
-  if (legacy) {
-    await exportLegacyProfile(legacy).catch(ignoreExisting);
-    return;
-  }
-  await writePersonaFile(path.join(dataDirectory, starterBase),
-    '你叫阿玛迪斯。请用简短、自然的中文交流。\n', {exclusive: true}).catch(ignoreExisting);
+export async function generatePersonaTemplates(): Promise<string[]> {
   const config = JSON.stringify({base: starterBase, groups: {}}, null, 2) + '\n';
-  await writePersonaFile(personaConfigFile, config, {exclusive: true}).catch(ignoreExisting);
+  const templates = [
+    [starterBase, '你叫阿玛迪斯。请用简短、自然的中文交流。\n'],
+    ['persona/private.md', '你正在与主人私聊。语气自然，有疑问就先确认。\n'],
+    ['persona/group.md', GROUP_MASK + '\n'],
+    ['persona.json', config],
+  ] as const;
+  const created: string[] = [];
+  for (const [file, text] of templates) {
+    try {
+      await writePersonaFile(path.join(dataDirectory, file), text, {exclusive: true});
+      created.push(file);
+    } catch (error) {
+      if (!hasCode(error, 'EEXIST')) throw error;
+    }
+  }
+  return created;
 }
 
 export async function hasPersonaConfigError(): Promise<boolean> {
@@ -124,7 +108,7 @@ export async function createPersonaReader() {
 
   if (!cached) {
     try {
-      if (!await readOptional(personaConfigFile)) await initializePersonaConfig();
+      if (!await readOptional(personaConfigFile)) await generatePersonaTemplates();
     } catch (error) {
       logFailure('warn', 'persona_initialization_failed', 'initialize_persona_config', error, 'invalid_config');
     }

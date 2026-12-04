@@ -46,6 +46,8 @@ window.__ModuleLoader__.load({
 
     function PluginDetails() {
       const [configFile, setConfigFile] = useState('DSH_HOME/amadeus/persona.json');
+      const [generating, setGenerating] = useState(false);
+      const [feedback, setFeedback] = useState(null);
       useEffect(() => {
         const controller = new AbortController();
         void request(undefined, controller.signal).then(status => {
@@ -53,6 +55,20 @@ window.__ModuleLoader__.load({
         }).catch(() => {});
         return () => controller.abort();
       }, []);
+
+      async function generateTemplates() {
+        setGenerating(true);
+        setFeedback(null);
+        try {
+          const {created} = await request({generatePersonaTemplates: true});
+          setFeedback({text: created.length ? '已补齐 ' + created.join('、') : '示例文件已齐全。'});
+        } catch {
+          setFeedback({error: true, text: '无法补齐示例文件，请检查配置目录后重试。'});
+        } finally {
+          setGenerating(false);
+        }
+      }
+
       return h('section', null,
         h('p', null, 'Amadeus 将 QQ 私聊和群聊接入 DSH。'),
         h('p', null, h('a', {
@@ -60,6 +76,9 @@ window.__ModuleLoader__.load({
         }, '使用文档')),
         h('p', null, '人格配置 ', h('code', null, configFile)),
         h('pre', null, h('code', null, personaExample)),
+        h('button', {type: 'button', disabled: generating, onClick: generateTemplates},
+          generating ? '正在补齐…' : '补齐示例文件'),
+        feedback && h('p', {role: feedback.error ? 'alert' : 'status'}, feedback.text),
       );
     }
 

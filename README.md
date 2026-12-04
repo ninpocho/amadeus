@@ -37,15 +37,15 @@ SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBo
 
 ### QQ 人格与场景
 
-启用插件后，Amadeus 会在首次启动时生成 `DSH_HOME/amadeus/persona.json` 和角色底座示例 `DSH_HOME/amadeus/persona/amadeus.md`。直接编辑 `amadeus.md` 即可试用。默认配置路径为 `%USERPROFILE%\.dsh\amadeus\persona.json`，插件详情显示当前使用的路径。需要配置私聊和群聊场景时，可以自行创建对应的 Markdown 文件，按以下示例分配。
+启用插件后，Amadeus 会在首次启动时生成 `DSH_HOME/amadeus/persona.json`、角色底座示例 `persona/amadeus.md`，以及私聊和群场景示例 `persona/private.md` 和 `persona/group.md`。插件详情里的「补齐示例文件」会创建缺失的内置示例，已有文件会保留。默认配置路径为 `%USERPROFILE%\.dsh\amadeus\persona.json`，插件详情显示当前使用的路径。直接编辑 `amadeus.md` 即可试用，需要启用场景时按以下示例分配。
 
 ```json
 {
   "base": "persona/amadeus.md",
   "owner": "persona/private.md",
   "groups": {
-    "20001": "persona/tech-group.md",
-    "20002": "persona/tech-group.md"
+    "20001": "persona/group.md",
+    "20002": "persona/group.md"
   }
 }
 ```
@@ -53,8 +53,6 @@ SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBo
 `base` 是全部 QQ 会话共用的角色底座，`owner` 是主人私聊的场景，`groups` 按群号匹配场景。路径可用本机绝对路径，或相对 `persona.json` 的路径。文件使用 UTF-8 Markdown，角色底座最多 6000 字符，场景最多 600 字符且需包含正文。各字段可省略，留空配置可写成 `{}`。未分配的群使用默认公开场合提示，群的准入由 `config.json` 管理。
 
 修改配置或 Markdown 后，Amadeus 在下次来信时读取文件。仅当该会话组装出的提示词有变化时才换会话，新会话使用固定快照，旧会话可在 DSH 查看。配置或引用文件有误时沿用上一次有效配置，可在 **设置 → Amadeus** 查看提示。
-
-升级后首次启动时，如果还没有 `persona.json`，Amadeus 会将旧版网页保存的人格导出为 JSON 和 Markdown，原文件保留在 `state/persona/profile.json`。
 
 换会话时会尝试摘录同一会话近期的最多四段文本，随触发切换的普通消息交给新会话。群聊只摘录桥接提交的入站消息，主人私聊也可摘录角色的文本回复。历史不可用时直接继续处理收到的消息。
 
