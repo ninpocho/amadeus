@@ -20,7 +20,9 @@
     "bundle-build/dsh",
     "dsh/cordis.patch.yml",
     "dsh/group-guard",
+    "dsh/plugin-detail.md",
     "dsh/settings/client.js",
+    "locale/en.json",
     "config.example.json"
   ],
   "dsh": {

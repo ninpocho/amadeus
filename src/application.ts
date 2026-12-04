@@ -58,6 +58,8 @@ export async function startApplication(
   reportStatus = (_status: BridgeStatus) => {},
   shutdown?: AbortSignal,
 ): Promise<void> {
+  shutdown?.throwIfAborted();
+  const readPersona = await createPersonaReader();
   const config = await loadConfig();
   const explicitAddress = launchUrl ?? process.env.DSH_WEB_URL;
   let address = explicitAddress || config.dsh.baseUrl;
@@ -93,7 +95,7 @@ export async function startApplication(
     const events = new DshEventStream(origin, rpc);
     const binding = new SessionBinding(client, events, config, await createSessionRegistry(config),
       [token, config.dsh.authToken ?? '', config.snow.accessToken, config.snow.wsToken, config.snowStartup.webUiPassword],
-      await createPersonaReader());
+      readPersona);
     const agent = new DshAgent(client, events, binding, controls);
     const queue = scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
     let dsh: DshStatus = {connected: false, recovery: 'idle'};

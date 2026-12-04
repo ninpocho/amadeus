@@ -41,8 +41,7 @@ window.__ModuleLoader__.load({
 
     const personaExample = JSON.stringify({
       base: 'persona/amadeus.md',
-      owner: 'persona/private.md',
-      groups: {'20001': 'persona/tech-group.md'},
+      groups: {},
     }, null, 2);
 
     function PluginDetails() {

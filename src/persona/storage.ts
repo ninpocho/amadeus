@@ -21,18 +21,24 @@ function snapshotFile(sessionId: string): string {
   return path.join(directory, 'sessions', digest(sessionId) + '.json');
 }
 
-export async function writePersonaJson(file: string, data: object,
-  {signal, exclusive}: {signal?: AbortSignal; exclusive?: boolean} = {}): Promise<void> {
+type WriteOptions = {signal?: AbortSignal; exclusive?: boolean};
+
+export async function writePersonaFile(file: string, text: string,
+  {signal, exclusive}: WriteOptions = {}): Promise<void> {
   await mkdir(path.dirname(file), {recursive: true});
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
-    await writeFile(temporary, JSON.stringify(data) + '\n', {mode: 0o600, flag: 'wx', signal});
+    await writeFile(temporary, text, {mode: 0o600, flag: 'wx', signal});
     signal?.throwIfAborted();
     if (exclusive) await link(temporary, file);
     else await rename(temporary, file);
   } finally {
     await rm(temporary, {force: true}).catch(() => {});
   }
+}
+
+export function writePersonaJson(file: string, data: object, options?: WriteOptions): Promise<void> {
+  return writePersonaFile(file, JSON.stringify(data) + '\n', options);
 }
 
 export function personaRevision(text: string): string | undefined {

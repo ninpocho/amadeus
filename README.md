@@ -37,7 +37,7 @@ SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBo
 
 ### QQ 人格与场景
 
-在 `DSH_HOME/amadeus/persona.json` 配置人格。默认路径为 `%USERPROFILE%\.dsh\amadeus\persona.json`，插件详情显示当前使用的路径。
+启用插件后，Amadeus 会在首次启动时生成 `DSH_HOME/amadeus/persona.json` 和角色底座示例 `DSH_HOME/amadeus/persona/amadeus.md`。直接编辑 `amadeus.md` 即可试用。默认配置路径为 `%USERPROFILE%\.dsh\amadeus\persona.json`，插件详情显示当前使用的路径。需要配置私聊和群聊场景时，可以自行创建对应的 Markdown 文件，按以下示例分配。
 
 ```json
 {
