@@ -11,6 +11,7 @@ import { DshRpcClient } from './agent/rpc-client.js';
 import { SessionBinding } from './agent/session-binding.js';
 import { createSessionRegistry } from './agent/session-registry.js';
 import { createAudiencePolicies, sendOwnerResult, type AudiencePolicy } from './core/audience-policy.js';
+import type { BridgeStatus } from './core/bridge-ipc.js';
 import { conversationKey, makeConversationRef } from './core/conversation.js';
 import { OneBotPlatform } from './platform/onebot.js';
 import { acceptMessage } from './input/normalize.js';
@@ -82,11 +83,7 @@ async function runChat(
   await policy.deliverResult(output, message.conversationId, result);
 }
 
-export interface BridgeStatus {
-  ready: boolean;
-  dsh: DshStatus;
-  oneBot: PlatformStatus;
-}
+export type { BridgeStatus } from './core/bridge-ipc.js';
 
 export interface ManagedAgent extends AgentPort {
   start(

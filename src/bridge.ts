@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { startApplication } from './application.js';
 import { resolveAppPaths } from './config.js';
+import { parseLaunchUrl, type BridgeStatus } from './core/bridge-ipc.js';
 import { enableFileLogging, logFailure } from './log.js';
 import { OperationError } from './failure.js';
 
@@ -12,9 +13,10 @@ async function start(): Promise<void> {
   if (!process.connected) throw new OperationError('connect_desktop_host', 'connection_lost');
 
   process.once('disconnect', () => shutdown.abort());
-  const [launchUrl] = await once(process, 'message', {signal: shutdown.signal}) as [unknown];
-  if (typeof launchUrl !== 'string' || !launchUrl) throw new OperationError('read_launch_url', 'invalid_config');
-  await startApplication(launchUrl, status => {
+  const [rawLaunchUrl] = await once(process, 'message', {signal: shutdown.signal}) as [unknown];
+  const launchUrl = parseLaunchUrl(rawLaunchUrl);
+  if (!launchUrl) throw new OperationError('read_launch_url', 'invalid_config');
+  await startApplication(launchUrl, (status: BridgeStatus) => {
     if (process.connected) process.send?.(status, () => {});
   }, shutdown.signal);
 }

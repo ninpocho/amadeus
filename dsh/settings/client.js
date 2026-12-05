@@ -169,7 +169,7 @@ window.__ModuleLoader__.load({
           }[status.bridge]),
           h('dt', null, 'DSH'),
           h('dd', null, status.dshConnected
-            ? (status.dshTransport === 'polling' ? '已连接，使用 HTTP 轮询' : '已连接')
+            ? '已连接'
             : (status.bridge === 'running' ? 'DSH 暂不可用，消息正在排队' : '等待连接')),
           ...(status.dshRecovery === 'retrying' ? [
             h('dt', null, '回合恢复'),

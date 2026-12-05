@@ -1,24 +1,20 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isLoopbackBaseUrl } from '../src/agent/discovery.js';
-import { isRecord } from '../src/record.js';
-import { registerSettings, type SettingsHost } from './settings-api.mjs';
+import { parseBridgeStatus } from '../src/core/bridge-ipc.js';
+import { registerSettings } from './settings-api.mjs';
 import { resolveAppPaths } from '../src/config.js';
 import { hasPersonaConfigError } from '../src/persona/settings.js';
 import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
-import type { DshTransport } from '../src/agent/event-stream.js';
 import type { PlatformStatus } from '../src/core/contracts.js';
 import { logEvent, logFailure } from '../src/log.js';
+import type { DshHost } from './host-types.mjs';
 
 export const name = 'amadeus-bridge';
 export const inject = ['webServer', 'connection'];
 
-interface Host extends SettingsHost {
-  connection: SettingsHost['connection'] & {authenticatedUrl(origin: string): string};
-  get(name: 'loader'): {await(): Promise<unknown>} | undefined;
-  effect(register: () => () => Promise<void>): void;
-}
+type Host = Pick<DshHost, 'webServer' | 'connection' | 'get' | 'effect'>;
 
 const entry = fileURLToPath(new URL('../src/bridge.js', import.meta.url));
 
@@ -28,7 +24,6 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
     let child: ChildProcess | undefined;
     let bridgeState: 'starting' | 'running' | 'failed' = 'starting';
     let dshConnected = false;
-    let dshTransport: DshTransport | undefined;
     let dshRecovery: RecoveryState = 'idle';
     let oneBot: PlatformStatus = {state: 'connecting'};
     let bridgeReady = false;
@@ -37,7 +32,7 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
     const unregister = registerSettings(ctx, async () => {
       const paths = resolveAppPaths();
       return {
-        ...await startup.status(), bridge: bridgeState, ready: bridgeReady, dshConnected, dshTransport, dshRecovery, oneBot,
+        ...await startup.status(), bridge: bridgeState, ready: bridgeReady, dshConnected, dshRecovery, oneBot,
         personaConfigFile: paths.personaConfigFile, personaConfigError: await hasPersonaConfigError(paths),
       };
     }, startup.update, async () => {
@@ -63,19 +58,12 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       });
       child = bridge;
       bridge.on('spawn', () => { bridgeState = 'running'; });
-      bridge.on('message', (report: unknown) => {
-        if (!isRecord(report) || !isRecord(report.dsh) || !isRecord(report.oneBot) ||
-            typeof report.ready !== 'boolean' || typeof report.dsh.connected !== 'boolean') return;
-        const {connected, transport, recovery} = report.dsh;
-        const {state, retryInMs} = report.oneBot;
-        if (state === 'connecting' || state === 'connected' || state === 'failed' || state === 'stopped') {
-          oneBot = {state};
-        } else if (state === 'retrying' && typeof retryInMs === 'number') {
-          oneBot = {state, retryInMs};
-        } else return;
-        dshConnected = connected;
-        dshTransport = connected && (transport === 'websocket' || transport === 'polling') ? transport : undefined;
-        if (recovery === 'idle' || recovery === 'retrying') dshRecovery = recovery;
+      bridge.on('message', (rawReport: unknown) => {
+        const report = parseBridgeStatus(rawReport);
+        if (!report) return;
+        oneBot = report.oneBot;
+        dshConnected = report.dsh.connected;
+        dshRecovery = report.dsh.recovery;
         bridgeReady = report.ready;
       });
       bridge.on('error', error => {
@@ -87,7 +75,6 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
         bridgeState = 'failed';
         bridgeReady = false;
         dshConnected = false;
-        dshTransport = undefined;
         dshRecovery = 'idle';
         if (oneBot.state !== 'failed') oneBot = {state: 'stopped'};
         if (signal) {

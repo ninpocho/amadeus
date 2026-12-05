@@ -2,47 +2,39 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { isRecord } from '../record.js';
-import { polledFrame, sessionFrame, waterfall, type Frame, type SessionFrame } from './events.js';
-import { failureReason, httpFailure, OperationError, type FailureReason } from '../failure.js';
+import { sessionFrame, waterfall, type Frame } from './events.js';
+import { failureReason, OperationError, type FailureReason } from '../failure.js';
 import { logEvent } from '../log.js';
 import type { DshRpcClient } from './rpc-client.js';
 
 const socketFrame = z.object({type: z.string(), streamId: z.string(), value: z.unknown().optional(), error: z.unknown().optional()});
-const eventPage = z.object({events: z.array(z.unknown()), latest: z.coerce.number().optional(),
-  cursor: z.coerce.number().optional(), nextCursor: z.coerce.number().optional()});
 const HANDSHAKE_TIMEOUT_MS = 10_000;
-const POLL_FALLBACK_WINDOW_MS = 60_000;
-
-function sequence(raw: unknown): number {
-  if (!isRecord(raw)) return 0;
-  const value = Number(raw.cursor ?? raw.seq ?? raw.sequence ?? raw.eventSeq ?? raw.id);
-  return Number.isSafeInteger(value) && value > 0 ? value : 0;
-}
 
 export type DshEvent = Frame | {type: 'session/missing'; sessionId: string};
-export type DshTransport = 'websocket' | 'polling';
 
 export class DshEventStream {
   private readonly desired = new Set<string>();
   private subscribe?: (id: string) => void;
-  private pollUntil = 0;
 
   constructor(private readonly base: string, private readonly rpc: DshRpcClient) {}
 
-  async listen(handle: (event: DshEvent) => void, report: (transport: DshTransport | undefined) => void,
-    activeSession: () => string | undefined, signal: AbortSignal): Promise<void> {
+  async listen(
+    handle: (event: DshEvent) => void,
+    report: (connected: boolean) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
     const loggedFailures = new Set<string>();
     while (!signal.aborted) {
       let reason: FailureReason = 'connection_lost';
       let operation = 'read_event_stream';
       try {
-        for await (const frame of this.events(transport => {
+        for await (const frame of this.events(() => {
           if (loggedFailures.size) {
-            logEvent('info', 'dsh_events_reconnected', transport === 'polling' ? 'poll_dsh_events' : 'read_event_stream');
+            logEvent('info', 'dsh_events_reconnected', 'read_event_stream');
             loggedFailures.clear();
           }
-          report(transport);
-        }, activeSession(), signal)) {
+          report(true);
+        }, signal)) {
           if (signal.aborted) return;
           handle(frame);
         }
@@ -56,7 +48,7 @@ export class DshEventStream {
         loggedFailures.add(failure);
         logEvent('warn', 'dsh_events_disconnected', operation, reason);
       }
-      report(undefined);
+      report(false);
       await sleep(2000, undefined, {signal}).catch(error => {
         if (!signal.aborted) throw error;
       });
@@ -66,13 +58,7 @@ export class DshEventStream {
   follow(id: string): void { this.desired.add(id); this.subscribe?.(id); }
   forget(id: string): void { this.desired.delete(id); }
 
-  private async *events(onOpen: (transport: DshTransport) => void, recoveringSessionId: string | undefined,
-    signal: AbortSignal): AsyncGenerator<DshEvent> {
-    if (Date.now() < this.pollUntil) {
-      try { yield* this.poll(() => onOpen('polling'), recoveringSessionId, signal); }
-      finally { this.pollUntil = 0; }
-      return;
-    }
+  private async *events(onOpen: () => void, signal: AbortSignal): AsyncGenerator<DshEvent> {
     const exchange = this.rpc.authenticate();
     const cookie = await exchange;
     signal.throwIfAborted();
@@ -98,7 +84,6 @@ export class DshEventStream {
     };
     const handshakeDeadline = setTimeout(() => {
       if (opened || ended) return;
-      this.pollUntil = Date.now() + POLL_FALLBACK_WINDOW_MS;
       streamFailure = new OperationError('connect_dsh_websocket', 'timeout');
       close();
     }, HANDSHAKE_TIMEOUT_MS);
@@ -120,7 +105,7 @@ export class DshEventStream {
       const streamId = randomUUID();
       subscribed.add(sessionId);
       streams.set(streamId, sessionId);
-      openStream(streamId, 'session/follow', {request: {address: {kind:'session', sessionId}, maxMessages: 200}});
+      openStream(streamId, 'session/follow', {request: {address: {kind: 'session', sessionId}, maxMessages: 200}});
     };
     const open = () => {
       if (ended) return;
@@ -129,11 +114,10 @@ export class DshEventStream {
       this.subscribe = subscribe;
       for (const id of this.desired) subscribe(id);
       openStream(eventStreamId, '$events', {});
-      if (!ended) onOpen('websocket');
+      if (!ended) onOpen();
     };
     const disconnected = (event: Event) => {
       if (ended) return;
-      if (!opened) this.pollUntil = Date.now() + POLL_FALLBACK_WINDOW_MS;
       if (!streamFailure && event.type === 'error') {
         const cause: unknown = 'error' in event ? event.error : undefined;
         streamFailure = new OperationError('read_event_stream', failureReason(cause, 'connection_lost'), {cause});
@@ -213,46 +197,6 @@ export class DshEventStream {
         socket.removeEventListener('error', disconnected);
         socket.removeEventListener('close', disconnected);
       }
-    }
-  }
-
-  private async *poll(onOpen: () => void, recoveringSessionId: string | undefined, signal: AbortSignal): AsyncGenerator<Frame> {
-    let cursor: number | undefined;
-    const seen = new Set<string>();
-    for (;;) {
-      const response = await this.rpc.request('/api/events' + (cursor === undefined ? '' : '?cursor=' + cursor), {signal});
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new OperationError('poll_dsh_events', httpFailure(response.status));
-      }
-      const page = eventPage.parse(await response.json());
-      let high = Math.max(cursor ?? 0, page.latest ?? page.cursor ?? page.nextCursor ?? 0);
-      const recovered: Extract<SessionFrame, {type: 'session/snapshot'}>['records'] = [];
-      for (const item of page.events) {
-        const seq = sequence(item);
-        high = Math.max(high, seq);
-        if (seq && cursor !== undefined && seq <= cursor) continue;
-        const frame = polledFrame(item);
-        if (!frame) continue;
-        const key = seq ? String(seq) : JSON.stringify(frame);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        if (seen.size > 2000) {
-          const first = seen.values().next();
-          if (!first.done) seen.delete(first.value);
-        }
-        if (cursor !== undefined && this.desired.has(frame.sessionId)) yield frame;
-        if (cursor === undefined && frame.sessionId === recoveringSessionId &&
-            frame.type === 'session/event') recovered.push(frame.event);
-      }
-      if (cursor === undefined) {
-        if (recoveringSessionId && recovered.length) {
-          yield {type: 'session/snapshot', sessionId: recoveringSessionId, records: recovered};
-        }
-        onOpen();
-      }
-      cursor = high;
-      await sleep(1500, undefined, {signal});
     }
   }
 }

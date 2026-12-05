@@ -2,15 +2,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isRecord } from '../src/record.js';
 import { logFailure } from '../src/log.js';
 import { generatePersonaTemplates } from '../src/persona/settings.js';
+import type { DshHost } from './host-types.mjs';
 
-export interface SettingsHost {
-  webServer: {getOrigin(): string; register(route: {
-    kind: 'exact';
-    path: string;
-    handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
-  }): () => void};
-  connection: {admit(request: IncomingMessage): {peer: {principal: {kind: string}}} | {rejection: number}};
-}
+export type SettingsHost = Pick<DshHost, 'webServer' | 'connection'>;
 
 function isSettingsOwner(ctx: SettingsHost, request: IncomingMessage): boolean {
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '')) return false;

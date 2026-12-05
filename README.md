@@ -15,9 +15,9 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 3. 从手工注册版升级时，完全退出 Desktop 并停止手动启动的桥接。在旧仓库根目录运行 `npm run build` 和 `npm run migrate:dsh`。迁移会复制配置与状态文件，保留会话工作目录，并备份旧 profile 补丁到 `~/.dsh/_backups/amadeus/desktop/`，然后移除旧 Amadeus 注册项。
 4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.1.0.tgz`。在 **插件 → 已安装 → amadeus-desktop** 查看用法和人格配置路径，在 **设置 → Amadeus** 查看连接状态及管理 SnowLuma。
 
-Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。旧配置的 `consolePort` 仍可指定桥接监听端口。
+Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。可通过 `agentPort` 指定桥接监听端口，默认 `3100`。
 
-DSH 的 WebSocket 握手超过 10 秒时，桥接会尝试 HTTP 轮询。Amadeus 设置页会显示当前使用轮询或 DSH 暂不可用。连接恢复后继续处理等待消息。
+DSH 的 WebSocket 握手超过 10 秒或连接中断时，桥接会自动重连；Amadeus 设置页会显示 DSH 暂不可用。连接恢复后继续处理等待消息。
 
 SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBot 连接状态，OneBot 已连接且 DSH 可以调度时显示「已就绪」。OneBot 连接循环异常退出时，桥接关闭回复端口并退出。
 

@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test';
 import { createConfigSnapshot } from '../dsh/session.mjs';
 import { writeAtomicFile } from '../src/atomic-file.js';
 import type { Config } from '../src/config.js';
+import { parseBridgeStatus, parseLaunchUrl } from '../src/core/bridge-ipc.js';
 
 const tempDirs: string[] = [];
 
@@ -65,5 +66,38 @@ describe('createConfigSnapshot', () => {
     const third = await snapshot.get();
     assert.equal(third.owner, 'owner-3');
     assert.equal(calls, 3);
+  });
+});
+
+describe('bridge IPC contract', () => {
+  it('validates bridge status reports and launch URLs strictly', () => {
+    assert.deepEqual(
+      parseBridgeStatus({
+        ready: true,
+        dsh: {connected: true, recovery: 'idle'},
+        oneBot: {state: 'connected'},
+      }),
+      {
+        ready: true,
+        dsh: {connected: true, recovery: 'idle'},
+        oneBot: {state: 'connected'},
+      },
+    );
+    assert.deepEqual(
+      parseBridgeStatus({
+        ready: false,
+        dsh: {connected: false, recovery: 'retrying'},
+        oneBot: {state: 'retrying', retryInMs: 1000},
+      }),
+      {
+        ready: false,
+        dsh: {connected: false, recovery: 'retrying'},
+        oneBot: {state: 'retrying', retryInMs: 1000},
+      },
+    );
+    assert.equal(parseBridgeStatus({ready: true, dsh: {connected: true}, oneBot: {state: 'retrying'}}), undefined);
+    assert.equal(parseLaunchUrl('http://127.0.0.1:8080/?token=abc'), 'http://127.0.0.1:8080/?token=abc');
+    assert.equal(parseLaunchUrl(''), undefined);
+    assert.equal(parseLaunchUrl(123), undefined);
   });
 });

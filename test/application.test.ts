@@ -83,7 +83,7 @@ describe('startApplication with dependency overrides', () => {
         onReplyListening: port => { boundReplyPort = port; },
         createAgent: async ({controls}) => ({
           async start(report) {
-            report({connected: true, transport: 'websocket', recovery: 'idle'});
+            report({connected: true, recovery: 'idle'});
           },
           async run(input, replyTicket) {
             seenInputs.push(input);

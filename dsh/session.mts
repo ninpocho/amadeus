@@ -1,24 +1,17 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfig, presetFor, resolveAppPaths, type Config } from '../src/config.js';
 import { parseConversationKey } from '../src/core/conversation.js';
 import { readSessions } from '../src/agent/session-registry.js';
 import { logFailure } from '../src/log.js';
 import { personaRevision, readSessionPersona } from '../src/persona/storage.js';
+import type { DshHost } from './host-types.mjs';
 
 export const name = 'amadeus-session';
 export const inject = ['webServer', 'connection', 'sessions', 'sessionController', 'permissionPresets', 'systemPrompt'];
 
-interface Session { id?: string; header?: {agentPreset?: string} }
-interface Host {
-  webServer: {register(route: {kind: 'exact'; path: string; handler(req: IncomingMessage, res: ServerResponse): Promise<void>}): () => void};
-  connection: {requestRejection(req: IncomingMessage): unknown};
-  sessions: {get(id: string): Session | undefined};
-  sessionController: {resolveAgent(id: string): Promise<{agent: {session: Session}} | {error: {code: string}}>};
-  permissionPresets: {set(session: Session, sandbox: string): unknown};
-  systemPrompt: {section(section: {name: string; order: number; interpolate: boolean;
-    text: (context: {scope?: {session?: Session}}) => string}): () => void};
-  effect(register: () => () => void): void;
-}
+type Host = Pick<
+  DshHost,
+  'webServer' | 'connection' | 'sessions' | 'sessionController' | 'permissionPresets' | 'systemPrompt' | 'effect'
+>;
 
 export interface ConfigSnapshot {
   get(): Promise<Config>;

@@ -5,6 +5,7 @@
   },
   "include": [
     "src/**/*.ts",
+    "dsh/host-types.mts",
     "dsh/session.mts",
     "test/**/*.ts"
   ]

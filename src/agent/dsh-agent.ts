@@ -3,7 +3,7 @@ import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
 import { createActiveTurnStore, resolveRetryContent, type ActiveTurnStore } from './active-turn.js';
 import type { DshClient } from './client.js';
-import type { DshEvent, DshEventStream, DshTransport } from './event-stream.js';
+import type { DshEvent, DshEventStream } from './event-stream.js';
 import type { Interaction } from './events.js';
 import { ownerRequest } from './interaction.js';
 import type { SessionBinding } from './session-binding.js';
@@ -13,7 +13,6 @@ export type RecoveryState = 'idle' | 'retrying';
 
 export interface DshStatus {
   connected: boolean;
-  transport?: DshTransport;
   recovery: RecoveryState;
 }
 
@@ -52,9 +51,9 @@ export class DshAgent implements AgentPort {
       ? {turn: watchTurn(record), content: retryContent} : undefined;
     if (record && !retry) await discardTurnRecord(this.activeTurns, record.requestId);
     let recovery: RecoveryState = retry ? 'retrying' : 'idle';
-    let transport: DshTransport | undefined;
+    let connected = false;
     const ready = Promise.withResolvers<void>();
-    const publish = () => report({connected: transport !== undefined, transport, recovery});
+    const publish = () => report({connected, recovery});
     if (retry) {
       this.active = retry.turn;
       this.events.follow(retry.turn.record.sessionId);
@@ -72,16 +71,16 @@ export class DshAgent implements AgentPort {
       }).catch(error => logFailure('warn', 'turn_recovery_failed', 'retry_turn', error));
     }
     publish();
-    void this.events.listen(frame => this.handle(frame), connectedTransport => {
-      transport = connectedTransport;
-      if (transport) ready.resolve();
+    void this.events.listen(frame => this.handle(frame), isConnected => {
+      connected = isConnected;
+      if (connected) ready.resolve();
       else {
         this.interactionConnection.abort();
         this.interactionConnection = new AbortController();
         this.controls.clear();
       }
       publish();
-    }, () => this.active?.record.sessionId, signal).catch(error => {
+    }, signal).catch(error => {
       logFailure('error', 'dsh_event_loop_failed', 'read_event_stream', error);
     });
   }

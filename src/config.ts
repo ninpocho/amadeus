@@ -58,12 +58,12 @@ const mediaSchema = z.object({
   linkAllowlist: z.array(z.string().trim().min(1)).optional(),
 }).optional();
 const configSchema = z.object({
-  ownerQQ: id.nullish(), agentPort: z.number().optional(), consolePort: z.number().optional(),
+  ownerQQ: id.nullish(), agentPort: z.number().optional(),
   queueLimit: z.number().int().positive().default(20),
   ownerPrivateSandbox: z.string().optional(), ownerPrivatePreset: z.string().optional(),
   allowAllWhenEmpty: z.boolean().optional(), sessionCwd: z.string().optional(),
-  allow: z.object({groups: list, group: list}).optional(),
-  deny: z.object({groups: list, group: list, private: list, users: list}).optional(),
+  allow: z.object({groups: list}).optional(),
+  deny: z.object({groups: list, private: list, users: list}).optional(),
   dsh: z.object({baseUrl: z.string().optional(), authToken: z.string().optional()}).optional(),
   snowluma: z.object({wsUrl: z.string().optional(), httpUrl: z.string().optional(),
     accessToken: z.string().optional(), wsToken: z.string().optional(), botQQ: id.nullish(),
@@ -80,11 +80,11 @@ export async function loadConfig(paths = resolveAppPaths()) {
   const parsed = configSchema.safeParse(data);
   if (!parsed.success) throw new OperationError('validate_config', 'invalid_config', {cause: parsed.error});
   const cfg = parsed.data;
-  const port = cfg.agentPort ?? cfg.consolePort ?? 3100;
+  const port = cfg.agentPort ?? 3100;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new OperationError('validate_bridge_port', 'invalid_config');
   if (cfg.ownerQQ != null && cfg.ownerQQ !== '' && !validId(cfg.ownerQQ)) throw new OperationError('validate_owner', 'invalid_config');
-  const groups = ids(cfg.allow?.groups ?? cfg.allow?.group);
-  const blockedGroups = ids(cfg.deny?.groups ?? cfg.deny?.group);
+  const groups = ids(cfg.allow?.groups);
+  const blockedGroups = ids(cfg.deny?.groups);
   const blockedUsers = ids(cfg.deny?.users);
   const blockedPrivate = ids(cfg.deny?.private);
   const owner = String(cfg.ownerQQ ?? '');
