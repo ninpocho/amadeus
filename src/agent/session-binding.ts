@@ -1,4 +1,5 @@
 import { presetFor, resolveAppPaths, type Config } from '../config.js';
+import { parseConversationKey } from '../core/conversation.js';
 import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
 import { summarizeHandoff } from '../persona/handoff.js';
@@ -17,7 +18,8 @@ export class SessionBinding {
     private readonly stateDir = resolveAppPaths().stateDir) {}
 
   ownsPrivateSession(conversationId: string, sessionId: string): boolean {
-    return this.config.ownerAllowed && conversationId === 'private:' + this.config.owner &&
+    const ref = parseConversationKey(conversationId);
+    return this.config.ownerAllowed && ref?.kind === 'private' && ref.peerId === this.config.owner &&
       this.sessions.get(conversationId)?.id === sessionId;
   }
 
@@ -44,7 +46,7 @@ export class SessionBinding {
       const historySignal = AbortSignal.any([signal, AbortSignal.timeout(1800)]);
       try {
         const history = await this.client.readSessionEvents(previous.id, historySignal, 20);
-        handoff = summarizeHandoff(history, conversationId.startsWith('group:'), this.secrets);
+        handoff = summarizeHandoff(history, parseConversationKey(conversationId)?.kind === 'group', this.secrets);
       } catch (error) {
         signal.throwIfAborted();
         logFailure('warn', 'persona_handoff_history_unavailable', 'read_session_history', error);

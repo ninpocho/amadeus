@@ -5,11 +5,13 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { startApplication } from '../src/application.js';
 import { loadConfig, resolveAppPaths } from '../src/config.js';
-import type { PlatformMessage, PlatformPort, PlatformRun } from '../src/core/contracts.js';
+import type { AgentRunInput, PlatformMessage, PlatformPort, PlatformRun } from '../src/core/contracts.js';
+import { makeConversationRef } from '../src/core/conversation.js';
 import { createGroupReplyHandler } from '../src/mcp-reply-tool.js';
 import { emptyProfile } from '../src/persona/profile.js';
 
 const tempDirs: string[] = [];
+const SAMPLE_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
 
 async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'amadeus-app-test-'));
@@ -25,7 +27,7 @@ afterEach(async () => {
 });
 
 describe('startApplication with dependency overrides', () => {
-  it('routes owner messages, owner interactions, and single-use group reply tickets end-to-end in memory', async () => {
+  it('routes owner interactions, multimodal group images, and MODEL_DOES_NOT_SUPPORT_IMAGES error handling', async () => {
     const home = await makeTempDir();
     const paths = resolveAppPaths(home, path.join(home, 'pkg'));
     await mkdir(paths.dataDir, {recursive: true});
@@ -53,12 +55,17 @@ describe('startApplication with dependency overrides', () => {
         sent.push({conversationId, text});
         return {status: 'sent'};
       },
+      async fetchMedia() {
+        return {bytes: SAMPLE_PNG, mediaType: 'image/png', name: 'qq.png'};
+      },
     };
 
     const shutdown = new AbortController();
     let appReadyResolve!: () => void;
     const appReady = new Promise<void>(resolve => { appReadyResolve = resolve; });
     const capturedTickets: string[] = [];
+    const seenInputs: AgentRunInput[] = [];
+    let simulateUnsupportedImage = false;
 
     const runPromise = startApplication(
       undefined,
@@ -78,8 +85,12 @@ describe('startApplication with dependency overrides', () => {
           async start(report) {
             report({connected: true, transport: 'websocket', recovery: 'idle'});
           },
-          async run(message, replyTicket) {
-            if (message.audience === 'owner') {
+          async run(input, replyTicket) {
+            seenInputs.push(input);
+            if (simulateUnsupportedImage) {
+              throw Object.assign(new Error('unsupported image'), {code: 'MODEL_DOES_NOT_SUPPORT_IMAGES'});
+            }
+            if (input.audience === 'owner') {
               let approved = '';
               await new Promise<void>(resolve => {
                 controls.offer({
@@ -92,12 +103,13 @@ describe('startApplication with dependency overrides', () => {
                   },
                 });
               });
-              return {reason: 'completed', text: `**收到**：${message.text} (${approved})`};
+              const firstText = input.content.find(c => c.type === 'text');
+              return {reason: 'completed', text: `**收到**：${firstText?.type === 'text' ? firstText.text : ''} (${approved})`};
             }
             assert.ok(replyTicket);
             capturedTickets.push(replyTicket);
             const mcpReply = createGroupReplyHandler(boundReplyPort);
-            const replyRes = await mcpReply({ticket: replyTicket, text: '群里好呀'});
+            const replyRes = await mcpReply({ticket: replyTicket, text: '群里收到图片'});
             assert.equal(replyRes.isError, false);
             return {reason: 'completed', text: ''};
           },
@@ -110,42 +122,68 @@ describe('startApplication with dependency overrides', () => {
 
     // 1. Owner private turn with interactive approval
     emitPlatform({
-      kind: 'private',
+      conversation: makeConversationRef('private', '10001'),
       conversationId: 'private:10001',
       senderId: '10001',
       selfId: '10002',
       mentioned: false,
+      parts: [{type: 'text', text: '帮我查一下'}],
       text: '帮我查一下',
     });
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(sent.at(-1), {conversationId: 'private:10001', text: '确认执行测试工具？'});
 
     emitPlatform({
-      kind: 'private',
+      conversation: makeConversationRef('private', '10001'),
       conversationId: 'private:10001',
       senderId: '10001',
       selfId: '10002',
       mentioned: false,
+      parts: [{type: 'text', text: '通过'}],
       text: '通过',
     });
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(sent.at(-1), {conversationId: 'private:10001', text: '收到：帮我查一下 (通过)'});
 
-    // 2. Group @ mention triggers ticketed reply and revokes ticket after turn finishes
+    // 2. Group @ mention with image only -> multimodal image part forwarded, ticket revoked after turn
     emitPlatform({
-      kind: 'group',
+      conversation: makeConversationRef('group', '20001'),
       conversationId: 'group:20001',
       senderId: '30001',
       selfId: '10002',
       mentioned: true,
-      text: '打个招呼',
+      parts: [{type: 'image', source: {file: 'qq.png'}, name: 'qq.png'}],
+      text: '',
     });
     await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(sent.at(-1), {conversationId: 'group:20001', text: '群里好呀'});
+    assert.deepEqual(sent.at(-1), {conversationId: 'group:20001', text: '群里收到图片'});
     assert.equal(capturedTickets.length, 1);
+    assert.deepEqual(seenInputs[1]?.content, [{
+      type: 'image',
+      mediaType: 'image/png',
+      data: Buffer.from(SAMPLE_PNG).toString('base64'),
+      name: 'qq.png',
+    }]);
 
     const reuse = await createGroupReplyHandler(boundReplyPort)({ticket: capturedTickets[0], text: '二次复用'});
     assert.equal(reuse.isError, true);
+
+    // 3. DSH returns MODEL_DOES_NOT_SUPPORT_IMAGES -> clear user notice
+    simulateUnsupportedImage = true;
+    emitPlatform({
+      conversation: makeConversationRef('private', '10001'),
+      conversationId: 'private:10001',
+      senderId: '10001',
+      selfId: '10002',
+      mentioned: false,
+      parts: [{type: 'image', source: {file: 'qq.png'}, name: 'qq.png'}],
+      text: '',
+    });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(sent.at(-1), {
+      conversationId: 'private:10001',
+      text: '当前模型不支持图片，请在配置中关闭图片直传或启用本地识图。',
+    });
 
     shutdown.abort();
     await runPromise;

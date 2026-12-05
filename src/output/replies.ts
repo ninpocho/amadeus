@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Config } from '../config.js';
+import { parseConversationKey } from '../core/conversation.js';
 import { isRecord } from '../record.js';
 import { containsSensitiveText } from '../sensitive.js';
 import { logFailure } from '../log.js';
@@ -55,7 +56,8 @@ export class GroupReplyService {
     const ticket = request.headers['x-amadeus-ticket'];
     if (typeof ticket !== 'string') return reply(403, '授权已失效');
     const entry = this.tickets.get(ticket);
-    if (!entry || entry.expiresAt < Date.now() || !this.config.groupAllowed(entry.conversationId.slice(6))) {
+    const ref = entry ? parseConversationKey(entry.conversationId) : undefined;
+    if (!entry || entry.expiresAt < Date.now() || ref?.kind !== 'group' || !this.config.groupAllowed(ref.peerId)) {
       return reply(403, '授权已失效');
     }
     try {

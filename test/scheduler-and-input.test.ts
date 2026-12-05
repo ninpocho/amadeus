@@ -2,29 +2,44 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createTurnTracker } from '../src/agent/turn-tracker.js';
 import type { ChatMessage } from '../src/core/contracts.js';
+import { makeConversationRef, parseConversationKey } from '../src/core/conversation.js';
 import { acceptMessage } from '../src/input/normalize.js';
 import { OwnerInteractions } from '../src/input/owner-interactions.js';
 import { decodeMessage } from '../src/platform/onebot.js';
 import { GlobalScheduler } from '../src/scheduler/global.js';
 import { containsSensitiveText } from '../src/sensitive.js';
 
+describe('ConversationRef helpers', () => {
+  it('parses and rejects conversation keys cleanly', () => {
+    assert.deepEqual(parseConversationKey('private:10001'), {channel: 'qq', kind: 'private', peerId: '10001'});
+    assert.deepEqual(parseConversationKey('group:20001'), {channel: 'qq', kind: 'group', peerId: '20001'});
+    assert.equal(parseConversationKey('group:0123'), undefined);
+    assert.equal(parseConversationKey('other:10001'), undefined);
+  });
+});
+
 describe('decodeMessage & acceptMessage', () => {
-  it('decodes string CQ codes and array segments, detecting @self mentions', () => {
+  it('decodes string CQ codes, rich media segments, links, and @self mentions', () => {
     const cqMsg = decodeMessage({
       post_type: 'message',
       message_type: 'group',
       group_id: 20001,
       user_id: 30001,
       self_id: 10002,
-      message: '[CQ:at,qq=10002]  你好  [CQ:face,id=1]',
+      message: '[CQ:at,qq=10002]  看下这个 https://github.com/phlzy/Amadeus  [CQ:image,file=a.png,url=https://img.example/a.png]',
     });
     assert.deepEqual(cqMsg, {
-      kind: 'group',
+      conversation: {channel: 'qq', kind: 'group', peerId: '20001'},
+      conversationId: 'group:20001',
       senderId: '30001',
       selfId: '10002',
-      conversationId: 'group:20001',
       mentioned: true,
-      text: '你好',
+      parts: [
+        {type: 'text', text: '看下这个 https://github.com/phlzy/Amadeus'},
+        {type: 'link', url: 'https://github.com/phlzy/Amadeus'},
+        {type: 'image', source: {file: 'a.png', url: 'https://img.example/a.png'}, name: 'a.png'},
+      ],
+      text: '看下这个 https://github.com/phlzy/Amadeus',
     });
 
     const segMsg = decodeMessage({
@@ -35,43 +50,54 @@ describe('decodeMessage & acceptMessage', () => {
       self_id: 10002,
       message: [
         {type: 'at', data: {qq: '99999'}},
+        {type: 'record', data: {file: 'voice.amr'}},
+        {type: 'file', data: {file: 'doc.pdf', name: 'doc.pdf', size: 1024}},
         {type: 'text', data: {text: '未点名机器人'}},
       ],
     });
     assert.equal(segMsg?.mentioned, false);
+    assert.deepEqual(segMsg?.parts.map(p => p.type), ['audio', 'file', 'text']);
   });
 
-  it('filters messages by owner, allowlist, blocklist, and mention rules', () => {
+  it('filters messages by owner, allowlist, blocklist, mention, and non-text media rules', () => {
     const policy = {
       owner: '10001',
       ownerAllowed: true,
       blockedUsers: new Set(['40001']),
       groupAllowed: (id: string) => id === '20001',
     };
+    const ownerConv = makeConversationRef('private', '10001');
+    const blockedConv = makeConversationRef('private', '40001');
+    const groupConv = makeConversationRef('group', '20001');
 
     assert.equal(acceptMessage({
-      kind: 'private', conversationId: 'private:10001', senderId: '10002', selfId: '10002', mentioned: false, text: 'self',
+      conversation: ownerConv, conversationId: 'private:10001', senderId: '10002', selfId: '10002',
+      mentioned: false, parts: [{type: 'text', text: 'self'}], text: 'self',
     }, policy), undefined);
 
     assert.equal(acceptMessage({
-      kind: 'private', conversationId: 'private:40001', senderId: '40001', selfId: '10002', mentioned: false, text: 'blocked',
+      conversation: blockedConv, conversationId: 'private:40001', senderId: '40001', selfId: '10002',
+      mentioned: false, parts: [{type: 'text', text: 'blocked'}], text: 'blocked',
     }, policy), undefined);
 
-    assert.deepEqual(acceptMessage({
-      kind: 'private', conversationId: 'private:10001', senderId: '10001', selfId: '10002', mentioned: false, text: '在吗',
-    }, policy), {
-      conversationId: 'private:10001', audience: 'owner', text: '在吗',
-    });
+    // Owner image-only message should be accepted
+    const ownerImage = acceptMessage({
+      conversation: ownerConv, conversationId: 'private:10001', senderId: '10001', selfId: '10002',
+      mentioned: false, parts: [{type: 'image', source: {file: 'x.png'}}], text: '',
+    }, policy);
+    assert.equal(ownerImage?.audience, 'owner');
+    assert.equal(ownerImage?.parts[0]?.type, 'image');
 
     assert.equal(acceptMessage({
-      kind: 'group', conversationId: 'group:20001', senderId: '30001', selfId: '10002', mentioned: false, text: '普通群消息',
+      conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
+      mentioned: false, parts: [{type: 'text', text: '普通群消息'}], text: '普通群消息',
     }, policy), undefined);
 
-    assert.deepEqual(acceptMessage({
-      kind: 'group', conversationId: 'group:20001', senderId: '30001', selfId: '10002', mentioned: true, text: '',
-    }, policy), {
-      conversationId: 'group:20001', audience: 'group', text: '（群友 @ 了你）',
-    });
+    const groupPingOnly = acceptMessage({
+      conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
+      mentioned: true, parts: [], text: '',
+    }, policy);
+    assert.deepEqual(groupPingOnly?.parts, [{type: 'text', text: '（群友 @ 了你）'}]);
   });
 });
 
@@ -87,11 +113,20 @@ describe('GlobalScheduler', () => {
     });
     scheduler.setAvailable(true);
 
-    scheduler.enqueue({conversationId: 'group:20001', audience: 'group', text: 'g1'});
-    scheduler.enqueue({conversationId: 'group:20001', audience: 'group', text: 'g2-dropped'});
-    scheduler.enqueue({conversationId: 'group:20001', audience: 'group', text: 'g3'});
-    scheduler.enqueue({conversationId: 'group:20001', audience: 'group', text: 'g4'});
-    scheduler.enqueue({conversationId: 'private:10001', audience: 'owner', text: 'o1'});
+    const gConv = makeConversationRef('group', '20001');
+    const oConv = makeConversationRef('private', '10001');
+    const makeGroup = (text: string): ChatMessage => ({
+      conversation: gConv, conversationId: 'group:20001', audience: 'group', parts: [{type: 'text', text}], text,
+    });
+    const makeOwner = (text: string): ChatMessage => ({
+      conversation: oConv, conversationId: 'private:10001', audience: 'owner', parts: [{type: 'text', text}], text,
+    });
+
+    scheduler.enqueue(makeGroup('g1'));
+    scheduler.enqueue(makeGroup('g2-dropped'));
+    scheduler.enqueue(makeGroup('g3'));
+    scheduler.enqueue(makeGroup('g4'));
+    scheduler.enqueue(makeOwner('o1'));
 
     releaseFirst();
     await new Promise(resolve => setTimeout(resolve, 20));

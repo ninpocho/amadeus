@@ -3,10 +3,11 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { z } from 'zod';
 import { isRecord, validId } from './record.js';
 import { failureReason, OperationError } from './failure.js';
-import path from 'node:path';
+import { parseConversationKey, type ConversationRef } from './core/conversation.js';
 
 export interface AppPaths {
   dshHome: string;
@@ -51,6 +52,11 @@ export { validId } from './record.js';
 
 const id = z.union([z.string(), z.number()]);
 const list = z.array(id).optional();
+const mediaSchema = z.object({
+  imageMode: z.enum(['multimodal', 'fallback', 'off']).default('multimodal'),
+  maxImageBytes: z.number().int().positive().max(20 * 1024 * 1024).default(5 * 1024 * 1024),
+  linkAllowlist: z.array(z.string().trim().min(1)).optional(),
+}).optional();
 const configSchema = z.object({
   ownerQQ: id.nullish(), agentPort: z.number().optional(), consolePort: z.number().optional(),
   queueLimit: z.number().int().positive().default(20),
@@ -63,6 +69,7 @@ const configSchema = z.object({
     accessToken: z.string().optional(), wsToken: z.string().optional(), botQQ: id.nullish(),
     installDir: z.string().optional(), webUiUrl: z.string().optional(), webUiPassword: z.string().optional(),
   }).optional(),
+  media: mediaSchema,
 });
 
 export type Config = Awaited<ReturnType<typeof loadConfig>>;
@@ -107,6 +114,11 @@ export async function loadConfig(paths = resolveAppPaths()) {
       webUiUrl: cfg.snowluma?.webUiUrl || 'http://127.0.0.1:5099',
       webUiPassword: cfg.snowluma?.webUiPassword ?? '',
     },
+    media: {
+      imageMode: cfg.media?.imageMode ?? 'multimodal',
+      maxImageBytes: cfg.media?.maxImageBytes ?? 5 * 1024 * 1024,
+      linkAllowlist: cfg.media?.linkAllowlist ?? [],
+    },
   };
 }
 
@@ -119,8 +131,10 @@ export async function removeLegacyWebUiPassword(paths = resolveAppPaths()): Prom
   await rename(temporary, paths.configFile);
 }
 
-export function presetFor(key: string, cfg: Config): string | null {
-  if (cfg.ownerAllowed && key === 'private:' + cfg.owner) return cfg.ownerPreset;
-  if (key.startsWith('group:') && cfg.groupAllowed(key.slice(6))) return groupPreset;
+export function presetFor(target: string | ConversationRef, cfg: Config): string | null {
+  const ref = typeof target === 'string' ? parseConversationKey(target) : target;
+  if (!ref) return null;
+  if (ref.kind === 'private' && cfg.ownerAllowed && ref.peerId === cfg.owner) return cfg.ownerPreset;
+  if (ref.kind === 'group' && cfg.groupAllowed(ref.peerId)) return groupPreset;
   return null;
 }

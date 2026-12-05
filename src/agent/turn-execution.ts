@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentResult, ChatMessage } from '../core/contracts.js';
+import { createAudiencePolicies } from '../core/audience-policy.js';
+import type { AgentContentPart, AgentResult, AgentRunInput } from '../core/contracts.js';
 import { OperationError } from '../failure.js';
 import { logEvent, logFailure } from '../log.js';
-import { attachHandoff } from '../persona/handoff.js';
 import { hasCode } from '../record.js';
 import { createActiveTurnStore, type ActiveTurn, type ActiveTurnStore } from './active-turn.js';
 import { UncertainSubmission, type DshClient } from './client.js';
@@ -11,7 +11,8 @@ import type { SessionFrame } from './events.js';
 import type { SessionBinding } from './session-binding.js';
 import { createTurnTracker } from './turn-tracker.js';
 
-const TURN_BUDGET_MS: Record<ChatMessage['audience'], number> = {owner: 15 * 60_000, group: 2 * 60_000};
+const TURN_BUDGET_MS: Record<AgentRunInput['audience'], number> = {owner: 15 * 60_000, group: 2 * 60_000};
+const defaultPolicies = createAudiencePolicies({issue: () => '', revoke: () => {}});
 const UNCERTAIN_BUDGET_MS = 30_000;
 const RECONCILIATION_MS = 5_000;
 const HISTORY_MS = 2_000;
@@ -60,45 +61,45 @@ export class TurnExecution {
     private readonly activeTurns: Pick<ActiveTurnStore, 'save' | 'clear'> = createActiveTurnStore(),
   ) {}
 
-  async run(message: ChatMessage, replyTicket: string | undefined, activate: (turn: PendingTurn) => void): Promise<AgentResult> {
+  async run(input: AgentRunInput, replyTicket: string | undefined, activate: (turn: PendingTurn) => void): Promise<AgentResult> {
     let recordToDiscard: string | undefined;
     const discard = () => {
       if (recordToDiscard) void discardTurnRecord(this.activeTurns, recordToDiscard);
       recordToDiscard = undefined;
     };
+    const policy = defaultPolicies[input.audience];
     try {
-      return await this.execute(TURN_BUDGET_MS[message.audience], async signal => {
-        const {sessionId, handoff} = await this.binding.bind(message.conversationId, signal);
+      return await this.execute(TURN_BUDGET_MS[input.audience], async signal => {
+        const {sessionId, handoff} = await this.binding.bind(input.conversationId, signal);
         signal.throwIfAborted();
-        const text = attachHandoff(replyTicket ? '请用 qq_send_message 回复，凭据为 ' + replyTicket + '\n群消息：' + message.text
-          : message.text, handoff ?? '');
-        const record = {sessionId, conversationId: message.conversationId, requestId: randomUUID()};
-        if (message.audience === 'owner') {
+        const content = policy.wrapPrompt(input.content, handoff ?? '', replyTicket);
+        const record = {sessionId, conversationId: input.conversationId, requestId: randomUUID()};
+        if (policy.persistRetry) {
           recordToDiscard = record.requestId;
-          await this.activeTurns.save({...record, retryText: text}, signal);
+          await this.activeTurns.save({...record, retryContent: content}, signal);
           signal.throwIfAborted();
         }
         const turn = watchTurn(record);
         activate(turn);
-        return {turn, text};
+        return {turn, content};
       }, discard);
     } finally {
       discard();
     }
   }
 
-  retry(turn: PendingTurn, text: string): Promise<AgentResult> {
+  retry(turn: PendingTurn, content: AgentContentPart[]): Promise<AgentResult> {
     return this.execute(UNCERTAIN_BUDGET_MS, async signal => {
       const claimed = await this.activeTurns.clear(turn.record.requestId, signal);
       if (!claimed) throw new OperationError('claim_turn_retry', 'invalid_state');
       if (!turn.outcome) await this.client.confirmSession(turn.record.sessionId, signal);
       signal.throwIfAborted();
       if (!turn.outcome) logEvent('info', 'dsh_owner_turn_retried', 'retry_turn');
-      return {turn, text};
+      return {turn, content};
     }, () => {});
   }
 
-  private async execute(budgetMs: number, prepare: (signal: AbortSignal) => Promise<{turn: PendingTurn; text: string}>,
+  private async execute(budgetMs: number, prepare: (signal: AbortSignal) => Promise<{turn: PendingTurn; content: AgentContentPart[]}>,
     onAcknowledged: () => void): Promise<AgentResult> {
     let deadline = performance.now() + budgetMs;
     let turn: PendingTurn | undefined;
@@ -110,7 +111,7 @@ export class TurnExecution {
         if (pending.outcome) return pending.outcome;
         const {sessionId, requestId} = pending.record;
         try {
-          const command = await this.client.prompt(sessionId, prepared.text, requestId, signal);
+          const command = await this.client.prompt(sessionId, prepared.content, requestId, signal);
           signal.throwIfAborted();
           onAcknowledged();
           if (command !== undefined) pending.settle({reason: 'completed', text: command});

@@ -10,44 +10,76 @@ import { DshEventStream } from './agent/event-stream.js';
 import { DshRpcClient } from './agent/rpc-client.js';
 import { SessionBinding } from './agent/session-binding.js';
 import { createSessionRegistry } from './agent/session-registry.js';
+import { createAudiencePolicies, sendOwnerResult, type AudiencePolicy } from './core/audience-policy.js';
+import { conversationKey, makeConversationRef } from './core/conversation.js';
 import { OneBotPlatform } from './platform/onebot.js';
 import { acceptMessage } from './input/normalize.js';
 import { OwnerInteractions } from './input/owner-interactions.js';
 import { GlobalScheduler } from './scheduler/global.js';
 import { OutputDispatcher } from './output/dispatcher.js';
 import { GroupReplyService } from './output/replies.js';
-import type { AgentPort, AgentResult, ChatMessage, PlatformPort, PlatformStatus } from './core/contracts.js';
+import { enrichMessage, type MediaProviders } from './media/pipeline.js';
+import type {
+  AgentContentPart,
+  AgentPort,
+  AgentResult,
+  ChatMessage,
+  PlatformPort,
+  PlatformStatus,
+} from './core/contracts.js';
 import { failureReason, OperationError } from './failure.js';
 import { logFailure } from './log.js';
 import type { PersonaProfile } from './persona/profile.js';
 import { createPersonaReader } from './persona/settings.js';
+import { hasCode, isRecord } from './record.js';
 
-async function runChat(message: ChatMessage, agent: AgentPort, output: OutputDispatcher,
-  replies: Pick<GroupReplyService, 'issue' | 'revoke'>): Promise<void> {
-  const ticket = message.audience === 'group' ? replies.issue(message.conversationId) : undefined;
-  let result;
-  try {
-    result = await agent.run(message, ticket);
-  } catch (error) {
-    logFailure('error', 'agent_delivery_failed', 'run_turn', error);
-    await output.sendText(message.conversationId, '本次消息投递失败，请检查桥接与 DSH。');
-    return;
-  } finally {
-    if (ticket) replies.revoke(ticket);
+const ENRICH_TIMEOUT_MS = 30_000;
+
+function deliveryNotice(error: unknown, stage: 'enrich' | 'agent'): string {
+  if (hasCode(error, 'MODEL_DOES_NOT_SUPPORT_IMAGES')) {
+    return '当前模型不支持图片，请在配置中关闭图片直传或启用本地识图。';
   }
-  if (message.audience === 'owner') {
-    await sendOwnerResult(output, message.conversationId, result);
+  if (hasCode(error, 'IMAGE_TYPE_MISMATCH') || hasCode(error, 'INVALID_IMAGE_BASE64')) {
+    return '图片格式校验未通过，请换一张图片或启用本地识图后重试。';
   }
+  if (isRecord(error) && error.status === 413) {
+    return '图片体积超过 DSH 请求限制，请调小 maxImageBytes 或压缩后重试。';
+  }
+  if (stage === 'enrich' && failureReason(error) === 'timeout') {
+    return '媒体预处理超时，请检查图片或网络后重试。';
+  }
+  return '本次消息投递失败，请检查桥接与 DSH。';
 }
 
-async function sendOwnerResult(output: OutputDispatcher, destination: string, result: AgentResult): Promise<void> {
-  if (result.reason === 'timed_out') {
-    const text = result.queue === 'removed' ? '本轮等待超时，已从 DSH 队列移除。'
-      : result.queue === 'not_submitted' ? '本轮在提交给 DSH 前已超时。' : '本轮等待超时，尚未收到 DSH 完成确认。';
-    await output.sendText(destination, text);
+async function runChat(
+  message: ChatMessage,
+  agent: AgentPort,
+  output: OutputDispatcher,
+  policy: AudiencePolicy,
+  enrich: (message: ChatMessage, signal: AbortSignal) => Promise<AgentContentPart[]>,
+  signal: AbortSignal,
+): Promise<void> {
+  const ticket = policy.issueTicket(message.conversationId);
+  let result: AgentResult;
+  let stage: 'enrich' | 'agent' = 'enrich';
+  try {
+    const enrichSignal = AbortSignal.any([signal, AbortSignal.timeout(ENRICH_TIMEOUT_MS)]);
+    const content = await enrich(message, enrichSignal);
+    stage = 'agent';
+    result = await agent.run({
+      conversationId: message.conversationId,
+      audience: message.audience,
+      content,
+    }, ticket);
+  } catch (error) {
+    if (signal.aborted) return;
+    logFailure('error', 'agent_delivery_failed', stage === 'enrich' ? 'enrich_media' : 'run_turn', error);
+    await output.sendText(message.conversationId, deliveryNotice(error, stage));
+    return;
+  } finally {
+    policy.revokeTicket(ticket);
   }
-  if (result.reason === 'error') await output.sendText(destination, 'DSH 处理本轮消息时出错。');
-  if (result.reason === 'completed' && result.text) await output.sendAgentText(destination, result.text);
+  await policy.deliverResult(output, message.conversationId, result);
 }
 
 export interface BridgeStatus {
@@ -69,6 +101,7 @@ export interface ApplicationOverrides {
   config?: Config;
   readPersona?: () => Promise<PersonaProfile>;
   platform?: PlatformPort;
+  mediaProviders?: MediaProviders;
   dshAddress?: string;
   dshToken?: string;
   replyListenPort?: number;
@@ -110,7 +143,9 @@ export async function startApplication(
   const platform = overrides.platform ?? new OneBotPlatform(config.snow);
   const output = new OutputDispatcher(platform, destination => Boolean(presetFor(destination, config)));
   const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text), token ?? '');
-  const controls = new OwnerInteractions(text => output.sendText('private:' + config.owner, text));
+  const policies = createAudiencePolicies(replies);
+  const ownerDestination = config.owner ? conversationKey(makeConversationRef('private', config.owner)) : '';
+  const controls = new OwnerInteractions(text => output.sendText(ownerDestination, text));
   const lifetime = new AbortController();
   const signal = shutdown ? AbortSignal.any([shutdown, lifetime.signal]) : lifetime.signal;
   let scheduler: GlobalScheduler | undefined;
@@ -138,7 +173,13 @@ export async function startApplication(
           secrets, readPersona, paths.stateDir);
         return new DshAgent(client, events, binding, controls, createActiveTurnStore(paths.stateDir));
       })();
-    const queue = scheduler = new GlobalScheduler(config.queueLimit, message => runChat(message, agent, output, replies));
+    const enrich = (message: ChatMessage, turnSignal: AbortSignal) => enrichMessage(message, {
+      media: config.media,
+      fetchMedia: platform.fetchMedia?.bind(platform),
+      providers: overrides.mediaProviders,
+    }, turnSignal);
+    const queue = scheduler = new GlobalScheduler(config.queueLimit,
+      message => runChat(message, agent, output, policies[message.audience], enrich, signal));
     let dsh: DshStatus = {connected: false, recovery: 'idle'};
     let oneBot: PlatformStatus = {state: 'connecting'};
     const publish = () => {

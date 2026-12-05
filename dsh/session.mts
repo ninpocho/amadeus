@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfig, presetFor, resolveAppPaths } from '../src/config.js';
+import { parseConversationKey } from '../src/core/conversation.js';
 import { readSessions } from '../src/agent/session-registry.js';
 import { logFailure } from '../src/log.js';
 import { personaRevision, readSessionPersona } from '../src/persona/storage.js';
@@ -70,7 +71,7 @@ export function apply(ctx: Host): void {
           res.writeHead(503).end();
           return;
         }
-        if (key.startsWith('private:')) await ctx.permissionPresets.set(session, cfg.sandbox);
+        if (parseConversationKey(key)?.kind === 'private') await ctx.permissionPresets.set(session, cfg.sandbox);
         res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({ready:true}));
       } catch (error) {
         logFailure('error', 'dsh_session_check_failed', 'confirm_session', error);

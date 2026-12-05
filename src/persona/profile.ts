@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseConversationKey, type ConversationRef } from '../core/conversation.js';
 import { validId } from '../record.js';
 
 export const GROUP_MASK = '你正在 QQ 群聊中，按公开场合的分寸交流。\n请勿转述与主人的私聊或其他群的非公开内容。';
@@ -14,9 +15,9 @@ export const profileSchema = z.object({
 export type PersonaProfile = z.infer<typeof profileSchema>;
 export const emptyProfile: PersonaProfile = {base: '', owner: '', groups: {}};
 
-export function composePersona(profile: PersonaProfile, conversationId: string): string {
-  const isGroup = conversationId.startsWith('group:');
-  const scene = isGroup ? profile.groups[conversationId.slice('group:'.length)] ?? GROUP_MASK : profile.owner;
+export function composePersona(profile: PersonaProfile, target: string | ConversationRef): string {
+  const ref = typeof target === 'string' ? parseConversationKey(target) : target;
+  const scene = ref?.kind === 'group' ? profile.groups[ref.peerId] ?? GROUP_MASK : profile.owner;
   return [
     profile.base && '【角色底座】\n' + profile.base,
     scene && '【当前场景】\n' + scene,

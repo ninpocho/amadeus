@@ -1,7 +1,7 @@
-import type { AgentInteraction, AgentPort, AgentResult, ChatMessage } from '../core/contracts.js';
+import type { AgentInteraction, AgentPort, AgentResult, AgentRunInput } from '../core/contracts.js';
 import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
-import { createActiveTurnStore, type ActiveTurnStore } from './active-turn.js';
+import { createActiveTurnStore, resolveRetryContent, type ActiveTurnStore } from './active-turn.js';
 import type { DshClient } from './client.js';
 import type { DshEvent, DshEventStream, DshTransport } from './event-stream.js';
 import type { Interaction } from './events.js';
@@ -47,8 +47,9 @@ export class DshAgent implements AgentPort {
       logFailure('error', 'turn_recovery_read_failed', 'read_active_turn', error);
     });
     signal.throwIfAborted();
-    const retry = record?.retryText && this.binding.ownsPrivateSession(record.conversationId, record.sessionId)
-      ? {turn: watchTurn(record), text: record.retryText} : undefined;
+    const retryContent = record ? resolveRetryContent(record) : undefined;
+    const retry = record && retryContent && this.binding.ownsPrivateSession(record.conversationId, record.sessionId)
+      ? {turn: watchTurn(record), content: retryContent} : undefined;
     if (record && !retry) await discardTurnRecord(this.activeTurns, record.requestId);
     let recovery: RecoveryState = retry ? 'retrying' : 'idle';
     let transport: DshTransport | undefined;
@@ -61,7 +62,7 @@ export class DshAgent implements AgentPort {
         if (signal.aborted) return;
         let result: AgentResult;
         try {
-          result = await this.execution.retry(retry.turn, retry.text);
+          result = await this.execution.retry(retry.turn, retry.content);
         } finally {
           this.finish();
           recovery = 'idle';
@@ -85,11 +86,11 @@ export class DshAgent implements AgentPort {
     });
   }
 
-  async run(message: ChatMessage, replyTicket?: string): Promise<AgentResult> {
+  async run(input: AgentRunInput, replyTicket?: string): Promise<AgentResult> {
     if (this.running || this.active) throw new OperationError('start_turn', 'invalid_state');
     this.running = true;
     try {
-      return await this.execution.run(message, replyTicket, turn => { this.active = turn; });
+      return await this.execution.run(input, replyTicket, turn => { this.active = turn; });
     } finally {
       this.finish();
       this.running = false;

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AgentContentPart } from '../core/contracts.js';
 import { isRecord } from '../record.js';
 import { failureReason, httpFailure, OperationError } from '../failure.js';
 import { sessionSnapshot } from './events.js';
@@ -46,8 +47,8 @@ export class DshClient {
     }}, signal)).sessionId;
   }
 
-  async prompt(sessionId: string, text: string, requestId: string, signal?: AbortSignal): Promise<string | undefined> {
-    const request = {sessionId, requestId, mode: 'queue', content: [{type: 'text', text}]};
+  async prompt(sessionId: string, content: AgentContentPart[], requestId: string, signal?: AbortSignal): Promise<string | undefined> {
+    const request = {sessionId, requestId, mode: 'queue', content};
     const result = promptResult.safeParse(await this.rpc.call('session/prompt', {request}, signal, UncertainSubmission));
     if (!result.success) throw new UncertainSubmission('submit_prompt', 'invalid_response', {cause: result.error});
     return result.data?.command?.text;

@@ -1,9 +1,11 @@
 import { once } from 'node:events';
 import { startApplication } from './application.js';
-import { logFailure } from './log.js';
+import { resolveAppPaths } from './config.js';
+import { enableFileLogging, logFailure } from './log.js';
 import { OperationError } from './failure.js';
 
 const shutdown = new AbortController();
+const fileLogger = enableFileLogging(resolveAppPaths().stateDir);
 
 async function start(): Promise<void> {
   if (!process.argv.includes('--dsh-managed')) return startApplication(undefined, undefined, shutdown.signal);
@@ -20,8 +22,15 @@ async function start(): Promise<void> {
 const stop = () => shutdown.abort();
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
-void start().then(() => process.exit(0), (error: unknown) => {
-  if (shutdown.signal.aborted) process.exit(0);
+void start().then(async () => {
+  await fileLogger.flush();
+  process.exit(0);
+}, async (error: unknown) => {
+  if (shutdown.signal.aborted) {
+    await fileLogger.flush();
+    process.exit(0);
+  }
   logFailure('error', 'bridge_start_failed', 'start_bridge', error);
+  await fileLogger.flush();
   process.exit(1);
 });

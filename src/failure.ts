@@ -16,9 +16,19 @@ export type FailureReason = 'not_found' | 'permission_denied' | 'address_in_use'
   | 'invalid_json' | 'invalid_config' | 'invalid_response' | 'invalid_state'
   | 'authentication_failed' | 'host_error' | 'request_rejected' | 'unknown';
 
+export interface OperationErrorOptions extends ErrorOptions {
+  code?: string;
+  status?: number;
+}
+
 export class OperationError extends Error {
-  constructor(readonly operation: string, readonly reason: FailureReason, options?: ErrorOptions) {
+  readonly code?: string;
+  readonly status?: number;
+
+  constructor(readonly operation: string, readonly reason: FailureReason, options?: OperationErrorOptions) {
     super(operation, options);
+    this.code = options?.code;
+    this.status = options?.status;
   }
 }
 
