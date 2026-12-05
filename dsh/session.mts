@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { loadConfig, presetFor, resolveAppPaths } from '../src/config.js';
+import { loadConfig, presetFor, resolveAppPaths, type Config } from '../src/config.js';
 import { parseConversationKey } from '../src/core/conversation.js';
 import { readSessions } from '../src/agent/session-registry.js';
 import { logFailure } from '../src/log.js';
@@ -20,7 +20,42 @@ interface Host {
   effect(register: () => () => void): void;
 }
 
-export function apply(ctx: Host): void {
+export interface ConfigSnapshot {
+  get(): Promise<Config>;
+  reset(): void;
+}
+
+export interface SessionOptions {
+  getConfig?: () => Promise<Config>;
+}
+
+/**
+ * Caches `config.json` per bridge lifecycle so host session validation matches the running bridge process.
+ * Retries automatically after transient load failures until a valid snapshot is established.
+ */
+export function createConfigSnapshot(load = () => loadConfig(resolveAppPaths())): ConfigSnapshot {
+  let snapshot: Promise<Config> | undefined;
+  return {
+    get(): Promise<Config> {
+      if (!snapshot) {
+        const pending = load();
+        snapshot = pending;
+        void pending.catch(() => {
+          if (snapshot === pending) snapshot = undefined;
+        });
+      }
+      return snapshot;
+    },
+    reset(): void {
+      snapshot = undefined;
+    },
+  };
+}
+
+export function apply(ctx: Host, options: SessionOptions = {}): void {
+  const ownSnapshot = createConfigSnapshot();
+  const getConfig = options.getConfig ?? (() => ownSnapshot.get());
+
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'amadeus:qq-persona',
     order: 9500,
@@ -44,7 +79,7 @@ export function apply(ctx: Host): void {
         const id = req.headers['x-amadeus-session'];
         if (typeof id !== 'string' || !id) { res.writeHead(400).end(); return; }
         const paths = resolveAppPaths();
-        const cfg = await loadConfig(paths);
+        const cfg = await getConfig();
         const sessions = await readSessions(paths.stateDir);
         const matches = Object.entries(sessions).filter(([, entry]) => entry.id === id);
         if (matches.length !== 1) { res.writeHead(409).end(); return; }
@@ -79,5 +114,8 @@ export function apply(ctx: Host): void {
       }
     },
   });
-  ctx.effect(() => dispose);
+  ctx.effect(() => () => {
+    dispose();
+    ownSnapshot.reset();
+  });
 }

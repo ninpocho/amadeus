@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { link, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { writeAtomicFile, type AtomicWriteOptions } from '../atomic-file.js';
 import { resolveAppPaths } from '../config.js';
 import { hasCode } from '../record.js';
 import { BASE_LIMIT, MASK_LIMIT } from './profile.js';
@@ -20,20 +20,11 @@ function snapshotFile(sessionId: string, stateDir: string): string {
   return path.join(stateDir, 'persona', 'sessions', digest(sessionId) + '.json');
 }
 
-type WriteOptions = {signal?: AbortSignal; exclusive?: boolean};
+type WriteOptions = Pick<AtomicWriteOptions, 'signal' | 'exclusive'>;
 
-export async function writePersonaFile(file: string, text: string,
+export function writePersonaFile(file: string, text: string,
   {signal, exclusive}: WriteOptions = {}): Promise<void> {
-  await mkdir(path.dirname(file), {recursive: true});
-  const temporary = file + '.' + randomUUID() + '.tmp';
-  try {
-    await writeFile(temporary, text, {mode: 0o600, flag: 'wx', signal});
-    signal?.throwIfAborted();
-    if (exclusive) await link(temporary, file);
-    else await rename(temporary, file);
-  } finally {
-    await rm(temporary, {force: true}).catch(() => {});
-  }
+  return writeAtomicFile(file, text, {signal, exclusive});
 }
 
 export function writePersonaJson(file: string, data: object, options?: WriteOptions): Promise<void> {

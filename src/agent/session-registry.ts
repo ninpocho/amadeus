@@ -1,6 +1,5 @@
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { writeAtomicFile } from '../atomic-file.js';
 import { hasCode, isRecord } from '../record.js';
 import type { Config } from '../config.js';
 import path from 'node:path';
@@ -47,18 +46,8 @@ export async function createSessionRegistry(cfg: Config, stateDir = resolveAppPa
     seen.add(entry.id);
     if (entry.preset !== presetFor(key, cfg)) delete entries[key];
   }
-  await mkdir(stateDir, {recursive:true});
   async function persist(sessions: typeof entries, signal?: AbortSignal): Promise<void> {
-    const data = JSON.stringify({version: 1, sessions}, null, 2) + '\n';
-    const temporary = mappingFile + '.' + randomUUID() + '.tmp';
-    try {
-      await writeFile(temporary, data, {mode: 0o600, flag: 'wx', signal});
-      signal?.throwIfAborted();
-      await rename(temporary, mappingFile);
-    } catch (error) {
-      await rm(temporary, {force: true}).catch(() => {});
-      throw error;
-    }
+    await writeAtomicFile(mappingFile, JSON.stringify({version: 1, sessions}, null, 2) + '\n', {signal});
   }
   await persist(entries);
   let writes = Promise.resolve();

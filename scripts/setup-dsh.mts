@@ -1,10 +1,11 @@
 import { hasCode, isRecord } from '../src/record.js';
 import path from 'node:path';
 import os from 'node:os';
-import { readFile, writeFile, copyFile, rename, mkdir, stat } from 'node:fs/promises';
+import { readFile, copyFile, mkdir, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import yaml from 'js-yaml';
+import { writeAtomicFile } from '../src/atomic-file.js';
 import { groupPreset } from '../src/config.js';
 
 const profile = process.argv[2];
@@ -58,9 +59,7 @@ if (original !== content) {
     await mkdir(backups, {recursive:true});
     await copyFile(file, path.join(backups, randomUUID() + '.yml'));
   }
-  const temp = file + '.' + randomUUID() + '.tmp';
-  await writeFile(temp, content, {flag:'wx'});
-  await rename(temp, file);
+  await writeAtomicFile(file, content, {mode: 0o644});
 }
 console.log(profile === 'desktop'
   ? '已配置 Amadeus。重启 DSH Desktop 后将自动启动桥接。'

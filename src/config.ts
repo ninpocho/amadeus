@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
-import { readFile, rename, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { z } from 'zod';
+import { writeAtomicFile } from './atomic-file.js';
 import { isRecord, validId } from './record.js';
 import { failureReason, OperationError } from './failure.js';
 import { parseConversationKey, type ConversationRef } from './core/conversation.js';
@@ -126,9 +126,7 @@ export async function removeLegacyWebUiPassword(paths = resolveAppPaths()): Prom
   const config = await readObject(paths.configFile);
   if (!isRecord(config.snowluma) || !Object.hasOwn(config.snowluma, 'webUiPassword')) return;
   delete config.snowluma.webUiPassword;
-  const temporary = paths.configFile + '.' + randomUUID() + '.tmp';
-  await writeFile(temporary, JSON.stringify(config, null, 2) + '\n', {flag: 'wx', mode: 0o600});
-  await rename(temporary, paths.configFile);
+  await writeAtomicFile(paths.configFile, JSON.stringify(config, null, 2) + '\n');
 }
 
 export function presetFor(target: string | ConversationRef, cfg: Config): string | null {

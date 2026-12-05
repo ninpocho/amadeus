@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { writeAtomicFile } from '../atomic-file.js';
 import { resolveAppPaths } from '../config.js';
 import type { AgentContentPart } from '../core/contracts.js';
 import { hasCode } from '../record.js';
@@ -57,16 +57,9 @@ export function createActiveTurnStore(stateDir = resolveAppPaths().stateDir): Ac
 
   function save(turn: ActiveTurn, signal: AbortSignal): Promise<void> {
     return serializeWrite(async () => {
-      signal.throwIfAborted();
-      await mkdir(stateDir, {recursive: true});
-      signal.throwIfAborted();
-      const temporary = file + '.' + randomUUID() + '.tmp';
       try {
-        await writeFile(temporary, JSON.stringify(turn), {mode: 0o600, flag: 'wx', signal});
-        signal.throwIfAborted();
-        await rename(temporary, file);
+        await writeAtomicFile(file, JSON.stringify(turn), {signal});
       } catch (cause) {
-        await rm(temporary, {force: true}).catch(() => {});
         throw new OperationError('save_active_turn', failureReason(cause), {cause});
       }
     });

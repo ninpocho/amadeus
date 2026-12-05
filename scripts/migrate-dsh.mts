@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
+import { writeAtomicFile } from '../src/atomic-file.js';
 import { packageRoot, readObject, resolveAppPaths } from '../src/config.js';
 import { hasCode, isRecord } from '../src/record.js';
 
@@ -63,9 +64,7 @@ async function migrate(): Promise<void> {
     const backupDir = path.join(dshHome, '_backups', 'amadeus', profile);
     await mkdir(backupDir, {recursive:true});
     await copyFile(patch, path.join(backupDir, randomUUID() + '.yml'));
-    const temporary = patch + '.' + randomUUID() + '.tmp';
-    await writeFile(temporary, yaml.dump(updated, {noRefs:true, lineWidth:-1}), {flag:'wx'});
-    await rename(temporary, patch);
+    await writeAtomicFile(patch, yaml.dump(updated, {noRefs:true, lineWidth:-1}), {mode: 0o644});
   }
   console.log('迁移完成，请从 DSH 插件管理器安装 Amadeus bundle。');
 }

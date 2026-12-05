@@ -22,7 +22,7 @@ interface Host extends SettingsHost {
 
 const entry = fileURLToPath(new URL('../src/bridge.js', import.meta.url));
 
-export function apply(ctx: Host, config: {node?: string} = {}): void {
+export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => void} = {}): void {
   ctx.effect(() => {
     let disposed = false;
     let child: ChildProcess | undefined;
@@ -55,6 +55,7 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
       const origin = ctx.webServer.getOrigin();
       if (!isLoopbackBaseUrl(origin)) throw new Error('DSH 宿主必须监听回环地址');
       const launchUrl = ctx.connection.authenticatedUrl(origin);
+      config.onBridgeStart?.();
       const bridge = fork(entry, ['--dsh-managed'], {
         execPath: config.node ?? process.execPath,
         execArgv: [],
