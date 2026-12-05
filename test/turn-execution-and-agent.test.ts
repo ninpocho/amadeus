@@ -335,4 +335,78 @@ describe('SessionBinding persona handoff and session recreation', () => {
     assert.ok(switched.handoff?.includes('上轮聊过天气'));
     assert.ok(followed.includes('dsh-sess-3'));
   });
+
+  it('rolls group sessions daily while keeping owner private sessions continuous across midnight', async () => {
+    const home = await makeTempDir();
+    const paths = resolveAppPaths(home, path.join(home, 'pkg'));
+    const {mkdir, writeFile} = await import('node:fs/promises');
+    await mkdir(paths.dataDir, {recursive: true});
+    await writeFile(paths.configFile, JSON.stringify({ownerQQ: '10001', allow: {groups: ['20001']}}));
+    const config: Config = await loadConfig(paths);
+    const registry = await createSessionRegistry(config, paths.stateDir);
+
+    let clock = new Date(2026, 11, 5, 23, 55, 0).getTime();
+    let nextSessionNum = 1;
+    let failConfirmId = '';
+    const persona: PersonaProfile = {base: '测试人格', owner: '私聊', groups: {}};
+
+    const binding = new SessionBinding(
+      {
+        async confirmSession(id) {
+          if (id === failConfirmId) throw new Error('transient confirm failure');
+        },
+        async createSession() { return `dsh-sess-${nextSessionNum++}`; },
+        async readSessionEvents(sessionId) {
+          return {
+            type: 'session/snapshot',
+            sessionId,
+            records: [{
+              type: 'user/message',
+              data: {
+                source: {kind: 'user'},
+                content: [{type: 'text', text: `请用 qq_send_message 回复，凭据为 ama_${'0'.repeat(48)}\n群消息：跨天前聊的话题`}],
+              },
+            }],
+          };
+        },
+      },
+      {follow() {}, forget() {}},
+      config,
+      registry,
+      [],
+      async () => persona,
+      paths.stateDir,
+      [],
+      () => clock,
+    );
+
+    const signal = AbortSignal.timeout(5000);
+    const ownerDay1 = await binding.bind('private:10001', signal);
+    const groupDay1 = await binding.bind('group:20001', signal);
+    assert.equal(ownerDay1.sessionId, 'dsh-sess-1');
+    assert.equal(groupDay1.sessionId, 'dsh-sess-2');
+    assert.equal(registry.get('private:10001')?.dayKey, undefined);
+    assert.equal(registry.get('group:20001')?.dayKey, '2026-12-05');
+
+    // Same calendar day reuses group session
+    const groupSameDay = await binding.bind('group:20001', signal);
+    assert.equal(groupSameDay.sessionId, 'dsh-sess-2');
+
+    // Cross midnight into 2026-12-06: owner stays on dsh-sess-1; if confirmSession fails transiently on
+    // the new day session, retrying bind() must NOT lose the rollover handoff summary.
+    clock = new Date(2026, 11, 6, 0, 2, 0).getTime();
+    const ownerDay2 = await binding.bind('private:10001', signal);
+    assert.equal(ownerDay2.sessionId, 'dsh-sess-1');
+
+    failConfirmId = 'dsh-sess-3';
+    await assert.rejects(() => binding.bind('group:20001', signal));
+    assert.equal(registry.get('group:20001')?.id, 'dsh-sess-2');
+    assert.equal(registry.get('group:20001')?.dayKey, '2026-12-05');
+
+    failConfirmId = '';
+    const groupDay2 = await binding.bind('group:20001', signal);
+    assert.equal(groupDay2.sessionId, 'dsh-sess-4');
+    assert.ok(groupDay2.handoff?.includes('跨天前聊的话题'));
+    assert.equal(registry.get('group:20001')?.dayKey, '2026-12-06');
+  });
 });

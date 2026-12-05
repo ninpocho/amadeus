@@ -20,21 +20,29 @@ describe('ConversationRef helpers', () => {
 });
 
 describe('decodeMessage & acceptMessage', () => {
-  it('decodes string CQ codes, rich media segments, links, and @self mentions', () => {
+  it('decodes string CQ codes, rich media segments, links, mentions, replies, and sender metadata', () => {
     const cqMsg = decodeMessage({
       post_type: 'message',
       message_type: 'group',
       group_id: 20001,
       user_id: 30001,
       self_id: 10002,
-      message: '[CQ:at,qq=10002]  看下这个 https://github.com/phlzy/Amadeus  [CQ:image,file=a.png,url=https://img.example/a.png]',
+      message_id: 7788,
+      time: 1733400000,
+      sender: {card: '阿明', nickname: '明哥'},
+      message: '[CQ:reply,id=6655][CQ:at,qq=10002]  看下这个 https://github.com/phlzy/Amadeus  [CQ:image,file=a.png,url=https://img.example/a.png]',
     });
     assert.deepEqual(cqMsg, {
       conversation: {channel: 'qq', kind: 'group', peerId: '20001'},
       conversationId: 'group:20001',
       senderId: '30001',
+      senderName: '阿明',
       selfId: '10002',
+      messageId: '7788',
+      timestamp: 1733400000_000,
       mentioned: true,
+      mentionedIds: ['10002'],
+      replyToId: '6655',
       parts: [
         {type: 'text', text: '看下这个 https://github.com/phlzy/Amadeus'},
         {type: 'link', url: 'https://github.com/phlzy/Amadeus'},
@@ -49,18 +57,26 @@ describe('decodeMessage & acceptMessage', () => {
       group_id: 20001,
       user_id: 30001,
       self_id: 10002,
+      sender: {nickname: '路人乙'},
       message: [
+        {type: 'reply', data: {id: 9988}},
         {type: 'at', data: {qq: '99999'}},
+        {type: 'at', data: {qq: 'all'}},
         {type: 'record', data: {file: 'voice.amr'}},
         {type: 'file', data: {file: 'doc.pdf', name: 'doc.pdf', size: 1024}},
         {type: 'text', data: {text: '未点名机器人'}},
       ],
     });
+    assert.equal(segMsg?.senderName, '路人乙');
     assert.equal(segMsg?.mentioned, false);
+    assert.equal(segMsg?.atOther, true);
+    assert.equal(segMsg?.mentionAll, true);
+    assert.equal(segMsg?.replyToId, '9988');
+    assert.deepEqual(segMsg?.mentionedIds, ['99999']);
     assert.deepEqual(segMsg?.parts.map(p => p.type), ['audio', 'file', 'text']);
   });
 
-  it('filters messages by owner, allowlist, blocklist, mention, and non-text media rules', () => {
+  it('filters messages by owner, allowlist, blocklist, mention/self-reply, and non-text media rules', () => {
     const policy = {
       owner: '10001',
       ownerAllowed: true,
@@ -94,6 +110,40 @@ describe('decodeMessage & acceptMessage', () => {
       mentioned: false, parts: [{type: 'text', text: '普通群消息'}], text: '普通群消息',
     }, policy), undefined);
 
+    // @someone-else or quoting someone else without @self should NOT wake
+    assert.equal(acceptMessage({
+      conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
+      mentioned: false, atOther: true, quoteTargetIsOther: true,
+      parts: [{type: 'text', text: '你觉得呢'}], text: '你觉得呢',
+    }, policy), undefined);
+
+    // Quoting bot's own message without @ should wake and carry reply metadata
+    const quotedBot = acceptMessage({
+      conversation: groupConv, conversationId: 'group:20001', senderId: '30001', senderName: '阿明', selfId: '10002',
+      mentioned: false, quoteTargetIsSelf: true,
+      mentionedIds: ['10002', '99999'], mentionAll: true, replyToId: '9001',
+      replyTo: {messageId: '9001', senderId: '10002', excerpt: '我之前说过', isSelf: true},
+      parts: [], text: '',
+    }, policy);
+    assert.equal(quotedBot?.senderName, '阿明');
+    assert.equal(quotedBot?.quoteTargetIsSelf, true);
+    assert.deepEqual(quotedBot?.mentionedIds, ['10002', '99999']);
+    assert.equal(quotedBot?.mentionAll, true);
+    assert.equal(quotedBot?.replyToId, '9001');
+    assert.deepEqual(quotedBot?.parts, [{type: 'text', text: '（群友回复了你）'}]);
+
+    // Quoting a blocked user while @bot strips blocked user's senderName and excerpt
+    const quotedBlocked = acceptMessage({
+      conversation: groupConv, conversationId: 'group:20001', senderId: '30001', senderName: '阿明', selfId: '10002',
+      mentioned: true, replyToId: '8888', quoteTargetIsSelf: false, quoteTargetIsOther: true,
+      replyTo: {messageId: '8888', senderId: '40001', senderName: '黑名单人员', excerpt: '不该透出的原话', isSelf: false},
+      parts: [{type: 'text', text: '看看这个'}], text: '看看这个',
+    }, policy);
+    assert.equal(quotedBlocked?.replyToId, '8888');
+    assert.equal(quotedBlocked?.replyTo?.senderName, undefined);
+    assert.equal(quotedBlocked?.replyTo?.excerpt, undefined);
+    assert.equal(quotedBlocked?.quoteTargetIsOther, true);
+
     const groupPingOnly = acceptMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
       mentioned: true, parts: [], text: '',
@@ -108,10 +158,14 @@ describe('GlobalScheduler', () => {
     let releaseFirst!: () => void;
     const firstTurnDone = new Promise<void>(resolve => { releaseFirst = resolve; });
 
-    const scheduler = new GlobalScheduler(2, async (msg: ChatMessage) => {
-      order.push(`${msg.conversationId}:${msg.text}`);
-      if (order.length === 1) await firstTurnDone;
-    });
+    const scheduler = new GlobalScheduler(
+      2,
+      async (msg: ChatMessage) => {
+        order.push(`${msg.conversationId}:${msg.text}`);
+        if (order.length === 1) await firstTurnDone;
+      },
+      {coalesceGroup: false},
+    );
     scheduler.setAvailable(true);
 
     const gConv = makeConversationRef('group', '20001');
@@ -138,6 +192,71 @@ describe('GlobalScheduler', () => {
       'group:20001:g3',
       'group:20001:g4',
     ]);
+  });
+
+  it('expires stale group messages by TTL while preserving owner messages and coalescing same-group bursts', async () => {
+    let clock = 1_000_000;
+    const executed: ChatMessage[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+
+    const scheduler = new GlobalScheduler(
+      10,
+      async msg => {
+        executed.push(msg);
+        if (executed.length === 1) await firstGate;
+      },
+      {groupTtlMs: 180_000, coalesceGroup: true, now: () => clock},
+    );
+    scheduler.setAvailable(true);
+
+    const gConv = makeConversationRef('group', '20001');
+    const oConv = makeConversationRef('private', '10001');
+
+    // Start one active owner turn to block the single worker
+    scheduler.enqueue({
+      conversation: oConv, conversationId: 'private:10001', audience: 'owner',
+      parts: [{type: 'text', text: 'first-owner'}], text: 'first-owner',
+    });
+
+    // Old group message at t=1_000_000 (will expire when clock advances +200s)
+    scheduler.enqueue({
+      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      senderName: '路人', parts: [{type: 'text', text: 'stale-msg'}], text: 'stale-msg',
+    });
+
+    // Owner message at t=1_000_000 must NOT expire even after +200s
+    scheduler.enqueue({
+      conversation: oConv, conversationId: 'private:10001', audience: 'owner',
+      parts: [{type: 'text', text: 'second-owner'}], text: 'second-owner',
+    });
+
+    clock += 190_000; // Now stale-msg is 190s old (> 180s TTL)
+    scheduler.enqueue({
+      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      senderName: '阿明', mentionedIds: ['10002'], replyToId: '9001',
+      replyTo: {messageId: '9001', senderId: '10002', excerpt: '我刚才的回复', isSelf: true},
+      parts: [{type: 'text', text: 'fresh-1'}], text: 'fresh-1',
+    });
+    scheduler.enqueue({
+      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      senderName: '小红', mentionedIds: ['30001'], mentionAll: true, replyToId: '9002',
+      parts: [{type: 'image', source: {file: 'pic.png'}, name: 'pic.png'}], text: '',
+    });
+
+    releaseFirst();
+    await waitUntil(() => executed.length === 3);
+
+    assert.equal(executed[1]?.text, 'second-owner');
+    const mergedGroup = executed[2]!;
+    assert.equal(mergedGroup.conversationId, 'group:20001');
+    assert.equal(mergedGroup.text.includes('stale-msg'), false);
+    assert.ok(mergedGroup.text.includes('[阿明（回复 我: "我刚才的回复"）] fresh-1'));
+    assert.ok(mergedGroup.text.includes('[小红]'));
+    assert.deepEqual(mergedGroup.mentionedIds, ['10002', '30001']);
+    assert.equal(mergedGroup.mentionAll, true);
+    assert.equal(mergedGroup.replyToId, '9002');
+    assert.equal(mergedGroup.parts.some(p => p.type === 'image'), true);
   });
 });
 

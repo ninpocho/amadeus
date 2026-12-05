@@ -10,9 +10,12 @@ export function mappingFileFor(stateDir: string): string {
 }
 
 const sessionEntry = z.object({
-  id: z.string().min(1), preset: z.string().min(1), personaRevision: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  id: z.string().min(1),
+  preset: z.string().min(1),
+  personaRevision: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  dayKey: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
-type SessionEntry = z.infer<typeof sessionEntry>;
+export type SessionEntry = z.infer<typeof sessionEntry>;
 const mapping = z.object({version: z.literal(1), sessions: z.record(z.string(), sessionEntry)});
 export async function readSessions(stateDir = resolveAppPaths().stateDir) {
   return mapping.parse(await readObject(mappingFileFor(stateDir))).sessions;

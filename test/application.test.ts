@@ -109,6 +109,16 @@ describe('startApplication with dependency overrides', () => {
             }
             assert.ok(replyTicket);
             capturedTickets.push(replyTicket);
+            const firstText = input.content.find(c => c.type === 'text');
+            if (firstText?.type === 'text' && firstText.text.includes('沉默-跳过')) {
+              return {reason: 'completed', text: '[沉默]'};
+            }
+            if (firstText?.type === 'text' && firstText.text.includes('沉默-误调')) {
+              const res = await createGroupReplyHandler(boundReplyPort)({ticket: replyTicket, text: '[沉默]'});
+              assert.equal(res.isError, false);
+              assert.equal(res.content[0]?.text, '已保持沉默');
+              return {reason: 'completed', text: ''};
+            }
             const mcpReply = createGroupReplyHandler(boundReplyPort);
             const blocked = await mcpReply({ticket: replyTicket, text: `路径泄露测试 ${home}/secret`});
             assert.equal(blocked.isError, true);
@@ -175,7 +185,33 @@ describe('startApplication with dependency overrides', () => {
         return reuse.isError === true;
       });
 
-      // 3. DSH returns MODEL_DOES_NOT_SUPPORT_IMAGES -> clear user notice
+      // 3. Explicit [沉默] or unused ticket leaves group quiet without leaking [沉默] to QQ
+      const seenBeforeSilent = seenInputs.length;
+      const sentBeforeSilent = sent.length;
+      emitPlatform({
+        conversation: makeConversationRef('group', '20001'),
+        conversationId: 'group:20001',
+        senderId: '30001',
+        selfId: '10002',
+        mentioned: true,
+        parts: [{type: 'text', text: '沉默-跳过'}],
+        text: '沉默-跳过',
+      });
+      await waitUntil(() => seenInputs.length === seenBeforeSilent + 1);
+
+      emitPlatform({
+        conversation: makeConversationRef('group', '20001'),
+        conversationId: 'group:20001',
+        senderId: '30001',
+        selfId: '10002',
+        mentioned: true,
+        parts: [{type: 'text', text: '沉默-误调'}],
+        text: '沉默-误调',
+      });
+      await waitUntil(() => seenInputs.length === seenBeforeSilent + 2);
+      assert.equal(sent.length, sentBeforeSilent);
+
+      // 4. DSH returns MODEL_DOES_NOT_SUPPORT_IMAGES -> clear user notice
       simulateUnsupportedImage = true;
       emitPlatform({
         conversation: makeConversationRef('private', '10001'),
@@ -186,7 +222,7 @@ describe('startApplication with dependency overrides', () => {
         parts: [{type: 'image', source: {file: 'qq.png'}, name: 'qq.png'}],
         text: '',
       });
-      await waitUntil(() => sent.length >= 4);
+      await waitUntil(() => sent.length >= sentBeforeSilent + 1);
       assert.deepEqual(sent.at(-1), {
         conversationId: 'private:10001',
         text: '当前模型不支持图片，请在配置中关闭图片直传或启用本地识图。',

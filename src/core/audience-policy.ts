@@ -7,7 +7,7 @@ export interface AudiencePolicy {
   readonly audience: ChatMessage['audience'];
   readonly persistRetry: boolean;
   issueTicket(conversationId: string): string | undefined;
-  revokeTicket(ticket: string | undefined): void;
+  revokeTicket(ticket: string | undefined): boolean;
   wrapPrompt(content: readonly AgentContentPart[], handoff: string, replyTicket?: string): AgentContentPart[];
   deliverResult(output: OutputDispatcher, destination: string, result: AgentResult): Promise<void>;
 }
@@ -23,7 +23,9 @@ export async function sendOwnerResult(output: OutputDispatcher, destination: str
 }
 
 function prependGroupInstruction(content: readonly AgentContentPart[], replyTicket: string): AgentContentPart[] {
-  const prefix = '请用 qq_send_message 回复，凭据为 ' + replyTicket + '\n群消息：';
+  const prefix =
+    '如需向群内回复，请调用 qq_send_message（凭据为 ' + replyTicket + '）；' +
+    '若当前无需回应（例如误触、纯起哄或他人正在对话），请不要调用工具（保持沉默）。\n群消息：';
   const firstTextIndex = content.findIndex((block): block is Extract<AgentContentPart, {type: 'text'}> => block.type === 'text');
   if (firstTextIndex >= 0) {
     const first = content[firstTextIndex] as Extract<AgentContentPart, {type: 'text'}>;
@@ -40,7 +42,7 @@ export function createAudiencePolicies(
       audience: 'owner',
       persistRetry: true,
       issueTicket: () => undefined,
-      revokeTicket: () => {},
+      revokeTicket: () => false,
       wrapPrompt: (content, handoff) => attachHandoffContent(content, handoff),
       deliverResult: sendOwnerResult,
     },
@@ -48,7 +50,7 @@ export function createAudiencePolicies(
       audience: 'group',
       persistRetry: false,
       issueTicket: conversationId => replies.issue(conversationId),
-      revokeTicket: ticket => { if (ticket) replies.revoke(ticket); },
+      revokeTicket: ticket => (ticket ? replies.revoke(ticket) : false),
       wrapPrompt: (content, handoff, replyTicket) => {
         const wrapped = replyTicket ? prependGroupInstruction(content, replyTicket) : [...content];
         return attachHandoffContent(wrapped, handoff);

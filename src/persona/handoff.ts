@@ -5,12 +5,24 @@ import { isRecord } from '../record.js';
 import { containsSensitiveText } from '../sensitive.js';
 
 const HANDOFF_HEADER = '\n\n【上一会话摘要】\n';
-const GROUP_INPUT = /^请用 qq_send_message 回复，凭据为 ama_[0-9a-f]{48}\n群消息：/u;
+const GROUP_INPUT = /^(?:请用 qq_send_message 回复，凭据为|如需向群内回复，请调用 qq_send_message[^\n]*凭据为) ama_[0-9a-f]{48}[^\n]*\n群消息：/u;
+const GROUP_SPEAKER_PREFIX = /^\[[^\]\n]+\]\s*/u;
 const URL_IN_HANDOFF = /https?:\/\/[^\s<>'"\]]+/giu;
 
 function contentText(value: unknown): string {
   if (!Array.isArray(value)) return '';
   return value.flatMap(block => isRecord(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n');
+}
+
+function stripGroupSlashLines(text: string): string {
+  const withoutEnrichment = text.split(ENRICHMENT_HEADER, 1)[0];
+  const kept: string[] = [];
+  for (const line of withoutEnrichment.split(/\r?\n/u)) {
+    const body = line.trim().replace(GROUP_SPEAKER_PREFIX, '');
+    if (!body || /^\s*\//u.test(body)) continue;
+    kept.push(line);
+  }
+  return kept.join('\n');
 }
 
 function stripNonConversationNoise(text: string): string {
@@ -33,9 +45,11 @@ export function summarizeHandoff(snapshot: Extract<SessionFrame, {type: 'session
       text = contentText(data.content).split(HANDOFF_HEADER, 1)[0];
       if (group) {
         if (!GROUP_INPUT.test(text)) continue;
-        text = text.replace(GROUP_INPUT, '');
+        text = stripGroupSlashLines(text.replace(GROUP_INPUT, ''));
+        if (!text) continue;
+      } else if (/^\s*\//u.test(text)) {
+        continue;
       }
-      if (/^\s*\//u.test(text)) continue;
     } else if (!group && type === 'assistant/message' && isRecord(data.message)) {
       speaker = '角色';
       text = contentText(data.message.content);

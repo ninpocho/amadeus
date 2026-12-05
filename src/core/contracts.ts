@@ -21,12 +21,30 @@ export type AgentContentPart =
   | {type: 'text'; text: string}
   | {type: 'image'; mediaType: SupportedImageMediaType; data: string; name?: string};
 
+export interface ReplyTarget {
+  messageId: string;
+  senderId?: string;
+  senderName?: string;
+  excerpt?: string;
+  isSelf?: boolean;
+}
+
 export interface PlatformMessage {
   conversation: ConversationRef;
   conversationId: string;
   senderId: string;
+  senderName?: string;
   selfId: string;
+  messageId?: string;
+  timestamp?: number;
   mentioned: boolean;
+  mentionedIds?: string[];
+  mentionAll?: boolean;
+  atOther?: boolean;
+  replyToId?: string;
+  replyTo?: ReplyTarget;
+  quoteTargetIsSelf?: boolean;
+  quoteTargetIsOther?: boolean;
   parts: MessagePart[];
   text: string;
 }
@@ -35,6 +53,18 @@ export interface ChatMessage {
   conversation: ConversationRef;
   conversationId: string;
   audience: 'owner' | 'group';
+  senderId?: string;
+  senderName?: string;
+  messageId?: string;
+  timestamp?: number;
+  mentioned?: boolean;
+  mentionedIds?: string[];
+  mentionAll?: boolean;
+  atOther?: boolean;
+  replyToId?: string;
+  replyTo?: ReplyTarget;
+  quoteTargetIsSelf?: boolean;
+  quoteTargetIsOther?: boolean;
   parts: MessagePart[];
   text: string;
 }

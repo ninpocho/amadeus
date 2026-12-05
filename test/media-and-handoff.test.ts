@@ -174,9 +174,9 @@ describe('AudiencePolicy & pure-text handoff', () => {
     assert.equal(summary.includes('网页抓下来'), false);
   });
 
-  it('prepends group reply instruction cleanly even when message has only an image', () => {
+  it('prepends group reply instruction with silence option cleanly even when message has only an image', () => {
     const ticket = 'ama_' + 'a'.repeat(48);
-    const policies = createAudiencePolicies({issue: () => ticket, revoke: () => {}});
+    const policies = createAudiencePolicies({issue: () => ticket, revoke: () => true});
     const wrapped = policies.group.wrapPrompt(
       [{type: 'image', mediaType: 'image/png', data: 'AAAA'}],
       '["用户：你好"]',
@@ -186,9 +186,42 @@ describe('AudiencePolicy & pure-text handoff', () => {
     assert.equal(wrapped[0]?.type, 'text');
     assert.equal(wrapped[1]?.type, 'image');
     if (wrapped[0]?.type === 'text') {
-      assert.ok(wrapped[0].text.startsWith(`请用 qq_send_message 回复，凭据为 ${ticket}\n群消息：（发送了非文本内容）`));
+      assert.ok(wrapped[0].text.includes(`qq_send_message（凭据为 ${ticket}）`));
+      assert.ok(wrapped[0].text.includes('保持沉默'));
+      assert.ok(wrapped[0].text.includes('\n群消息：（发送了非文本内容）'));
       assert.ok(wrapped[0].text.includes('【上一会话摘要】'));
     }
+
+    // Handoff strips the new silence-aware instruction prefix and speaker-prefixed slash commands cleanly
+    const promptPrefix = wrapped[0]?.type === 'text' ? wrapped[0].text.split('（发送了非文本内容）')[0]! : '';
+    const handoff = summarizeHandoff({
+      type: 'session/snapshot',
+      sessionId: 'sess-new',
+      records: [
+        {
+          type: 'user/message',
+          data: {
+            source: {kind: 'user'},
+            content: [{type: 'text', text: promptPrefix + '[阿明] /help'}],
+          },
+        },
+        {
+          type: 'user/message',
+          data: {
+            source: {kind: 'user'},
+            content: [{type: 'text', text: promptPrefix + '[阿明] /status\n[小红] 明天聊啥'}],
+          },
+        },
+        {
+          type: 'user/message',
+          data: {
+            source: {kind: 'user'},
+            content: [{type: 'text', text: promptPrefix + '[阿明（回复 我）] 在吗'}],
+          },
+        },
+      ],
+    }, true, []);
+    assert.equal(handoff, JSON.stringify(['用户：[小红] 明天聊啥', '用户：[阿明（回复 我）] 在吗']));
 
     const ownerWithImageOnly = attachHandoffContent([{type: 'image', mediaType: 'image/png', data: 'AAAA'}], '["用户：上次"]');
     assert.equal(ownerWithImageOnly.length, 2);

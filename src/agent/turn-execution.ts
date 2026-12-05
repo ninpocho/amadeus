@@ -20,7 +20,7 @@ export interface TurnBudgets {
 }
 
 const DEFAULT_TURN_BUDGET_MS: Record<AgentRunInput['audience'], number> = {owner: 15 * 60_000, group: 2 * 60_000};
-const defaultPolicies = createAudiencePolicies({issue: () => '', revoke: () => {}});
+const defaultPolicies = createAudiencePolicies({issue: () => '', revoke: () => false});
 const UNCERTAIN_BUDGET_MS = 30_000;
 const RECONCILIATION_MS = 5_000;
 const HISTORY_MS = 2_000;
