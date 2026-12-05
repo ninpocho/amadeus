@@ -7,7 +7,7 @@ import type { DshEvent, DshEventStream } from './event-stream.js';
 import type { Interaction } from './events.js';
 import { ownerRequest } from './interaction.js';
 import type { SessionBinding } from './session-binding.js';
-import { discardTurnRecord, TurnExecution, watchTurn } from './turn-execution.js';
+import { discardTurnRecord, TurnExecution, watchTurn, type TurnBudgets } from './turn-execution.js';
 
 export type RecoveryState = 'idle' | 'retrying';
 
@@ -23,6 +23,13 @@ interface ControlEvents {
 
 type PendingTurn = ReturnType<typeof watchTurn>;
 
+type AgentClient = Pick<
+  DshClient,
+  'confirmSession' | 'prompt' | 'readSessionEvents' | 'findQueuedItem' | 'removeQueuedItem' | 'respond'
+>;
+type AgentStream = Pick<DshEventStream, 'follow' | 'listen'>;
+type AgentBinding = Pick<SessionBinding, 'bind' | 'ownsPrivateSession'>;
+
 export class DshAgent implements AgentPort {
   private active?: PendingTurn;
   private running = false;
@@ -31,13 +38,14 @@ export class DshAgent implements AgentPort {
   private readonly execution: TurnExecution;
 
   constructor(
-    private readonly client: DshClient,
-    private readonly events: DshEventStream,
-    private readonly binding: SessionBinding,
+    private readonly client: AgentClient,
+    private readonly events: AgentStream,
+    private readonly binding: AgentBinding,
     private readonly controls: ControlEvents,
     private readonly activeTurns: ActiveTurnStore = createActiveTurnStore(),
+    budgets?: TurnBudgets,
   ) {
-    this.execution = new TurnExecution(client, binding, activeTurns);
+    this.execution = new TurnExecution(client, binding, activeTurns, budgets);
   }
 
   async start(report: (status: DshStatus) => void,

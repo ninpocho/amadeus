@@ -11,7 +11,15 @@ import type { SessionFrame } from './events.js';
 import type { SessionBinding } from './session-binding.js';
 import { createTurnTracker } from './turn-tracker.js';
 
-const TURN_BUDGET_MS: Record<AgentRunInput['audience'], number> = {owner: 15 * 60_000, group: 2 * 60_000};
+export interface TurnBudgets {
+  ownerMs?: number;
+  groupMs?: number;
+  uncertainMs?: number;
+  reconciliationMs?: number;
+  historyMs?: number;
+}
+
+const DEFAULT_TURN_BUDGET_MS: Record<AgentRunInput['audience'], number> = {owner: 15 * 60_000, group: 2 * 60_000};
 const defaultPolicies = createAudiencePolicies({issue: () => '', revoke: () => {}});
 const UNCERTAIN_BUDGET_MS = 30_000;
 const RECONCILIATION_MS = 5_000;
@@ -55,11 +63,25 @@ export function discardTurnRecord(activeTurns: Pick<ActiveTurnStore, 'clear'>, r
 }
 
 export class TurnExecution {
+  private readonly turnBudgets: Record<AgentRunInput['audience'], number>;
+  private readonly uncertainMs: number;
+  private readonly reconciliationMs: number;
+  private readonly historyMs: number;
+
   constructor(
     private readonly client: TurnClient,
     private readonly binding: Pick<SessionBinding, 'bind'>,
     private readonly activeTurns: Pick<ActiveTurnStore, 'save' | 'clear'> = createActiveTurnStore(),
-  ) {}
+    budgets: TurnBudgets = {},
+  ) {
+    this.turnBudgets = {
+      owner: budgets.ownerMs ?? DEFAULT_TURN_BUDGET_MS.owner,
+      group: budgets.groupMs ?? DEFAULT_TURN_BUDGET_MS.group,
+    };
+    this.uncertainMs = budgets.uncertainMs ?? UNCERTAIN_BUDGET_MS;
+    this.reconciliationMs = budgets.reconciliationMs ?? RECONCILIATION_MS;
+    this.historyMs = budgets.historyMs ?? HISTORY_MS;
+  }
 
   async run(input: AgentRunInput, replyTicket: string | undefined, activate: (turn: PendingTurn) => void): Promise<AgentResult> {
     let recordToDiscard: string | undefined;
@@ -69,7 +91,7 @@ export class TurnExecution {
     };
     const policy = defaultPolicies[input.audience];
     try {
-      return await this.execute(TURN_BUDGET_MS[input.audience], async signal => {
+      return await this.execute(this.turnBudgets[input.audience], async signal => {
         const {sessionId, handoff} = await this.binding.bind(input.conversationId, signal);
         signal.throwIfAborted();
         const content = policy.wrapPrompt(input.content, handoff ?? '', replyTicket);
@@ -89,7 +111,7 @@ export class TurnExecution {
   }
 
   retry(turn: PendingTurn, content: AgentContentPart[]): Promise<AgentResult> {
-    return this.execute(UNCERTAIN_BUDGET_MS, async signal => {
+    return this.execute(this.uncertainMs, async signal => {
       const claimed = await this.activeTurns.clear(turn.record.requestId, signal);
       if (!claimed) throw new OperationError('claim_turn_retry', 'invalid_state');
       if (!turn.outcome) await this.client.confirmSession(turn.record.sessionId, signal);
@@ -104,7 +126,7 @@ export class TurnExecution {
     let deadline = performance.now() + budgetMs;
     let turn: PendingTurn | undefined;
     try {
-      return await withTurnDeadline(deadline - RECONCILIATION_MS, async signal => {
+      return await withTurnDeadline(deadline - this.reconciliationMs, async signal => {
         const prepared = await prepare(signal);
         signal.throwIfAborted();
         const pending = turn = prepared.turn;
@@ -119,8 +141,8 @@ export class TurnExecution {
           signal.throwIfAborted();
           if (!(error instanceof UncertainSubmission)) throw error;
           logFailure('warn', 'dsh_submission_uncertain', 'submit_prompt', error);
-          deadline = Math.min(deadline, performance.now() + UNCERTAIN_BUDGET_MS);
-          return withTurnDeadline(deadline - RECONCILIATION_MS, () => pending.result);
+          deadline = Math.min(deadline, performance.now() + this.uncertainMs);
+          return withTurnDeadline(deadline - this.reconciliationMs, () => pending.result);
         }
         return pending.result;
       });
@@ -147,7 +169,7 @@ export class TurnExecution {
   private async reconcile(turn: PendingTurn, deadline: number, signal: AbortSignal): Promise<AgentResult> {
     const {sessionId, requestId} = turn.record;
     try {
-      const snapshot = await withTurnDeadline(Math.min(deadline, performance.now() + HISTORY_MS),
+      const snapshot = await withTurnDeadline(Math.min(deadline, performance.now() + this.historyMs),
         historySignal => this.client.readSessionEvents(sessionId, AbortSignal.any([historySignal, signal])));
       if (!signal.aborted) turn.observe(snapshot);
     } catch (error) {

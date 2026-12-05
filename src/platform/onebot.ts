@@ -278,7 +278,7 @@ export class OneBotPlatform implements PlatformPort {
     const destination = ref.kind === 'private' ? {user_id: id} : {group_id: id};
     if (this.gateway.bot) {
       try {
-        if (await requireOneBotAccount(this.gateway) !== this.gateway.bot) {
+        if (await requireOneBotAccount(this.gateway, undefined, this.fetchImpl) !== this.gateway.bot) {
           return {status: 'failed', error: new OperationError('verify_onebot_account', 'permission_denied')};
         }
       } catch (cause) {

@@ -5,8 +5,10 @@
   },
   "include": [
     "src/**/*.ts",
+    "dsh/guard.mts",
     "dsh/host-types.mts",
     "dsh/session.mts",
+    "dsh/settings-api.mts",
     "test/**/*.ts"
   ]
 }

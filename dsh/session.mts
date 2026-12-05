@@ -1,4 +1,4 @@
-import { loadConfig, presetFor, resolveAppPaths, type Config } from '../src/config.js';
+import { loadConfig, presetFor, resolveAppPaths, type AppPaths, type Config } from '../src/config.js';
 import { parseConversationKey } from '../src/core/conversation.js';
 import { readSessions } from '../src/agent/session-registry.js';
 import { logFailure } from '../src/log.js';
@@ -20,6 +20,7 @@ export interface ConfigSnapshot {
 
 export interface SessionOptions {
   getConfig?: () => Promise<Config>;
+  paths?: AppPaths;
 }
 
 /**
@@ -46,7 +47,8 @@ export function createConfigSnapshot(load = () => loadConfig(resolveAppPaths()))
 }
 
 export function apply(ctx: Host, options: SessionOptions = {}): void {
-  const ownSnapshot = createConfigSnapshot();
+  const getPaths = () => options.paths ?? resolveAppPaths();
+  const ownSnapshot = createConfigSnapshot(() => loadConfig(getPaths()));
   const getConfig = options.getConfig ?? (() => ownSnapshot.get());
 
   ctx.effect(() => ctx.systemPrompt.section({
@@ -56,7 +58,7 @@ export function apply(ctx: Host, options: SessionOptions = {}): void {
     text({scope}) {
       const session = scope?.session;
       const preset = session?.header?.agentPreset;
-      return session?.id && preset ? readSessionPersona(session.id, preset, resolveAppPaths().stateDir) : '';
+      return session?.id && preset ? readSessionPersona(session.id, preset, getPaths().stateDir) : '';
     },
   }));
   const dispose = ctx.webServer.register({
@@ -71,7 +73,7 @@ export function apply(ctx: Host, options: SessionOptions = {}): void {
         }
         const id = req.headers['x-amadeus-session'];
         if (typeof id !== 'string' || !id) { res.writeHead(400).end(); return; }
-        const paths = resolveAppPaths();
+        const paths = getPaths();
         const cfg = await getConfig();
         const sessions = await readSessions(paths.stateDir);
         const matches = Object.entries(sessions).filter(([, entry]) => entry.id === id);

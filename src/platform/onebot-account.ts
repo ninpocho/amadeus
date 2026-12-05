@@ -2,11 +2,15 @@ import { validId, type Config } from '../config.js';
 import { isRecord } from '../record.js';
 import { failureReason, httpFailure, OperationError } from '../failure.js';
 
-export async function requireOneBotAccount(gateway: Config['snow'], cancellation?: AbortSignal): Promise<string> {
+export async function requireOneBotAccount(
+  gateway: Config['snow'],
+  cancellation?: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string> {
   const operation = 'verify_onebot_account';
   try {
     const timeout = AbortSignal.timeout(3_000);
-    const response = await fetch(gateway.httpUrl.replace(/\/+$/, '') + '/get_login_info', {
+    const response = await fetchImpl(gateway.httpUrl.replace(/\/+$/, '') + '/get_login_info', {
       redirect: 'error',
       signal: cancellation ? AbortSignal.any([cancellation, timeout]) : timeout,
       headers: gateway.accessToken ? {authorization: 'Bearer ' + gateway.accessToken} : {},

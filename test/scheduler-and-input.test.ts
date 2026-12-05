@@ -208,6 +208,68 @@ describe('createTurnTracker & sensitive check', () => {
     assert.deepEqual(ended, {text: '第一段第二段', reason: 'completed'});
   });
 
+  it('tracks agent/inbox/spliced index shifts and resets partial text on snapshot replay', () => {
+    const tracker = createTurnTracker('req-splice');
+    tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {type: 'turn/start', data: {turn: 9}},
+    });
+    tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {
+        type: 'agent/inbox/spliced',
+        data: {
+          target: 'next-turn',
+          start: 0,
+          removedCount: 0,
+          inserted: [{source: {kind: 'user', rpcId: 'other'}}, {source: {kind: 'user', rpcId: 'req-splice'}}],
+        },
+      },
+    });
+    // Insert 1 item before our queued item (index 1 -> 2)
+    tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {
+        type: 'agent/inbox/spliced',
+        data: {
+          target: 'next-turn',
+          start: 0,
+          removedCount: 0,
+          inserted: [{source: {kind: 'user', rpcId: 'earlier'}}],
+        },
+      },
+    });
+    assert.equal(tracker.started, false);
+
+    // Splice consumes index 2 without outcome -> starts turn 9
+    tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {type: 'agent/inbox/spliced', data: {target: 'next-turn', start: 2, removedCount: 1, inserted: []}},
+    });
+    assert.equal(tracker.started, true);
+
+    tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {type: 'assistant/message', data: {turn: 9, message: {content: [{type: 'text', text: '重复片段'}]}}},
+    });
+    // Snapshot replay for the same turn should reset previous text instead of duplicating it
+    const ended = tracker.observe({
+      type: 'session/snapshot',
+      sessionId: 'sess-1',
+      records: [
+        {type: 'turn/start', data: {turn: 9}},
+        {type: 'assistant/message', data: {turn: 9, message: {content: [{type: 'text', text: '重复片段'}]}}},
+        {type: 'turn/end', data: {turn: 9, reason: {kind: 'completed'}}},
+      ],
+    });
+    assert.deepEqual(ended, {text: '重复片段', reason: 'completed'});
+  });
+
   it('detects known secrets, tokens, tickets, and targeted host paths without blocking generic technical text', () => {
     const sensitivePaths = ['C:\\Users\\Alice', 'D:\\repo\\Amadeus'];
     assert.equal(detectSensitiveCategory('包含 my-secret-token 的文本', {knownSecrets: ['my-secret-token']}), 'known_secret');

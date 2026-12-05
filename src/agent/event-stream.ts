@@ -9,14 +9,33 @@ import type { DshRpcClient } from './rpc-client.js';
 
 const socketFrame = z.object({type: z.string(), streamId: z.string(), value: z.unknown().optional(), error: z.unknown().optional()});
 const HANDSHAKE_TIMEOUT_MS = 10_000;
+const RECONNECT_DELAY_MS = 2_000;
 
 export type DshEvent = Frame | {type: 'session/missing'; sessionId: string};
+
+export interface EventStreamOptions {
+  handshakeTimeoutMs?: number;
+  reconnectDelayMs?: number;
+  createSocket?: (url: URL, cookie: string) => WebSocket;
+}
 
 export class DshEventStream {
   private readonly desired = new Set<string>();
   private subscribe?: (id: string) => void;
+  private readonly handshakeTimeoutMs: number;
+  private readonly reconnectDelayMs: number;
+  private readonly createSocket: (url: URL, cookie: string) => WebSocket;
 
-  constructor(private readonly base: string, private readonly rpc: DshRpcClient) {}
+  constructor(
+    private readonly base: string,
+    private readonly rpc: Pick<DshRpcClient, 'authenticate' | 'invalidate'>,
+    options: EventStreamOptions = {},
+  ) {
+    const Socket = WebSocket as unknown as new(url: URL, init: {headers: {cookie: string}}) => WebSocket;
+    this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+    this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS;
+    this.createSocket = options.createSocket ?? ((url, cookie) => new Socket(url, {headers: {cookie}}));
+  }
 
   async listen(
     handle: (event: DshEvent) => void,
@@ -49,7 +68,7 @@ export class DshEventStream {
         logEvent('warn', 'dsh_events_disconnected', operation, reason);
       }
       report(false);
-      await sleep(2000, undefined, {signal}).catch(error => {
+      await sleep(this.reconnectDelayMs, undefined, {signal}).catch(error => {
         if (!signal.aborted) throw error;
       });
     }
@@ -64,8 +83,7 @@ export class DshEventStream {
     signal.throwIfAborted();
     const url = new URL('/api/remote.mux', this.base);
     url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
-    const Socket = WebSocket as unknown as new(url: URL, init: {headers: {cookie: string}}) => WebSocket;
-    const socket = new Socket(url, {headers: {cookie}});
+    const socket = this.createSocket(url, cookie);
     const streams = new Map<string, string>();
     const subscribed = new Set<string>();
     const inbox: DshEvent[] = [];
@@ -86,7 +104,7 @@ export class DshEventStream {
       if (opened || ended) return;
       streamFailure = new OperationError('connect_dsh_websocket', 'timeout');
       close();
-    }, HANDSHAKE_TIMEOUT_MS);
+    }, this.handshakeTimeoutMs);
     const reportBadFrame = () => {
       if (reportedBadFrame) return;
       reportedBadFrame = true;
