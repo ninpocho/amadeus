@@ -1,6 +1,7 @@
 # Dependencies
 /build/
-/bundle-build/
+/build-test/
+/dist/
 node_modules/
 .npm-cache/
 

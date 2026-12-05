@@ -12,7 +12,7 @@
       "node"
     ],
     "rootDir": ".",
-    "outDir": "build",
+    "outDir": "dist",
     "strict": true,
     "noEmitOnError": true,
     "skipLibCheck": true,

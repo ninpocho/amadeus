@@ -20,6 +20,11 @@
     "installDir": "",
     "webUiUrl": "http://127.0.0.1:5099"
   },
+  "media": {
+    "imageMode": "multimodal",
+    "maxImageBytes": 5242880,
+    "linkAllowlist": []
+  },
   "agentPort": 3100,
   "queueLimit": 20
 }

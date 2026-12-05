@@ -10,17 +10,19 @@
     "dsh": ">=0.2.2-rc.5"
   },
   "exports": {
-    ".": "./bundle-build/dsh/plugin.mjs",
+    ".": "./dist/dsh/plugin.mjs",
     "./client": "./dsh/settings/client.js",
     "./group-guard": "./dsh/group-guard/index.mjs",
-    "./mcp": "./bundle-build/src/mcp-snowluma-safe.js"
+    "./mcp": "./dist/src/mcp-snowluma-safe.js"
   },
   "files": [
-    "bundle-build/src",
-    "bundle-build/dsh",
+    "dist/src",
+    "dist/dsh",
     "dsh/cordis.patch.yml",
     "dsh/group-guard",
+    "dsh/plugin-detail.md",
     "dsh/settings/client.js",
+    "locale/en.json",
     "config.example.json"
   ],
   "dsh": {
@@ -34,12 +36,13 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\" && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node build/src/bridge.js",
-    "setup:dsh": "node build/scripts/setup-dsh.mjs",
-    "migrate:dsh": "node build/scripts/migrate-dsh.mjs",
-    "prepack": "tsc -p tsconfig.json --outDir bundle-build"
+    "test": "tsc -p tsconfig.test.json && node --test build-test/test/*.test.js",
+    "start": "node dist/src/bridge.js",
+    "setup:dsh": "node dist/scripts/setup-dsh.mjs",
+    "migrate:dsh": "node dist/scripts/migrate-dsh.mjs",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",

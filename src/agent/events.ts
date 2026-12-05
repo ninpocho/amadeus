@@ -7,7 +7,13 @@ const question = z.object({
 });
 export type Question = z.infer<typeof question>;
 const interaction = z.object({sessionId: z.string().min(1), clientId: z.string().min(1), eventId: z.string().min(1)});
-const sessionEvent = z.object({type: z.string(), data: z.record(z.string(), z.unknown())});
+const sessionEvent = z.object({
+  type: z.string(),
+  seq: z.number().optional(),
+  time: z.number().optional(),
+  data: z.record(z.string(), z.unknown()),
+});
+const wrappedRecord = z.object({type: z.literal('event'), event: sessionEvent});
 const eventFrame = z.discriminatedUnion('type', [
   interaction.extend({type: z.literal('question/requested'), questions: z.array(question)}),
   interaction.extend({type: z.literal('approval/requested'), toolName: z.string(), reason: z.string().optional()}),
@@ -20,9 +26,11 @@ export type SessionFrame = Exclude<Frame, Interaction>;
 type SessionSnapshot = Extract<SessionFrame, {type: 'session/snapshot'}>;
 
 export function sessionSnapshot(sessionId: string, items: unknown[]): SessionSnapshot {
-  const records = items.flatMap(record => {
-    const parsed = sessionEvent.safeParse(isRecord(record) ? record.event ?? record : record);
-    return parsed.success ? [parsed.data] : [];
+  const records = items.flatMap(item => {
+    const wrapped = wrappedRecord.safeParse(item);
+    if (wrapped.success) return [wrapped.data.event];
+    const direct = sessionEvent.safeParse(item);
+    return direct.success ? [direct.data] : [];
   });
   return {type: 'session/snapshot', sessionId, records};
 }
@@ -39,6 +47,10 @@ export function sessionFrame(sessionId: string, value: Record<string, unknown>):
   }
 }
 
+/**
+ * Translates DSH 0.2.2+ `$events` waterfall frames (`approval/request` and `user-questions/request`,
+ * where the session ID field is named `agentId`) into internal interaction frames.
+ */
 export function waterfall(clientId: string, value: Record<string, unknown>): Interaction | undefined {
   if (!isRecord(value.request)) return;
   const type = value.event === 'approval/request' ? 'approval/requested'
@@ -46,16 +58,4 @@ export function waterfall(clientId: string, value: Record<string, unknown>): Int
   if (!type) return;
   const frame = parseFrame({...value.request, type, clientId, eventId: value.eventId, sessionId: value.agentId});
   if (frame && 'clientId' in frame) return frame;
-}
-
-export function polledFrame(raw: unknown): Frame | undefined {
-  if (!isRecord(raw)) return;
-  const outer = isRecord(raw.data) ? {...raw, ...raw.data} : raw;
-  const event = isRecord(outer.event) ? outer.event : outer;
-  const sessionId = outer.sessionId ?? outer.session_id ?? outer.agentId ?? event.sessionId ?? event.session_id ?? event.agentId;
-  if (typeof sessionId !== 'string' || !sessionId) return;
-  for (const record of [event, outer]) {
-    if (record.type === 'approval/requested' || record.type === 'question/requested') return parseFrame({...record, sessionId});
-  }
-  return parseFrame({type: 'session/event', sessionId, event});
 }

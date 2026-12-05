@@ -1,19 +1,18 @@
-import type { AgentInteraction, AgentPort, AgentResult, ChatMessage } from '../core/contracts.js';
+import type { AgentInteraction, AgentPort, AgentResult, AgentRunInput } from '../core/contracts.js';
 import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
-import { readActiveTurn } from './active-turn.js';
+import { createActiveTurnStore, resolveRetryContent, type ActiveTurnStore } from './active-turn.js';
 import type { DshClient } from './client.js';
-import type { DshEvent, DshEventStream, DshTransport } from './event-stream.js';
+import type { DshEvent, DshEventStream } from './event-stream.js';
 import type { Interaction } from './events.js';
 import { ownerRequest } from './interaction.js';
 import type { SessionBinding } from './session-binding.js';
-import { discardTurnRecord, TurnExecution, watchTurn } from './turn-execution.js';
+import { discardTurnRecord, TurnExecution, watchTurn, type TurnBudgets } from './turn-execution.js';
 
 export type RecoveryState = 'idle' | 'retrying';
 
 export interface DshStatus {
   connected: boolean;
-  transport?: DshTransport;
   recovery: RecoveryState;
 }
 
@@ -24,6 +23,13 @@ interface ControlEvents {
 
 type PendingTurn = ReturnType<typeof watchTurn>;
 
+type AgentClient = Pick<
+  DshClient,
+  'confirmSession' | 'prompt' | 'readSessionEvents' | 'findQueuedItem' | 'removeQueuedItem' | 'respond'
+>;
+type AgentStream = Pick<DshEventStream, 'follow' | 'listen'>;
+type AgentBinding = Pick<SessionBinding, 'bind' | 'ownsPrivateSession'>;
+
 export class DshAgent implements AgentPort {
   private active?: PendingTurn;
   private running = false;
@@ -31,24 +37,31 @@ export class DshAgent implements AgentPort {
   private interactionConnection = new AbortController();
   private readonly execution: TurnExecution;
 
-  constructor(private readonly client: DshClient, private readonly events: DshEventStream,
-    private readonly binding: SessionBinding, private readonly controls: ControlEvents) {
-    this.execution = new TurnExecution(client, binding);
+  constructor(
+    private readonly client: AgentClient,
+    private readonly events: AgentStream,
+    private readonly binding: AgentBinding,
+    private readonly controls: ControlEvents,
+    private readonly activeTurns: ActiveTurnStore = createActiveTurnStore(),
+    budgets?: TurnBudgets,
+  ) {
+    this.execution = new TurnExecution(client, binding, activeTurns, budgets);
   }
 
   async start(report: (status: DshStatus) => void,
     deliverRecovered: (destination: string, result: AgentResult) => Promise<void>, signal: AbortSignal): Promise<void> {
-    const record = await readActiveTurn().catch(error => {
+    const record = await this.activeTurns.read().catch(error => {
       logFailure('error', 'turn_recovery_read_failed', 'read_active_turn', error);
     });
     signal.throwIfAborted();
-    const retry = record?.retryText && this.binding.ownsPrivateSession(record.conversationId, record.sessionId)
-      ? {turn: watchTurn(record), text: record.retryText} : undefined;
-    if (record && !retry) await discardTurnRecord(record.requestId);
+    const retryContent = record ? resolveRetryContent(record) : undefined;
+    const retry = record && retryContent && this.binding.ownsPrivateSession(record.conversationId, record.sessionId)
+      ? {turn: watchTurn(record), content: retryContent} : undefined;
+    if (record && !retry) await discardTurnRecord(this.activeTurns, record.requestId);
     let recovery: RecoveryState = retry ? 'retrying' : 'idle';
-    let transport: DshTransport | undefined;
+    let connected = false;
     const ready = Promise.withResolvers<void>();
-    const publish = () => report({connected: transport !== undefined, transport, recovery});
+    const publish = () => report({connected, recovery});
     if (retry) {
       this.active = retry.turn;
       this.events.follow(retry.turn.record.sessionId);
@@ -56,7 +69,7 @@ export class DshAgent implements AgentPort {
         if (signal.aborted) return;
         let result: AgentResult;
         try {
-          result = await this.execution.retry(retry.turn, retry.text);
+          result = await this.execution.retry(retry.turn, retry.content);
         } finally {
           this.finish();
           recovery = 'idle';
@@ -66,25 +79,25 @@ export class DshAgent implements AgentPort {
       }).catch(error => logFailure('warn', 'turn_recovery_failed', 'retry_turn', error));
     }
     publish();
-    void this.events.listen(frame => this.handle(frame), connectedTransport => {
-      transport = connectedTransport;
-      if (transport) ready.resolve();
+    void this.events.listen(frame => this.handle(frame), isConnected => {
+      connected = isConnected;
+      if (connected) ready.resolve();
       else {
         this.interactionConnection.abort();
         this.interactionConnection = new AbortController();
         this.controls.clear();
       }
       publish();
-    }, () => this.active?.record.sessionId, signal).catch(error => {
+    }, signal).catch(error => {
       logFailure('error', 'dsh_event_loop_failed', 'read_event_stream', error);
     });
   }
 
-  async run(message: ChatMessage, replyTicket?: string): Promise<AgentResult> {
+  async run(input: AgentRunInput, replyTicket?: string): Promise<AgentResult> {
     if (this.running || this.active) throw new OperationError('start_turn', 'invalid_state');
     this.running = true;
     try {
-      return await this.execution.run(message, replyTicket, turn => { this.active = turn; });
+      return await this.execution.run(input, replyTicket, turn => { this.active = turn; });
     } finally {
       this.finish();
       this.running = false;

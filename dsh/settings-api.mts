@@ -1,18 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { z } from 'zod';
-import { profileSchema } from '../src/persona/profile.js';
-import { createPersonaSettingsWriter, readPersonaProfile } from '../src/persona/storage.js';
 import { isRecord } from '../src/record.js';
 import { logFailure } from '../src/log.js';
+import { generatePersonaTemplates } from '../src/persona/settings.js';
+import type { DshHost } from './host-types.mjs';
 
-export interface SettingsHost {
-  webServer: {getOrigin(): string; register(route: {
-    kind: 'exact';
-    path: string;
-    handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
-  }): () => void};
-  connection: {admit(request: IncomingMessage): {peer: {principal: {kind: string}}} | {rejection: number}};
-}
+export type SettingsHost = Pick<DshHost, 'webServer' | 'connection'>;
 
 function isSettingsOwner(ctx: SettingsHost, request: IncomingMessage): boolean {
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '')) return false;
@@ -46,34 +38,6 @@ async function readSettingsBody(request: IncomingMessage, limit: number): Promis
   }
 }
 
-const personaUpdate = z.object({profile: profileSchema, revision: z.string().regex(/^[0-9a-f]{64}$/)}).strict();
-
-export function registerPersonaSettings(ctx: SettingsHost): () => void {
-  const save = createPersonaSettingsWriter();
-  return ctx.webServer.register({
-    kind: 'exact',
-    path: '/amadeus/persona',
-    async handler(request, response) {
-      if (!isSettingsOwner(ctx, request)) return settingsReply(response, 403);
-      try {
-        if (request.method === 'GET') return settingsReply(response, 200, await readPersonaProfile());
-        if (request.method !== 'POST') return settingsReply(response, 405);
-        if (!isSettingsWrite(ctx, request)) return settingsReply(response, 403);
-        const payload = await readSettingsBody(request, 192 * 1024);
-        if ('status' in payload) return settingsReply(response, payload.status);
-        const parsed = personaUpdate.safeParse(payload.body);
-        if (!parsed.success) return settingsReply(response, 400);
-        const result = await save(parsed.data.profile, parsed.data.revision);
-        if (!result) return settingsReply(response, 409);
-        return settingsReply(response, 200, result);
-      } catch (error) {
-        logFailure('error', 'persona_settings_failed', 'handle_persona_settings', error);
-        return settingsReply(response, 503);
-      }
-    },
-  });
-}
-
 export function registerSettings(
   ctx: SettingsHost,
   status: () => Promise<object>,
@@ -95,6 +59,9 @@ export function registerSettings(
         if ('status' in payload) return reply(payload.status);
         const {body} = payload;
         if (!isRecord(body) || Object.keys(body).length !== 1) return reply(400);
+        if (body.generatePersonaTemplates === true) {
+          return reply(200, {created: await generatePersonaTemplates()});
+        }
         if (typeof body.autoStartSnowLuma === 'boolean') {
           await update(body.autoStartSnowLuma);
         } else if (body.retry === true) {

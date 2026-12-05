@@ -2,12 +2,59 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isLoopbackBaseUrl } from './discovery.js';
 import { failureReason, httpFailure, OperationError } from '../failure.js';
+import { isRecord } from '../record.js';
+
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
 const rpcResult = z.object({type: z.literal('server-response'), rpcId: z.string(), result: z.discriminatedUnion('ok', [
   z.object({ok: z.literal(true), value: z.unknown()}),
   z.object({ok: z.literal(false), error: z.object({code: z.string(), message: z.string().optional()})}),
 ])});
 type RpcError = typeof OperationError;
+
+function extractRpcErrorCode(payload: unknown): string | undefined {
+  if (!isRecord(payload)) return undefined;
+  const envelope = rpcResult.safeParse(payload);
+  if (envelope.success && !envelope.data.result.ok) return envelope.data.result.error.code;
+  if (isRecord(payload.error) && typeof payload.error.code === 'string' && payload.error.code) {
+    return payload.error.code;
+  }
+  if (typeof payload.code === 'string' && payload.code) return payload.code;
+  return undefined;
+}
+
+async function readErrorCode(response: Response): Promise<string | undefined> {
+  if (!response.body) return undefined;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < MAX_ERROR_BODY_BYTES) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      const take = Math.min(value.byteLength, MAX_ERROR_BODY_BYTES - total);
+      chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+      total += take;
+      if (total >= MAX_ERROR_BODY_BYTES) break;
+    }
+  } catch {
+    return undefined;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  if (total === 0) return undefined;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return extractRpcErrorCode(JSON.parse(new TextDecoder('utf-8').decode(bytes)));
+  } catch {
+    return undefined;
+  }
+}
 
 export class DshRpcClient {
   private cookie?: Promise<string>;
@@ -66,9 +113,9 @@ export class DshRpcClient {
     const response = await this.request('/api/' + method, {method: 'POST', signal, headers: {'content-type':'application/json'},
       body: JSON.stringify(request, (_key, value: unknown) => typeof value === 'string' ? value.toWellFormed() : value)}, ResponseError);
     if (!response.ok) {
-      await response.body?.cancel();
-      if (response.status >= 500) throw new ResponseError(method, httpFailure(response.status));
-      throw new OperationError(method, httpFailure(response.status));
+      const code = await readErrorCode(response);
+      const ErrorClass = response.status >= 500 ? ResponseError : OperationError;
+      throw new ErrorClass(method, httpFailure(response.status), {status: response.status, code});
     }
     const body: unknown = await response.json().catch((cause: unknown) => {
       throw new ResponseError(method, failureReason(cause, 'invalid_response'), {cause});
@@ -77,8 +124,12 @@ export class DshRpcClient {
     if (!envelope.success) throw new ResponseError(method, 'invalid_response', {cause: envelope.error});
     if (envelope.data.rpcId !== rpcId) throw new ResponseError(method, 'invalid_response');
     const {result} = envelope.data;
-    if (!result.ok) throw Object.assign(new OperationError(method, failureReason(result.error, 'request_rejected')),
-      {code: result.error.code});
+    if (!result.ok) {
+      throw new OperationError(method, failureReason(result.error, 'request_rejected'), {
+        code: result.error.code,
+        status: response.status,
+      });
+    }
     return result.value;
   }
 }

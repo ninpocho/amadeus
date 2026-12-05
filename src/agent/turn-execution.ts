@@ -1,17 +1,26 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentResult, ChatMessage } from '../core/contracts.js';
+import { createAudiencePolicies } from '../core/audience-policy.js';
+import type { AgentContentPart, AgentResult, AgentRunInput } from '../core/contracts.js';
 import { OperationError } from '../failure.js';
 import { logEvent, logFailure } from '../log.js';
-import { attachHandoff } from '../persona/handoff.js';
 import { hasCode } from '../record.js';
-import { clearActiveTurn, saveActiveTurn, type ActiveTurn } from './active-turn.js';
+import { createActiveTurnStore, type ActiveTurn, type ActiveTurnStore } from './active-turn.js';
 import { UncertainSubmission, type DshClient } from './client.js';
 import { TurnDeadlineExceeded, withTurnDeadline } from './deadline.js';
 import type { SessionFrame } from './events.js';
 import type { SessionBinding } from './session-binding.js';
 import { createTurnTracker } from './turn-tracker.js';
 
-const TURN_BUDGET_MS: Record<ChatMessage['audience'], number> = {owner: 15 * 60_000, group: 2 * 60_000};
+export interface TurnBudgets {
+  ownerMs?: number;
+  groupMs?: number;
+  uncertainMs?: number;
+  reconciliationMs?: number;
+  historyMs?: number;
+}
+
+const DEFAULT_TURN_BUDGET_MS: Record<AgentRunInput['audience'], number> = {owner: 15 * 60_000, group: 2 * 60_000};
+const defaultPolicies = createAudiencePolicies({issue: () => '', revoke: () => {}});
 const UNCERTAIN_BUDGET_MS = 30_000;
 const RECONCILIATION_MS = 5_000;
 const HISTORY_MS = 2_000;
@@ -49,64 +58,82 @@ export function watchTurn(record: ActiveTurn) {
 type PendingTurn = ReturnType<typeof watchTurn>;
 type TurnClient = Pick<DshClient, 'confirmSession' | 'prompt' | 'readSessionEvents' | 'findQueuedItem' | 'removeQueuedItem'>;
 
-export function discardTurnRecord(requestId: string): Promise<boolean | void> {
-  return clearActiveTurn(requestId).catch(error => logFailure('error', 'turn_record_cleanup_failed', 'clear_active_turn', error));
+export function discardTurnRecord(activeTurns: Pick<ActiveTurnStore, 'clear'>, requestId: string): Promise<boolean | void> {
+  return activeTurns.clear(requestId).catch(error => logFailure('error', 'turn_record_cleanup_failed', 'clear_active_turn', error));
 }
 
 export class TurnExecution {
-  constructor(private readonly client: TurnClient, private readonly binding: Pick<SessionBinding, 'bind'>) {}
+  private readonly turnBudgets: Record<AgentRunInput['audience'], number>;
+  private readonly uncertainMs: number;
+  private readonly reconciliationMs: number;
+  private readonly historyMs: number;
 
-  async run(message: ChatMessage, replyTicket: string | undefined, activate: (turn: PendingTurn) => void): Promise<AgentResult> {
+  constructor(
+    private readonly client: TurnClient,
+    private readonly binding: Pick<SessionBinding, 'bind'>,
+    private readonly activeTurns: Pick<ActiveTurnStore, 'save' | 'clear'> = createActiveTurnStore(),
+    budgets: TurnBudgets = {},
+  ) {
+    this.turnBudgets = {
+      owner: budgets.ownerMs ?? DEFAULT_TURN_BUDGET_MS.owner,
+      group: budgets.groupMs ?? DEFAULT_TURN_BUDGET_MS.group,
+    };
+    this.uncertainMs = budgets.uncertainMs ?? UNCERTAIN_BUDGET_MS;
+    this.reconciliationMs = budgets.reconciliationMs ?? RECONCILIATION_MS;
+    this.historyMs = budgets.historyMs ?? HISTORY_MS;
+  }
+
+  async run(input: AgentRunInput, replyTicket: string | undefined, activate: (turn: PendingTurn) => void): Promise<AgentResult> {
     let recordToDiscard: string | undefined;
     const discard = () => {
-      if (recordToDiscard) void discardTurnRecord(recordToDiscard);
+      if (recordToDiscard) void discardTurnRecord(this.activeTurns, recordToDiscard);
       recordToDiscard = undefined;
     };
+    const policy = defaultPolicies[input.audience];
     try {
-      return await this.execute(TURN_BUDGET_MS[message.audience], async signal => {
-        const {sessionId, handoff} = await this.binding.bind(message.conversationId, signal);
+      return await this.execute(this.turnBudgets[input.audience], async signal => {
+        const {sessionId, handoff} = await this.binding.bind(input.conversationId, signal);
         signal.throwIfAborted();
-        const text = attachHandoff(replyTicket ? '请用 qq_send_message 回复，凭据为 ' + replyTicket + '\n群消息：' + message.text
-          : message.text, handoff ?? '');
-        const record = {sessionId, conversationId: message.conversationId, requestId: randomUUID()};
-        if (message.audience === 'owner') {
+        const content = policy.wrapPrompt(input.content, handoff ?? '', replyTicket);
+        const record = {sessionId, conversationId: input.conversationId, requestId: randomUUID()};
+        if (policy.persistRetry) {
           recordToDiscard = record.requestId;
-          await saveActiveTurn({...record, retryText: text}, signal);
+          await this.activeTurns.save({...record, retryContent: content}, signal);
           signal.throwIfAborted();
         }
         const turn = watchTurn(record);
         activate(turn);
-        return {turn, text};
+        return {turn, content};
       }, discard);
     } finally {
       discard();
     }
   }
 
-  retry(turn: PendingTurn, text: string): Promise<AgentResult> {
-    return this.execute(UNCERTAIN_BUDGET_MS, async signal => {
-      const claimed = await clearActiveTurn(turn.record.requestId, signal);
+  retry(turn: PendingTurn, content: AgentContentPart[]): Promise<AgentResult> {
+    return this.execute(this.uncertainMs, async signal => {
+      const claimed = await this.activeTurns.clear(turn.record.requestId, signal);
       if (!claimed) throw new OperationError('claim_turn_retry', 'invalid_state');
       if (!turn.outcome) await this.client.confirmSession(turn.record.sessionId, signal);
       signal.throwIfAborted();
       if (!turn.outcome) logEvent('info', 'dsh_owner_turn_retried', 'retry_turn');
-      return {turn, text};
+      return {turn, content};
     }, () => {});
   }
 
-  private async execute(budgetMs: number, prepare: (signal: AbortSignal) => Promise<{turn: PendingTurn; text: string}>,
+  private async execute(budgetMs: number, prepare: (signal: AbortSignal) => Promise<{turn: PendingTurn; content: AgentContentPart[]}>,
     onAcknowledged: () => void): Promise<AgentResult> {
     let deadline = performance.now() + budgetMs;
     let turn: PendingTurn | undefined;
     try {
-      return await withTurnDeadline(deadline - RECONCILIATION_MS, async signal => {
+      return await withTurnDeadline(deadline - this.reconciliationMs, async signal => {
         const prepared = await prepare(signal);
         signal.throwIfAborted();
         const pending = turn = prepared.turn;
         if (pending.outcome) return pending.outcome;
         const {sessionId, requestId} = pending.record;
         try {
-          const command = await this.client.prompt(sessionId, prepared.text, requestId, signal);
+          const command = await this.client.prompt(sessionId, prepared.content, requestId, signal);
           signal.throwIfAborted();
           onAcknowledged();
           if (command !== undefined) pending.settle({reason: 'completed', text: command});
@@ -114,8 +141,8 @@ export class TurnExecution {
           signal.throwIfAborted();
           if (!(error instanceof UncertainSubmission)) throw error;
           logFailure('warn', 'dsh_submission_uncertain', 'submit_prompt', error);
-          deadline = Math.min(deadline, performance.now() + UNCERTAIN_BUDGET_MS);
-          return withTurnDeadline(deadline - RECONCILIATION_MS, () => pending.result);
+          deadline = Math.min(deadline, performance.now() + this.uncertainMs);
+          return withTurnDeadline(deadline - this.reconciliationMs, () => pending.result);
         }
         return pending.result;
       });
@@ -142,7 +169,7 @@ export class TurnExecution {
   private async reconcile(turn: PendingTurn, deadline: number, signal: AbortSignal): Promise<AgentResult> {
     const {sessionId, requestId} = turn.record;
     try {
-      const snapshot = await withTurnDeadline(Math.min(deadline, performance.now() + HISTORY_MS),
+      const snapshot = await withTurnDeadline(Math.min(deadline, performance.now() + this.historyMs),
         historySignal => this.client.readSessionEvents(sessionId, AbortSignal.any([historySignal, signal])));
       if (!signal.aborted) turn.observe(snapshot);
     } catch (error) {
