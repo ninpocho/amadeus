@@ -4,7 +4,7 @@ import { OperationError } from '../failure.js';
 import { logEvent, logFailure } from '../log.js';
 import { attachHandoff } from '../persona/handoff.js';
 import { hasCode } from '../record.js';
-import { clearActiveTurn, saveActiveTurn, type ActiveTurn } from './active-turn.js';
+import { createActiveTurnStore, type ActiveTurn, type ActiveTurnStore } from './active-turn.js';
 import { UncertainSubmission, type DshClient } from './client.js';
 import { TurnDeadlineExceeded, withTurnDeadline } from './deadline.js';
 import type { SessionFrame } from './events.js';
@@ -49,17 +49,21 @@ export function watchTurn(record: ActiveTurn) {
 type PendingTurn = ReturnType<typeof watchTurn>;
 type TurnClient = Pick<DshClient, 'confirmSession' | 'prompt' | 'readSessionEvents' | 'findQueuedItem' | 'removeQueuedItem'>;
 
-export function discardTurnRecord(requestId: string): Promise<boolean | void> {
-  return clearActiveTurn(requestId).catch(error => logFailure('error', 'turn_record_cleanup_failed', 'clear_active_turn', error));
+export function discardTurnRecord(activeTurns: Pick<ActiveTurnStore, 'clear'>, requestId: string): Promise<boolean | void> {
+  return activeTurns.clear(requestId).catch(error => logFailure('error', 'turn_record_cleanup_failed', 'clear_active_turn', error));
 }
 
 export class TurnExecution {
-  constructor(private readonly client: TurnClient, private readonly binding: Pick<SessionBinding, 'bind'>) {}
+  constructor(
+    private readonly client: TurnClient,
+    private readonly binding: Pick<SessionBinding, 'bind'>,
+    private readonly activeTurns: Pick<ActiveTurnStore, 'save' | 'clear'> = createActiveTurnStore(),
+  ) {}
 
   async run(message: ChatMessage, replyTicket: string | undefined, activate: (turn: PendingTurn) => void): Promise<AgentResult> {
     let recordToDiscard: string | undefined;
     const discard = () => {
-      if (recordToDiscard) void discardTurnRecord(recordToDiscard);
+      if (recordToDiscard) void discardTurnRecord(this.activeTurns, recordToDiscard);
       recordToDiscard = undefined;
     };
     try {
@@ -71,7 +75,7 @@ export class TurnExecution {
         const record = {sessionId, conversationId: message.conversationId, requestId: randomUUID()};
         if (message.audience === 'owner') {
           recordToDiscard = record.requestId;
-          await saveActiveTurn({...record, retryText: text}, signal);
+          await this.activeTurns.save({...record, retryText: text}, signal);
           signal.throwIfAborted();
         }
         const turn = watchTurn(record);
@@ -85,7 +89,7 @@ export class TurnExecution {
 
   retry(turn: PendingTurn, text: string): Promise<AgentResult> {
     return this.execute(UNCERTAIN_BUDGET_MS, async signal => {
-      const claimed = await clearActiveTurn(turn.record.requestId, signal);
+      const claimed = await this.activeTurns.clear(turn.record.requestId, signal);
       if (!claimed) throw new OperationError('claim_turn_retry', 'invalid_state');
       if (!turn.outcome) await this.client.confirmSession(turn.record.sessionId, signal);
       signal.throwIfAborted();

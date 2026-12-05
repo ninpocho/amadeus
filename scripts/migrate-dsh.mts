@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { dshHome, installedDataDir, packageRoot, readObject } from '../src/config.js';
+import { packageRoot, readObject, resolveAppPaths } from '../src/config.js';
 import { hasCode, isRecord } from '../src/record.js';
 
 const profile = 'desktop';
+const {dshHome, installedDataDir} = resolveAppPaths();
 const patch = path.join(dshHome, 'profiles', profile, 'cordis.patch.yml');
 const legacyIds = new Set([
   'amadeus-session', 'amadeus-text-tool', 'preset-amadeus-text', 'amadeus-bridge', 'amadeus-desktop',

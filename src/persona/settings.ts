@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import { personaConfigFile, readObject, stateDir } from '../config.js';
+import { readObject, resolveAppPaths, type AppPaths } from '../config.js';
 import { logFailure } from '../log.js';
 import { hasCode, validId } from '../record.js';
 import { emptyProfile, GROUP_MASK, profileSchema } from './profile.js';
@@ -13,8 +13,6 @@ const filesSchema = z.object({
   owner: filePath.optional(),
   groups: z.record(z.string().refine(validId), filePath).optional(),
 }).strict();
-const dataDirectory = path.dirname(personaConfigFile);
-const cacheFile = path.join(stateDir, 'persona', 'last-good.json');
 const starterBase = 'persona/amadeus.md';
 
 function readOptional(file: string) {
@@ -24,7 +22,8 @@ function readOptional(file: string) {
   });
 }
 
-async function readPersonaFiles() {
+async function readPersonaFiles(personaConfigFile: string) {
+  const dataDirectory = path.dirname(personaConfigFile);
   const raw = await readOptional(personaConfigFile);
   if (!raw) return undefined;
   const files = filesSchema.parse(raw);
@@ -46,13 +45,14 @@ async function readPersonaFiles() {
   return profileSchema.parse({base, owner, groups: Object.fromEntries(groups)});
 }
 
-export async function generatePersonaTemplates(): Promise<string[]> {
+export async function generatePersonaTemplates(paths: Pick<AppPaths, 'personaConfigFile'> = resolveAppPaths()): Promise<string[]> {
+  const dataDirectory = path.dirname(paths.personaConfigFile);
   const config = JSON.stringify({base: starterBase, groups: {}}, null, 2) + '\n';
   const templates = [
     [starterBase, '你叫阿玛迪斯。请用简短、自然的中文交流。\n'],
     ['persona/private.md', '你正在与主人私聊。语气自然，有疑问就先确认。\n'],
     ['persona/group.md', GROUP_MASK + '\n'],
-    ['persona.json', config],
+    [path.basename(paths.personaConfigFile), config],
   ] as const;
   const created: string[] = [];
   for (const [file, text] of templates) {
@@ -66,11 +66,12 @@ export async function generatePersonaTemplates(): Promise<string[]> {
   return created;
 }
 
-export async function hasPersonaConfigError(): Promise<boolean> {
-  return readPersonaFiles().then(() => false, () => true);
+export async function hasPersonaConfigError(paths: Pick<AppPaths, 'personaConfigFile'> = resolveAppPaths()): Promise<boolean> {
+  return readPersonaFiles(paths.personaConfigFile).then(() => false, () => true);
 }
 
-export async function createPersonaReader() {
+export async function createPersonaReader(paths: Pick<AppPaths, 'personaConfigFile' | 'stateDir'> = resolveAppPaths()) {
+  const cacheFile = path.join(paths.stateDir, 'persona', 'last-good.json');
   let cached = await readOptional(cacheFile).then(raw => raw && profileSchema.parse(raw)).catch((error: unknown) => {
     logFailure('warn', 'persona_cache_read_failed', 'read_persona_cache', error, 'invalid_config');
     return undefined;
@@ -81,7 +82,7 @@ export async function createPersonaReader() {
 
   async function read() {
     try {
-      const profile = await readPersonaFiles();
+      const profile = await readPersonaFiles(paths.personaConfigFile);
       invalid = false;
       const current = profile ?? emptyProfile;
       if (profile || cached) {
@@ -108,7 +109,7 @@ export async function createPersonaReader() {
 
   if (!cached) {
     try {
-      if (!await readOptional(personaConfigFile)) await generatePersonaTemplates();
+      if (!await readOptional(paths.personaConfigFile)) await generatePersonaTemplates(paths);
     } catch (error) {
       logFailure('warn', 'persona_initialization_failed', 'initialize_persona_config', error, 'invalid_config');
     }

@@ -1,4 +1,4 @@
-import { presetFor, type Config } from '../config.js';
+import { presetFor, resolveAppPaths, type Config } from '../config.js';
 import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
 import { summarizeHandoff } from '../persona/handoff.js';
@@ -13,7 +13,8 @@ export class SessionBinding {
   constructor(private readonly client: Pick<DshClient, 'confirmSession' | 'createSession' | 'readSessionEvents'>,
     private readonly events: Pick<DshEventStream, 'follow' | 'forget'>, private readonly config: Config,
     private readonly sessions: SessionRegistry, private readonly secrets: readonly string[],
-    private readonly readPersona: () => Promise<PersonaProfile>) {}
+    private readonly readPersona: () => Promise<PersonaProfile>,
+    private readonly stateDir = resolveAppPaths().stateDir) {}
 
   ownsPrivateSession(conversationId: string, sessionId: string): boolean {
     return this.config.ownerAllowed && conversationId === 'private:' + this.config.owner &&
@@ -50,7 +51,7 @@ export class SessionBinding {
       }
     }
     const sessionId = await this.client.createSession(this.config.cwd, preset, signal);
-    await saveSessionPersona(sessionId, preset, persona, signal);
+    await saveSessionPersona(sessionId, preset, persona, signal, this.stateDir);
     await this.sessions.set(conversationId, {id: sessionId, preset, personaRevision: revision}, signal);
     signal.throwIfAborted();
     if (previous) this.events.forget(previous.id);

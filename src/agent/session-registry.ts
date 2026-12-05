@@ -4,23 +4,26 @@ import { z } from 'zod';
 import { hasCode, isRecord } from '../record.js';
 import type { Config } from '../config.js';
 import path from 'node:path';
-import { readObject, stateDir, presetFor } from '../config.js';
+import { readObject, resolveAppPaths, presetFor } from '../config.js';
 
-export const mappingFile = path.join(stateDir, 'text-sessions.json');
+export function mappingFileFor(stateDir: string): string {
+  return path.join(stateDir, 'text-sessions.json');
+}
 
 const sessionEntry = z.object({
   id: z.string().min(1), preset: z.string().min(1), personaRevision: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 type SessionEntry = z.infer<typeof sessionEntry>;
 const mapping = z.object({version: z.literal(1), sessions: z.record(z.string(), sessionEntry)});
-export async function readSessions() {
-  return mapping.parse(await readObject(mappingFile)).sessions;
+export async function readSessions(stateDir = resolveAppPaths().stateDir) {
+  return mapping.parse(await readObject(mappingFileFor(stateDir))).sessions;
 }
 
-export async function createSessionRegistry(cfg: Config) {
+export async function createSessionRegistry(cfg: Config, stateDir = resolveAppPaths().stateDir) {
+  const mappingFile = mappingFileFor(stateDir);
   let entries: Awaited<ReturnType<typeof readSessions>>;
   try {
-    entries = await readSessions();
+    entries = await readSessions(stateDir);
   } catch (error) {
     if (!hasCode(error, 'ENOENT')) throw error;
     entries = {};

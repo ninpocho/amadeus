@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
 import type { Config } from '../config.js';
 import { isRecord } from '../record.js';
 import { containsSensitiveText } from '../sensitive.js';
@@ -47,7 +48,9 @@ export class GroupReplyService {
       response.writeHead(status, {'content-type': 'application/json'}).end(JSON.stringify({message}));
     };
     if (request.method !== 'POST' || request.url !== '/reply') return reply(404, '未知接口');
-    if (request.headers.origin || request.headers.host !== '127.0.0.1:' + this.config.port ||
+    const address = this.server.address();
+    const expectedPort = address && typeof address === 'object' ? (address as AddressInfo).port : this.config.port;
+    if (request.headers.origin || request.headers.host !== '127.0.0.1:' + expectedPort ||
         request.headers['content-type'] !== 'application/json') return reply(403, '来源错误');
     const ticket = request.headers['x-amadeus-ticket'];
     if (typeof ticket !== 'string') return reply(403, '授权已失效');

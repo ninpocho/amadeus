@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { stateDir } from '../src/config.js';
+import { resolveAppPaths } from '../src/config.js';
 
 const script = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -111,6 +111,7 @@ type Operation = {operation: 'read'} | {operation: 'write'; password: string};
 
 async function credentials(origin: string, operation: Operation): Promise<string | undefined> {
   if (process.platform !== 'win32') throw new Error('Windows 凭据管理器不可用');
+  const {stateDir} = resolveAppPaths();
   const suffix = createHash('sha256').update(path.resolve(stateDir).toLowerCase())
     .update('\0').update(new URL(origin).origin).digest('hex');
   const powershell = path.join(process.env.SystemRoot || 'C:\\Windows',

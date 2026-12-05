@@ -8,15 +8,32 @@ import { isRecord, validId } from './record.js';
 import { failureReason, OperationError } from './failure.js';
 import path from 'node:path';
 
+export interface AppPaths {
+  dshHome: string;
+  installedDataDir: string;
+  dataDir: string;
+  stateDir: string;
+  configFile: string;
+  personaConfigFile: string;
+}
+
 export const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
-export const dshHome = path.resolve(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
-export const installedDataDir = path.join(dshHome, 'amadeus');
-const dataDir = !existsSync(path.join(installedDataDir, 'config.json')) &&
-  existsSync(path.join(packageRoot, 'config.json')) ? packageRoot : installedDataDir;
-export const stateDir = path.join(dataDir, 'state');
-export const personaConfigFile = path.join(dataDir, 'persona.json');
 export const groupPreset = 'amadeus-qq-text';
-const configFile = path.join(dataDir, 'config.json');
+
+export function resolveAppPaths(envDshHome = process.env.DSH_HOME, pkgRoot = packageRoot): AppPaths {
+  const dshHome = path.resolve(envDshHome || path.join(os.homedir(), '.dsh'));
+  const installedDataDir = path.join(dshHome, 'amadeus');
+  const dataDir = !existsSync(path.join(installedDataDir, 'config.json')) &&
+    existsSync(path.join(pkgRoot, 'config.json')) ? pkgRoot : installedDataDir;
+  return {
+    dshHome,
+    installedDataDir,
+    dataDir,
+    stateDir: path.join(dataDir, 'state'),
+    personaConfigFile: path.join(dataDir, 'persona.json'),
+    configFile: path.join(dataDir, 'config.json'),
+  };
+}
 
 export async function readObject(file: string): Promise<Record<string, unknown>> {
   const data: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
@@ -49,8 +66,8 @@ const configSchema = z.object({
 });
 
 export type Config = Awaited<ReturnType<typeof loadConfig>>;
-export async function loadConfig() {
-  const data = await readObject(configFile).catch((cause: unknown) => {
+export async function loadConfig(paths = resolveAppPaths()) {
+  const data = await readObject(paths.configFile).catch((cause: unknown) => {
     throw new OperationError('load_config', failureReason(cause, 'invalid_config'), {cause});
   });
   const parsed = configSchema.safeParse(data);
@@ -76,7 +93,7 @@ export async function loadConfig() {
     ownerAllowed: validId(owner) && !blockedUsers.has(owner) && !blockedPrivate.has(owner),
     groupAllowed: (id: string) => validId(id) && !blockedGroups.has(id) &&
       (groups.has(id) || (groups.size === 0 && cfg.allowAllWhenEmpty === true)),
-    cwd: path.resolve(dataDir, cfg.sessionCwd || 'state/agents'),
+    cwd: path.resolve(paths.dataDir, cfg.sessionCwd || 'state/agents'),
     dsh: cfg.dsh ?? {},
     snow: {
       bot,
@@ -93,13 +110,13 @@ export async function loadConfig() {
   };
 }
 
-export async function removeLegacyWebUiPassword(): Promise<void> {
-  const config = await readObject(configFile);
+export async function removeLegacyWebUiPassword(paths = resolveAppPaths()): Promise<void> {
+  const config = await readObject(paths.configFile);
   if (!isRecord(config.snowluma) || !Object.hasOwn(config.snowluma, 'webUiPassword')) return;
   delete config.snowluma.webUiPassword;
-  const temporary = configFile + '.' + randomUUID() + '.tmp';
+  const temporary = paths.configFile + '.' + randomUUID() + '.tmp';
   await writeFile(temporary, JSON.stringify(config, null, 2) + '\n', {flag: 'wx', mode: 0o600});
-  await rename(temporary, configFile);
+  await rename(temporary, paths.configFile);
 }
 
 export function presetFor(key: string, cfg: Config): string | null {

@@ -38,6 +38,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test build-test/test/*.test.js",
     "start": "node build/src/bridge.js",
     "setup:dsh": "node build/scripts/setup-dsh.mjs",
     "migrate:dsh": "node build/scripts/migrate-dsh.mjs",

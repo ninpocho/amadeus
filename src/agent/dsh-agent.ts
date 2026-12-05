@@ -1,7 +1,7 @@
 import type { AgentInteraction, AgentPort, AgentResult, ChatMessage } from '../core/contracts.js';
 import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
-import { readActiveTurn } from './active-turn.js';
+import { createActiveTurnStore, type ActiveTurnStore } from './active-turn.js';
 import type { DshClient } from './client.js';
 import type { DshEvent, DshEventStream, DshTransport } from './event-stream.js';
 import type { Interaction } from './events.js';
@@ -31,20 +31,25 @@ export class DshAgent implements AgentPort {
   private interactionConnection = new AbortController();
   private readonly execution: TurnExecution;
 
-  constructor(private readonly client: DshClient, private readonly events: DshEventStream,
-    private readonly binding: SessionBinding, private readonly controls: ControlEvents) {
-    this.execution = new TurnExecution(client, binding);
+  constructor(
+    private readonly client: DshClient,
+    private readonly events: DshEventStream,
+    private readonly binding: SessionBinding,
+    private readonly controls: ControlEvents,
+    private readonly activeTurns: ActiveTurnStore = createActiveTurnStore(),
+  ) {
+    this.execution = new TurnExecution(client, binding, activeTurns);
   }
 
   async start(report: (status: DshStatus) => void,
     deliverRecovered: (destination: string, result: AgentResult) => Promise<void>, signal: AbortSignal): Promise<void> {
-    const record = await readActiveTurn().catch(error => {
+    const record = await this.activeTurns.read().catch(error => {
       logFailure('error', 'turn_recovery_read_failed', 'read_active_turn', error);
     });
     signal.throwIfAborted();
     const retry = record?.retryText && this.binding.ownsPrivateSession(record.conversationId, record.sessionId)
       ? {turn: watchTurn(record), text: record.retryText} : undefined;
-    if (record && !retry) await discardTurnRecord(record.requestId);
+    if (record && !retry) await discardTurnRecord(this.activeTurns, record.requestId);
     let recovery: RecoveryState = retry ? 'retrying' : 'idle';
     let transport: DshTransport | undefined;
     const ready = Promise.withResolvers<void>();

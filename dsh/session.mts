@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { loadConfig, presetFor } from '../src/config.js';
+import { loadConfig, presetFor, resolveAppPaths } from '../src/config.js';
 import { readSessions } from '../src/agent/session-registry.js';
 import { logFailure } from '../src/log.js';
 import { personaRevision, readSessionPersona } from '../src/persona/storage.js';
@@ -27,7 +27,7 @@ export function apply(ctx: Host): void {
     text({scope}) {
       const session = scope?.session;
       const preset = session?.header?.agentPreset;
-      return session?.id && preset ? readSessionPersona(session.id, preset) : '';
+      return session?.id && preset ? readSessionPersona(session.id, preset, resolveAppPaths().stateDir) : '';
     },
   }));
   const dispose = ctx.webServer.register({
@@ -42,8 +42,9 @@ export function apply(ctx: Host): void {
         }
         const id = req.headers['x-amadeus-session'];
         if (typeof id !== 'string' || !id) { res.writeHead(400).end(); return; }
-        const cfg = await loadConfig();
-        const sessions = await readSessions();
+        const paths = resolveAppPaths();
+        const cfg = await loadConfig(paths);
+        const sessions = await readSessions(paths.stateDir);
         const matches = Object.entries(sessions).filter(([, entry]) => entry.id === id);
         if (matches.length !== 1) { res.writeHead(409).end(); return; }
         const [key, entry] = matches[0];
@@ -65,7 +66,7 @@ export function apply(ctx: Host): void {
         if (session.header?.agentPreset !== entry.preset) {
           res.writeHead(403).end(); return;
         }
-        if (personaRevision(readSessionPersona(id, entry.preset)) !== entry.personaRevision) {
+        if (personaRevision(readSessionPersona(id, entry.preset, paths.stateDir)) !== entry.personaRevision) {
           res.writeHead(503).end();
           return;
         }

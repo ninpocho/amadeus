@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { isLoopbackBaseUrl } from '../src/agent/discovery.js';
 import { isRecord } from '../src/record.js';
 import { registerSettings, type SettingsHost } from './settings-api.mjs';
-import { personaConfigFile } from '../src/config.js';
+import { resolveAppPaths } from '../src/config.js';
 import { hasPersonaConfigError } from '../src/persona/settings.js';
 import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
@@ -34,10 +34,13 @@ export function apply(ctx: Host, config: {node?: string} = {}): void {
     let bridgeReady = false;
     const startup = createSnowLumaStartup();
     const ready = ctx.get('loader')?.await();
-    const unregister = registerSettings(ctx, async () => ({
-      ...await startup.status(), bridge: bridgeState, ready: bridgeReady, dshConnected, dshTransport, dshRecovery, oneBot,
-      personaConfigFile, personaConfigError: await hasPersonaConfigError(),
-    }), startup.update, async () => {
+    const unregister = registerSettings(ctx, async () => {
+      const paths = resolveAppPaths();
+      return {
+        ...await startup.status(), bridge: bridgeState, ready: bridgeReady, dshConnected, dshTransport, dshRecovery, oneBot,
+        personaConfigFile: paths.personaConfigFile, personaConfigError: await hasPersonaConfigError(paths),
+      };
+    }, startup.update, async () => {
       await ready;
       await startup.start();
     }, async password => {
