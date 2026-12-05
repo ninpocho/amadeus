@@ -9,6 +9,7 @@ import type { AgentRunInput, PlatformMessage, PlatformPort, PlatformRun } from '
 import { makeConversationRef } from '../src/core/conversation.js';
 import { createGroupReplyHandler } from '../src/mcp-reply-tool.js';
 import { emptyProfile } from '../src/persona/profile.js';
+import { waitUntil } from './wait.js';
 
 const tempDirs: string[] = [];
 const SAMPLE_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
@@ -120,75 +121,79 @@ describe('startApplication with dependency overrides', () => {
       },
     );
 
-    await appReady;
-    assert.ok(boundReplyPort > 0);
+    try {
+      await appReady;
+      assert.ok(boundReplyPort > 0);
 
-    // 1. Owner private turn with interactive approval
-    emitPlatform({
-      conversation: makeConversationRef('private', '10001'),
-      conversationId: 'private:10001',
-      senderId: '10001',
-      selfId: '10002',
-      mentioned: false,
-      parts: [{type: 'text', text: '帮我查一下'}],
-      text: '帮我查一下',
-    });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.deepEqual(sent.at(-1), {conversationId: 'private:10001', text: '确认执行测试工具？'});
+      // 1. Owner private turn with interactive approval
+      emitPlatform({
+        conversation: makeConversationRef('private', '10001'),
+        conversationId: 'private:10001',
+        senderId: '10001',
+        selfId: '10002',
+        mentioned: false,
+        parts: [{type: 'text', text: '帮我查一下'}],
+        text: '帮我查一下',
+      });
+      await waitUntil(() => sent.length >= 1);
+      assert.deepEqual(sent.at(-1), {conversationId: 'private:10001', text: '确认执行测试工具？'});
 
-    emitPlatform({
-      conversation: makeConversationRef('private', '10001'),
-      conversationId: 'private:10001',
-      senderId: '10001',
-      selfId: '10002',
-      mentioned: false,
-      parts: [{type: 'text', text: '通过'}],
-      text: '通过',
-    });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.deepEqual(sent.at(-1), {conversationId: 'private:10001', text: '收到：帮我查一下 (通过)'});
+      emitPlatform({
+        conversation: makeConversationRef('private', '10001'),
+        conversationId: 'private:10001',
+        senderId: '10001',
+        selfId: '10002',
+        mentioned: false,
+        parts: [{type: 'text', text: '通过'}],
+        text: '通过',
+      });
+      await waitUntil(() => sent.length >= 2);
+      assert.deepEqual(sent.at(-1), {conversationId: 'private:10001', text: '收到：帮我查一下 (通过)'});
 
-    // 2. Group @ mention with image only -> multimodal image part forwarded, ticket revoked after turn
-    emitPlatform({
-      conversation: makeConversationRef('group', '20001'),
-      conversationId: 'group:20001',
-      senderId: '30001',
-      selfId: '10002',
-      mentioned: true,
-      parts: [{type: 'image', source: {file: 'qq.png'}, name: 'qq.png'}],
-      text: '',
-    });
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(sent.at(-1), {conversationId: 'group:20001', text: '群里收到图片'});
-    assert.equal(capturedTickets.length, 1);
-    assert.deepEqual(seenInputs[1]?.content, [{
-      type: 'image',
-      mediaType: 'image/png',
-      data: Buffer.from(SAMPLE_PNG).toString('base64'),
-      name: 'qq.png',
-    }]);
+      // 2. Group @ mention with image only -> multimodal image part forwarded, ticket revoked after turn
+      emitPlatform({
+        conversation: makeConversationRef('group', '20001'),
+        conversationId: 'group:20001',
+        senderId: '30001',
+        selfId: '10002',
+        mentioned: true,
+        parts: [{type: 'image', source: {file: 'qq.png'}, name: 'qq.png'}],
+        text: '',
+      });
+      await waitUntil(() => sent.length >= 3 && capturedTickets.length === 1);
+      assert.deepEqual(sent.at(-1), {conversationId: 'group:20001', text: '群里收到图片'});
+      assert.deepEqual(seenInputs[1]?.content, [{
+        type: 'image',
+        mediaType: 'image/png',
+        data: Buffer.from(SAMPLE_PNG).toString('base64'),
+        name: 'qq.png',
+      }]);
 
-    const reuse = await createGroupReplyHandler(boundReplyPort)({ticket: capturedTickets[0], text: '二次复用'});
-    assert.equal(reuse.isError, true);
+      // Wait until turn's finally block revokes the ticket before testing reuse
+      await waitUntil(async () => {
+        const reuse = await createGroupReplyHandler(boundReplyPort)({ticket: capturedTickets[0], text: '二次复用'});
+        return reuse.isError === true;
+      });
 
-    // 3. DSH returns MODEL_DOES_NOT_SUPPORT_IMAGES -> clear user notice
-    simulateUnsupportedImage = true;
-    emitPlatform({
-      conversation: makeConversationRef('private', '10001'),
-      conversationId: 'private:10001',
-      senderId: '10001',
-      selfId: '10002',
-      mentioned: false,
-      parts: [{type: 'image', source: {file: 'qq.png'}, name: 'qq.png'}],
-      text: '',
-    });
-    await new Promise(resolve => setTimeout(resolve, 30));
-    assert.deepEqual(sent.at(-1), {
-      conversationId: 'private:10001',
-      text: '当前模型不支持图片，请在配置中关闭图片直传或启用本地识图。',
-    });
-
-    shutdown.abort();
-    await runPromise;
+      // 3. DSH returns MODEL_DOES_NOT_SUPPORT_IMAGES -> clear user notice
+      simulateUnsupportedImage = true;
+      emitPlatform({
+        conversation: makeConversationRef('private', '10001'),
+        conversationId: 'private:10001',
+        senderId: '10001',
+        selfId: '10002',
+        mentioned: false,
+        parts: [{type: 'image', source: {file: 'qq.png'}, name: 'qq.png'}],
+        text: '',
+      });
+      await waitUntil(() => sent.length >= 4);
+      assert.deepEqual(sent.at(-1), {
+        conversationId: 'private:10001',
+        text: '当前模型不支持图片，请在配置中关闭图片直传或启用本地识图。',
+      });
+    } finally {
+      shutdown.abort();
+      await runPromise.catch(() => {});
+    }
   });
 });

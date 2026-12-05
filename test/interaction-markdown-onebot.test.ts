@@ -5,6 +5,7 @@ import { ownerRequest } from '../src/agent/interaction.js';
 import { OperationError } from '../src/failure.js';
 import { mdToPlain, splitForQQ } from '../src/output/markdown.js';
 import { OneBotPlatform } from '../src/platform/onebot.js';
+import { waitUntil } from './wait.js';
 
 describe('ownerRequest interaction adapter', () => {
   it('maps approval replies and question answers accurately', async () => {
@@ -188,45 +189,46 @@ describe('DshEventStream WebSocket lifecycle', () => {
       controller.signal,
     );
 
-    // Wait for first socket handshake timeout + second socket open
-    await new Promise(resolve => setTimeout(resolve, 65));
-    assert.equal(sockets.length, 2);
-    assert.ok(invalidated >= 1);
-    assert.deepEqual(connections, [false, true]);
+    try {
+      // Wait for first socket handshake timeout + second socket open
+      await waitUntil(() => sockets.length === 2 && sockets[1]!.sent.some(m => m.endpoint === '$events'));
+      assert.ok(invalidated >= 1);
+      assert.deepEqual(connections, [false, true]);
 
-    const ws = sockets[1]!;
-    const followOpen = ws.sent.find(m => m.endpoint === 'session/follow');
-    const globalOpen = ws.sent.find(m => m.endpoint === '$events');
-    assert.ok(followOpen);
-    assert.ok(globalOpen);
+      const ws = sockets[1]!;
+      const followOpen = ws.sent.find(m => m.endpoint === 'session/follow');
+      const globalOpen = ws.sent.find(m => m.endpoint === '$events');
+      assert.ok(followOpen);
+      assert.ok(globalOpen);
 
-    ws.emitMessage({type: 'item', streamId: globalOpen.streamId, value: {type: 'ready', clientId: 'cid-1'}});
-    ws.emitMessage({
-      type: 'item',
-      streamId: globalOpen.streamId,
-      value: {
-        type: 'waterfall',
-        event: 'approval/request',
-        eventId: 'evt-1',
-        agentId: 'sess-1',
-        request: {toolName: 'bash'},
-      },
-    });
-    ws.emitMessage({
-      type: 'item',
-      streamId: followOpen.streamId,
-      value: {type: 'event', event: {type: 'turn/start', seq: 1, data: {turn: 1}}},
-    });
-    ws.emitMessage({
-      type: 'error',
-      streamId: followOpen.streamId,
-      error: {code: 'session/not-found'},
-    });
+      ws.emitMessage({type: 'item', streamId: globalOpen.streamId, value: {type: 'ready', clientId: 'cid-1'}});
+      ws.emitMessage({
+        type: 'item',
+        streamId: globalOpen.streamId,
+        value: {
+          type: 'waterfall',
+          event: 'approval/request',
+          eventId: 'evt-1',
+          agentId: 'sess-1',
+          request: {toolName: 'bash'},
+        },
+      });
+      ws.emitMessage({
+        type: 'item',
+        streamId: followOpen.streamId,
+        value: {type: 'event', event: {type: 'turn/start', seq: 1, data: {turn: 1}}},
+      });
+      ws.emitMessage({
+        type: 'error',
+        streamId: followOpen.streamId,
+        error: {code: 'session/not-found'},
+      });
 
-    await new Promise(resolve => setTimeout(resolve, 15));
-    assert.deepEqual(events.map(e => e.type), ['approval/requested', 'session/event', 'session/missing']);
-
-    controller.abort();
-    await listenPromise;
+      await waitUntil(() => events.length >= 3);
+      assert.deepEqual(events.map(e => e.type), ['approval/requested', 'session/event', 'session/missing']);
+    } finally {
+      controller.abort();
+      await listenPromise.catch(() => {});
+    }
   });
 });

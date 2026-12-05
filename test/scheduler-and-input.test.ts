@@ -8,6 +8,7 @@ import { OwnerInteractions } from '../src/input/owner-interactions.js';
 import { decodeMessage } from '../src/platform/onebot.js';
 import { GlobalScheduler } from '../src/scheduler/global.js';
 import { containsSensitiveText, detectSensitiveCategory, sensitiveRejectionMessage } from '../src/sensitive.js';
+import { waitUntil } from './wait.js';
 
 describe('ConversationRef helpers', () => {
   it('parses and rejects conversation keys cleanly', () => {
@@ -129,7 +130,7 @@ describe('GlobalScheduler', () => {
     scheduler.enqueue(makeOwner('o1'));
 
     releaseFirst();
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await waitUntil(() => order.length === 4);
 
     assert.deepEqual(order, [
       'group:20001:g1',
@@ -165,11 +166,11 @@ describe('OwnerInteractions', () => {
     });
 
     assert.equal(controls.consume('随便说一句'), true);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await waitUntil(() => prompts.length === 2);
     assert.equal(controls.consume('通过'), true);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await waitUntil(() => prompts.length === 3);
     assert.equal(controls.consume('好的'), true);
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await waitUntil(() => answers.length === 2);
     assert.equal(controls.consume('无挂起交互'), false);
 
     assert.deepEqual(answers, ['通过', '好的']);

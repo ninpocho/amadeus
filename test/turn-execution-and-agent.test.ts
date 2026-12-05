@@ -15,6 +15,7 @@ import type { AgentInteraction, AgentResult } from '../src/core/contracts.js';
 import { OperationError } from '../src/failure.js';
 import type { PersonaProfile } from '../src/persona/profile.js';
 import { readSessionPersona } from '../src/persona/storage.js';
+import { waitUntil } from './wait.js';
 
 const tempDirs: string[] = [];
 
@@ -54,8 +55,7 @@ describe('TurnExecution state machine', () => {
       () => {},
     );
     assert.deepEqual(result, {reason: 'completed', text: '命令执行完成'});
-    await new Promise(resolve => setTimeout(resolve, 15));
-    assert.equal(await activeTurns.read(), undefined);
+    await waitUntil(async () => (await activeTurns.read()) === undefined);
   });
 
   it('handles UncertainSubmission and recovers completed turn during timeout reconciliation', async () => {
@@ -164,6 +164,7 @@ describe('DshAgent lifecycle, recovery, and interaction gating', () => {
 
     let emitEvent!: (frame: DshEvent) => void;
     let setConnected!: (connected: boolean) => void;
+    let groupPromptCalls = 0;
     const offered: AgentInteraction[] = [];
     const recovered: Array<{destination: string; result: AgentResult}> = [];
     const shutdown = new AbortController();
@@ -171,7 +172,10 @@ describe('DshAgent lifecycle, recovery, and interaction gating', () => {
     const agent = new DshAgent(
       {
         async confirmSession() {},
-        async prompt() { return undefined; },
+        async prompt(sessionId) {
+          if (sessionId === 'sess-group') groupPromptCalls++;
+          return undefined;
+        },
         async readSessionEvents(sessionId) { return {type: 'session/snapshot', sessionId, records: []}; },
         async findQueuedItem() { return undefined; },
         async removeQueuedItem() {},
@@ -202,62 +206,63 @@ describe('DshAgent lifecycle, recovery, and interaction gating', () => {
       {ownerMs: 2000, groupMs: 2000, uncertainMs: 2000, reconciliationMs: 100, historyMs: 50},
     );
 
-    await agent.start(() => {}, async (destination, result) => {
-      recovered.push({destination, result});
-    }, shutdown.signal);
+    try {
+      await agent.start(() => {}, async (destination, result) => {
+        recovered.push({destination, result});
+      }, shutdown.signal);
 
-    // Before turn started, approval should be ignored
-    emitEvent({
-      type: 'approval/requested',
-      sessionId: 'sess-owner',
-      clientId: 'c1',
-      eventId: 'e0',
-      toolName: 'bash',
-    });
+      // Before turn started, approval should be ignored
+      emitEvent({
+        type: 'approval/requested',
+        sessionId: 'sess-owner',
+        clientId: 'c1',
+        eventId: 'e0',
+        toolName: 'bash',
+      });
 
-    setConnected(true);
-    await new Promise(resolve => setTimeout(resolve, 20));
+      setConnected(true);
+      await waitUntil(async () => (await activeTurns.read()) === undefined);
 
-    // Mark turn started and send approval
-    emitEvent({type: 'session/event', sessionId: 'sess-owner', event: {type: 'turn/start', data: {turn: 1}}});
-    emitEvent({
-      type: 'session/event',
-      sessionId: 'sess-owner',
-      event: {type: 'user/message', data: {turn: 1, source: {kind: 'user', rpcId: requestId}}},
-    });
-    emitEvent({
-      type: 'approval/requested',
-      sessionId: 'sess-owner',
-      clientId: 'c1',
-      eventId: 'e1',
-      toolName: 'read_file',
-    });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(offered.length, 1);
-    assert.equal(offered[0]?.id, 'e1');
+      // Mark turn started and send approval
+      emitEvent({type: 'session/event', sessionId: 'sess-owner', event: {type: 'turn/start', data: {turn: 1}}});
+      emitEvent({
+        type: 'session/event',
+        sessionId: 'sess-owner',
+        event: {type: 'user/message', data: {turn: 1, source: {kind: 'user', rpcId: requestId}}},
+      });
+      emitEvent({
+        type: 'approval/requested',
+        sessionId: 'sess-owner',
+        clientId: 'c1',
+        eventId: 'e1',
+        toolName: 'read_file',
+      });
+      await waitUntil(() => offered.length === 1);
+      assert.equal(offered[0]?.id, 'e1');
 
-    emitEvent({
-      type: 'session/event',
-      sessionId: 'sess-owner',
-      event: {type: 'assistant/message', data: {turn: 1, message: {content: [{type: 'text', text: '恢复完成'}]}}},
-    });
-    emitEvent({type: 'session/event', sessionId: 'sess-owner', event: {type: 'turn/end', data: {turn: 1, reason: {kind: 'completed'}}}});
-    await new Promise(resolve => setTimeout(resolve, 20));
+      emitEvent({
+        type: 'session/event',
+        sessionId: 'sess-owner',
+        event: {type: 'assistant/message', data: {turn: 1, message: {content: [{type: 'text', text: '恢复完成'}]}}},
+      });
+      emitEvent({type: 'session/event', sessionId: 'sess-owner', event: {type: 'turn/end', data: {turn: 1, reason: {kind: 'completed'}}}});
+      await waitUntil(() => recovered.length === 1);
 
-    assert.deepEqual(recovered, [{destination: 'private:10001', result: {reason: 'completed', text: '恢复完成'}}]);
-    assert.equal(await activeTurns.read(), undefined);
+      assert.deepEqual(recovered, [{destination: 'private:10001', result: {reason: 'completed', text: '恢复完成'}}]);
+      assert.equal(await activeTurns.read(), undefined);
 
-    // Test session/missing settles active group turn with error
-    const runPromise = agent.run(
-      {conversationId: 'group:20001', audience: 'group', content: [{type: 'text', text: 'hi'}]},
-      'ama_' + 'b'.repeat(48),
-    );
-    await new Promise(resolve => setTimeout(resolve, 20));
-    emitEvent({type: 'session/missing', sessionId: 'sess-group'});
-    const groupRes = await runPromise;
-    assert.deepEqual(groupRes, {reason: 'error', text: ''});
-
-    shutdown.abort();
+      // Test session/missing settles active group turn with error
+      const runPromise = agent.run(
+        {conversationId: 'group:20001', audience: 'group', content: [{type: 'text', text: 'hi'}]},
+        'ama_' + 'b'.repeat(48),
+      );
+      await waitUntil(() => groupPromptCalls === 1);
+      emitEvent({type: 'session/missing', sessionId: 'sess-group'});
+      const groupRes = await runPromise;
+      assert.deepEqual(groupRes, {reason: 'error', text: ''});
+    } finally {
+      shutdown.abort();
+    }
   });
 });
 
