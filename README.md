@@ -4,7 +4,7 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 
 ## 运行时结构
 
-平台接入（`src/platform/`）连接 SnowLuma 并解析 OneBot 消息。输入处理（`src/input/`）决定消息是否进入会话，并将主人对审批和提问的回答交回当前回合。调度（`src/scheduler/`）为每个会话维护 FIFO 队列。Agent 适配器（`src/agent/`）管理 DSH 会话、事件订阅和回合完成。输出（`src/output/`）负责文本转换、群回复凭据和平台回执。`src/application.ts` 组装各层。
+平台接入（`src/platform/`）连接 SnowLuma 并解析 OneBot 消息（文本、图片、语音、文件与链接）。输入处理（`src/input/`）决定消息是否进入会话，并将主人对审批和提问的回答交回当前回合。媒体管线（`src/media/`）校验图片格式（魔数识别、原始 Base64）及链接白名单/SSRF 边界，并预留本地识图、语音识别、网页与文件读取接口。调度（`src/scheduler/`）为每个会话维护 FIFO 队列。Agent 适配器（`src/agent/`）管理 DSH 会话、事件订阅和回合完成。输出（`src/output/`）负责文本转换、群回复凭据和平台回执。`src/application.ts` 组装各层。
 
 一个桥接实例同时执行一个聊天回合。当前回合结束后优先取主人私聊，其余消息按到达顺序执行。每个会话最多保留 `queueLimit` 条等待消息，默认 20。队列满时淘汰本会话最早的一条。等待队列保存在内存，重启后清空。
 
@@ -15,7 +15,7 @@ Windows 本地的 QQ 文本桥接。SnowLuma 负责收发，DSH 运行会话。�
 3. 从手工注册版升级时，完全退出 Desktop 并停止手动启动的桥接。在旧仓库根目录运行 `npm run build` 和 `npm run migrate:dsh`。迁移会复制配置与状态文件，保留会话工作目录，并备份旧 profile 补丁到 `~/.dsh/_backups/amadeus/desktop/`，然后移除旧 Amadeus 注册项。
 4. 打开 DSH Desktop，在 **插件 → 添加插件** 选择本地包，安装 `build/amadeus-desktop-0.1.0.tgz`。在 **插件 → 已安装 → amadeus-desktop** 查看用法和人格配置路径，在 **设置 → Amadeus** 查看连接状态及管理 SnowLuma。
 
-Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。可通过 `agentPort` 指定桥接监听端口，默认 `3100`。
+Desktop 启用 bundle 后会自动启动桥接。修改文件配置后可重启 Desktop。可通过 `agentPort` 指定桥接监听端口，默认 `3100`。`media` 字段可配置 `imageMode`（`multimodal` / `fallback` / `off`，默认 `multimodal`）、`maxImageBytes`（默认 5 MiB）与群聊共用的 `linkAllowlist`（主人私聊公网链接默认放行）。
 
 DSH 的 WebSocket 握手超过 10 秒或连接中断时，桥接会自动重连；Amadeus 设置页会显示 DSH 暂不可用。连接恢复后继续处理等待消息。
 
@@ -33,7 +33,7 @@ SnowLuma 暂时离线时，桥接会自动重连。Amadeus 设置页显示 OneBo
 
 运行中的 SnowLuma 会被复用。关闭开关会取消本次等待并停用后续自动启动，SnowLuma 进程由用户在控制台管理。
 
-桥接源码位于 `src/`，DSH 插件位于 `dsh/`，安装脚本位于 `scripts/`。修改后运行 `npm run typecheck` 和 `npm run build`，再重启受影响的进程。
+桥接源码位于 `src/`，DSH 插件位于 `dsh/`，安装脚本位于 `scripts/`，编译产物输出到 `dist/`（`.tgz` 打包输出到 `build/`）。修改后运行 `npm run typecheck`、`npm run build` 与 `npm test`，再重启受影响的进程。
 
 ### QQ 人格与场景
 
@@ -64,7 +64,7 @@ bundle 的数据位于 `DSH_HOME/amadeus/`，包安装和卸载独立于该目�
 
 上一次有效的人格保存在 `state/persona/last-good.json`，各 DSH 会话的人格快照保存在 `state/persona/sessions/`。
 
-诊断日志写入标准错误流，使用固定的事件、操作和原因码。Desktop 会记录主动关闭、子进程的退出码或终止信号。排查时可以按 `event` 与 `reason` 搜索，例如 `bridge_start_failed` 和 `invalid_json`。
+诊断日志同时写入标准错误流和 `DSH_HOME/amadeus/state/bridge.log`（超过 512 KB 自动轮转至 `bridge.log.1`），使用固定的事件、操作、原因码、安全错误 `code` 与 HTTP `status`，不记录 QQ 号、消息和令牌。Desktop 会记录主动关闭、子进程的退出码或终止信号。排查时可以按 `event` 与 `reason` 搜索，例如 `bridge_start_failed` 和 `invalid_json`。
 
 首次启动可接回唯一且权限匹配的旧主人会话。旧群的历史留在 DSH，新群会话使用文本专用预设。回退到上一个精简版可使用 `38d310e` 重新构建。恢复旧 bundle 时使用 `4edabd6` 和对应的 profile 备份。
 

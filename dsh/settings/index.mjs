@@ -1,1 +1,1 @@
-export { apply, inject } from '../../build/dsh/bridge.mjs';
+export { apply, inject } from '../../dist/dsh/bridge.mjs';

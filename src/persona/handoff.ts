@@ -23,7 +23,7 @@ function stripNonConversationNoise(text: string): string {
 }
 
 export function summarizeHandoff(snapshot: Extract<SessionFrame, {type: 'session/snapshot'}>, group: boolean,
-  secrets: readonly string[]): string {
+  secrets: readonly string[], sensitivePaths: readonly string[] = []): string {
   const items: string[] = [];
   const seen = new Set<string>();
   for (const {type, data} of snapshot.records.toReversed()) {
@@ -41,7 +41,7 @@ export function summarizeHandoff(snapshot: Extract<SessionFrame, {type: 'session
       text = contentText(data.message.content);
     }
     text = stripNonConversationNoise(text);
-    if (!text || containsSensitiveText(text, secrets)) continue;
+    if (!text || containsSensitiveText(text, secrets, sensitivePaths)) continue;
     const excerpt = text.length > 110 ? text.slice(0, 109).toWellFormed() + '…' : text;
     if (seen.has(excerpt)) continue;
     seen.add(excerpt);

@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import type { Config } from '../config.js';
 import { parseConversationKey } from '../core/conversation.js';
 import { isRecord } from '../record.js';
-import { containsSensitiveText } from '../sensitive.js';
+import { detectSensitiveCategory, sensitiveRejectionMessage } from '../sensitive.js';
 import { logFailure } from '../log.js';
 
 export class GroupReplyService {
@@ -16,6 +16,7 @@ export class GroupReplyService {
     private readonly config: Config,
     private readonly sendText: (conversationId: string, text: string) => Promise<void>,
     dshToken: string,
+    private readonly sensitivePaths: readonly string[] = [],
   ) {
     const urlToken = URL.parse(config.snow.wsUrl)?.searchParams.get('access_token');
     this.secrets = [
@@ -80,8 +81,12 @@ export class GroupReplyService {
       if (!isRecord(body) || Object.keys(body).length !== 1 || typeof text !== 'string' || !text.trim() || text.length > 500) {
         return reply(400, '仅接受一条 1 到 500 字的文本');
       }
-      if (containsSensitiveText(text, this.secrets)) {
-        return reply(403, '消息含敏感信息');
+      const sensitive = detectSensitiveCategory(text, {
+        knownSecrets: this.secrets,
+        sensitivePaths: this.sensitivePaths,
+      });
+      if (sensitive) {
+        return reply(403, sensitiveRejectionMessage(sensitive));
       }
       if (!this.tickets.delete(ticket) || entry.expiresAt < Date.now()) return reply(403, '授权已失效');
       await this.sendText(entry.conversationId, text);

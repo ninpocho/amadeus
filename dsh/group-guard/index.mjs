@@ -1,1 +1,1 @@
-export { apply, inject, name } from '../../bundle-build/dsh/guard.mjs';
+export { apply, inject, name } from '../../dist/dsh/guard.mjs';

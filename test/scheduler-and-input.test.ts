@@ -7,7 +7,7 @@ import { acceptMessage } from '../src/input/normalize.js';
 import { OwnerInteractions } from '../src/input/owner-interactions.js';
 import { decodeMessage } from '../src/platform/onebot.js';
 import { GlobalScheduler } from '../src/scheduler/global.js';
-import { containsSensitiveText } from '../src/sensitive.js';
+import { containsSensitiveText, detectSensitiveCategory, sensitiveRejectionMessage } from '../src/sensitive.js';
 
 describe('ConversationRef helpers', () => {
   it('parses and rejects conversation keys cleanly', () => {
@@ -208,8 +208,22 @@ describe('createTurnTracker & sensitive check', () => {
     assert.deepEqual(ended, {text: '第一段第二段', reason: 'completed'});
   });
 
-  it('detects known secrets and sensitive patterns', () => {
+  it('detects known secrets, tokens, tickets, and targeted host paths without blocking generic technical text', () => {
+    const sensitivePaths = ['C:\\Users\\Alice', 'D:\\repo\\Amadeus'];
+    assert.equal(detectSensitiveCategory('包含 my-secret-token 的文本', {knownSecrets: ['my-secret-token']}), 'known_secret');
+    assert.equal(detectSensitiveCategory('凭据是 ama_' + 'a'.repeat(48)), 'reply_ticket');
+    assert.equal(detectSensitiveCategory('密钥 sk-' + 'x'.repeat(24)), 'token_pattern');
+    assert.equal(detectSensitiveCategory('目录在 C:\\Users\\Alice\\.dsh\\config.json', {sensitivePaths}), 'local_path');
+    assert.equal(detectSensitiveCategory('目录在 C:/Users/Alice/.dsh/config.json', {sensitivePaths}), 'local_path');
+
+    // Generic paths and conversational credential discussions are allowed
+    assert.equal(detectSensitiveCategory('Nginx 配置在 /etc/nginx/nginx.conf', {sensitivePaths}), undefined);
+    assert.equal(detectSensitiveCategory('Node 装在 C:\\Program Files\\nodejs', {sensitivePaths}), undefined);
+    assert.equal(detectSensitiveCategory('示例里 token = abc123，密码是测试值', {sensitivePaths}), undefined);
+    assert.equal(detectSensitiveCategory('目录在 C:\\Users\\Alice2\\notes', {sensitivePaths}), undefined);
+
     assert.equal(containsSensitiveText('包含 my-secret-token 的文本', ['my-secret-token']), true);
     assert.equal(containsSensitiveText('普通群聊回复', ['my-secret-token']), false);
+    assert.ok(sensitiveRejectionMessage('local_path').includes('本机环境路径'));
   });
 });

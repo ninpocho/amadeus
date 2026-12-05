@@ -109,6 +109,9 @@ describe('startApplication with dependency overrides', () => {
             assert.ok(replyTicket);
             capturedTickets.push(replyTicket);
             const mcpReply = createGroupReplyHandler(boundReplyPort);
+            const blocked = await mcpReply({ticket: replyTicket, text: `路径泄露测试 ${home}/secret`});
+            assert.equal(blocked.isError, true);
+            assert.ok(blocked.content[0]?.text.includes('本机环境路径'));
             const replyRes = await mcpReply({ticket: replyTicket, text: '群里收到图片'});
             assert.equal(replyRes.isError, false);
             return {reason: 'completed', text: ''};

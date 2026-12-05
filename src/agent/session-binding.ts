@@ -15,7 +15,8 @@ export class SessionBinding {
     private readonly events: Pick<DshEventStream, 'follow' | 'forget'>, private readonly config: Config,
     private readonly sessions: SessionRegistry, private readonly secrets: readonly string[],
     private readonly readPersona: () => Promise<PersonaProfile>,
-    private readonly stateDir = resolveAppPaths().stateDir) {}
+    private readonly stateDir = resolveAppPaths().stateDir,
+    private readonly sensitivePaths: readonly string[] = []) {}
 
   ownsPrivateSession(conversationId: string, sessionId: string): boolean {
     const ref = parseConversationKey(conversationId);
@@ -46,7 +47,7 @@ export class SessionBinding {
       const historySignal = AbortSignal.any([signal, AbortSignal.timeout(1800)]);
       try {
         const history = await this.client.readSessionEvents(previous.id, historySignal, 20);
-        handoff = summarizeHandoff(history, parseConversationKey(conversationId)?.kind === 'group', this.secrets);
+        handoff = summarizeHandoff(history, parseConversationKey(conversationId)?.kind === 'group', this.secrets, this.sensitivePaths);
       } catch (error) {
         signal.throwIfAborted();
         logFailure('warn', 'persona_handoff_history_unavailable', 'read_session_history', error);

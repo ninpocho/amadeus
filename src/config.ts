@@ -36,6 +36,10 @@ export function resolveAppPaths(envDshHome = process.env.DSH_HOME, pkgRoot = pac
   };
 }
 
+export function collectSensitivePaths(paths: Pick<AppPaths, 'dshHome' | 'dataDir'>, cwd?: string): string[] {
+  return [...new Set([os.homedir(), paths.dshHome, paths.dataDir, packageRoot, ...(cwd ? [cwd] : [])])];
+}
+
 export async function readObject(file: string): Promise<Record<string, unknown>> {
   const data: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
   if (!isRecord(data)) throw new Error('配置或会话文件格式无效');

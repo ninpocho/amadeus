@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
-import { loadConfig, presetFor, resolveAppPaths, type AppPaths, type Config } from './config.js';
+import { collectSensitivePaths, loadConfig, presetFor, resolveAppPaths, type AppPaths, type Config } from './config.js';
 import { discoverDshBaseUrl, isLoopbackBaseUrl, probeDshBaseUrl } from './agent/discovery.js';
 import { createActiveTurnStore } from './agent/active-turn.js';
 import { DshClient } from './agent/client.js';
@@ -137,9 +137,10 @@ export async function startApplication(
     if (!isLoopbackBaseUrl(address)) throw new OperationError('configure_dsh_address', 'invalid_config');
     if (!token) throw new OperationError('read_dsh_launch_token', 'not_found');
   }
+  const sensitivePaths = collectSensitivePaths(paths, config.cwd);
   const platform = overrides.platform ?? new OneBotPlatform(config.snow);
   const output = new OutputDispatcher(platform, destination => Boolean(presetFor(destination, config)));
-  const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text), token ?? '');
+  const replies = new GroupReplyService(config, (destination, text) => output.sendText(destination, text), token ?? '', sensitivePaths);
   const policies = createAudiencePolicies(replies);
   const ownerDestination = config.owner ? conversationKey(makeConversationRef('private', config.owner)) : '';
   const controls = new OwnerInteractions(text => output.sendText(ownerDestination, text));
@@ -167,7 +168,7 @@ export async function startApplication(
         const client = new DshClient(rpc);
         const events = new DshEventStream(origin, rpc);
         const binding = new SessionBinding(client, events, config, await createSessionRegistry(config, paths.stateDir),
-          secrets, readPersona, paths.stateDir);
+          secrets, readPersona, paths.stateDir, sensitivePaths);
         return new DshAgent(client, events, binding, controls, createActiveTurnStore(paths.stateDir));
       })();
     const enrich = (message: ChatMessage, turnSignal: AbortSignal) => enrichMessage(message, {
