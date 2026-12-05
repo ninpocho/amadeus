@@ -5,7 +5,13 @@ import type { Config } from '../config.js';
 import { parseConversationKey } from '../core/conversation.js';
 import { isRecord } from '../record.js';
 import { detectSensitiveCategory, sensitiveRejectionMessage } from '../sensitive.js';
-import { logFailure } from '../log.js';
+import { logEvent, logFailure } from '../log.js';
+
+const SILENT_REPLY = /^\[(?:沉默|silent)\]$/iu;
+
+export function isSilentReply(text: string): boolean {
+  return SILENT_REPLY.test(text.trim());
+}
 
 export class GroupReplyService {
   readonly server;
@@ -35,8 +41,8 @@ export class GroupReplyService {
     return ticket;
   }
 
-  revoke(ticket: string): void {
-    this.tickets.delete(ticket);
+  revoke(ticket: string): boolean {
+    return this.tickets.delete(ticket);
   }
 
   close(): void {
@@ -80,6 +86,11 @@ export class GroupReplyService {
       const text = isRecord(body) ? body.text : undefined;
       if (!isRecord(body) || Object.keys(body).length !== 1 || typeof text !== 'string' || !text.trim() || text.length > 500) {
         return reply(400, '仅接受一条 1 到 500 字的文本');
+      }
+      if (isSilentReply(text)) {
+        if (!this.tickets.delete(ticket) || entry.expiresAt < Date.now()) return reply(403, '授权已失效');
+        logEvent('info', 'group_reply_silenced', 'send_group_reply');
+        return reply(200, '已保持沉默');
       }
       const sensitive = detectSensitiveCategory(text, {
         knownSecrets: this.secrets,

@@ -29,7 +29,7 @@ import type {
   PlatformStatus,
 } from './core/contracts.js';
 import { failureReason, OperationError } from './failure.js';
-import { logFailure } from './log.js';
+import { logEvent, logFailure } from './log.js';
 import type { PersonaProfile } from './persona/profile.js';
 import { createPersonaReader } from './persona/settings.js';
 import { hasCode, isRecord } from './record.js';
@@ -63,6 +63,7 @@ async function runChat(
   const ticket = policy.issueTicket(message.conversationId);
   let result: AgentResult;
   let stage: 'enrich' | 'agent' = 'enrich';
+  let ticketUnused = false;
   try {
     const enrichSignal = AbortSignal.any([signal, AbortSignal.timeout(ENRICH_TIMEOUT_MS)]);
     const content = await enrich(message, enrichSignal);
@@ -78,7 +79,10 @@ async function runChat(
     await output.sendText(message.conversationId, deliveryNotice(error, stage));
     return;
   } finally {
-    policy.revokeTicket(ticket);
+    ticketUnused = policy.revokeTicket(ticket);
+  }
+  if (message.audience === 'group' && result.reason === 'completed' && ticketUnused) {
+    logEvent('info', 'group_turn_silent', 'run_turn');
   }
   await policy.deliverResult(output, message.conversationId, result);
 }
