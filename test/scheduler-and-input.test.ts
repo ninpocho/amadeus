@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { createTurnTracker } from '../src/agent/turn-tracker.js';
 import type { ChatMessage } from '../src/core/contracts.js';
 import { makeConversationRef, parseConversationKey } from '../src/core/conversation.js';
-import { acceptMessage } from '../src/input/normalize.js';
+import { acceptMessage, classifyPlatformMessage } from '../src/input/normalize.js';
 import { OwnerInteractions } from '../src/input/owner-interactions.js';
 import { decodeMessage } from '../src/platform/onebot.js';
 import { GlobalScheduler } from '../src/scheduler/global.js';
@@ -149,6 +149,18 @@ describe('decodeMessage & acceptMessage', () => {
       mentioned: true, parts: [], text: '',
     }, policy);
     assert.deepEqual(groupPingOnly?.parts, [{type: 'text', text: '（群友 @ 了你）'}]);
+
+    const ownerMsgDefault = classifyPlatformMessage({
+      conversation: groupConv, conversationId: 'group:20001', senderId: '10001', senderName: '😅', selfId: '10002',
+      mentioned: true, parts: [{type: 'text', text: '你好'}], text: '你好',
+    }, policy);
+    assert.equal(ownerMsgDefault?.kind === 'group' ? ownerMsgDefault.message.senderIsOwner : undefined, undefined);
+
+    const ownerMsgMarked = classifyPlatformMessage({
+      conversation: groupConv, conversationId: 'group:20001', senderId: '10001', senderName: '😅', selfId: '10002',
+      mentioned: true, parts: [{type: 'text', text: '你好'}], text: '你好',
+    }, policy, {markOwnerInGroup: true});
+    assert.equal(ownerMsgMarked?.kind === 'group' ? ownerMsgMarked.message.senderIsOwner : undefined, true);
   });
 });
 
@@ -257,6 +269,20 @@ describe('GlobalScheduler', () => {
     assert.equal(mergedGroup.mentionAll, true);
     assert.equal(mergedGroup.replyToId, '9002');
     assert.equal(mergedGroup.parts.some(p => p.type === 'image'), true);
+
+    // Single @mention message without senderName still preserves @我 marker in header
+    scheduler.enqueue({
+      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      mentioned: true, parts: [{type: 'text', text: '全新升级了'}], text: '全新升级了',
+    });
+    scheduler.enqueue({
+      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      senderName: '😅', senderIsOwner: true, mentioned: true,
+      parts: [{type: 'text', text: '全新升级了'}], text: '全新升级了',
+    });
+    await waitUntil(() => executed.length === 5);
+    assert.equal(executed[3]?.text, '[群友 @我] 全新升级了');
+    assert.equal(executed[4]?.text, '[😅 (主人) @我] 全新升级了');
   });
 
   it('prunes expired shorter-TTL soft wakes sitting behind a still-valid direct message and preserves all charge IDs', async () => {

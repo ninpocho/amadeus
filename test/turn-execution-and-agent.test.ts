@@ -381,6 +381,13 @@ describe('SessionBinding persona handoff and session recreation', () => {
     );
 
     const signal = AbortSignal.timeout(5000);
+    // Transient confirmation failure on initial bind rolls back registry entry instead of leaving stale unconfirmed ID
+    failConfirmId = 'dsh-sess-1';
+    await assert.rejects(() => binding.bind('private:10001', signal));
+    assert.equal(registry.get('private:10001'), undefined);
+    failConfirmId = '';
+    nextSessionNum = 1;
+
     const ownerDay1 = await binding.bind('private:10001', signal);
     const groupDay1 = await binding.bind('group:20001', signal);
     assert.equal(ownerDay1.sessionId, 'dsh-sess-1');

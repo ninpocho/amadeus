@@ -135,6 +135,14 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
     assert.equal(highTraffic.recent('group:20001').length, 40);
     assert.equal(highTraffic.countSince('group:20001', 10 * 60_000), 65);
     assert.equal(resolveEffectiveMode('lively', highTraffic.countSince('group:20001', 10 * 60_000), 60), 'natural');
+
+    const ctxBuf = new PassiveGroupBuffer({now: () => 3_000_000});
+    ctxBuf.recordMessage({
+      conversation: conv, conversationId: 'group:20001', audience: 'group',
+      senderId: '30001', senderName: '😅', messageId: 'mention-1', mentioned: true,
+      parts: [{type: 'text', text: '全新升级了'}], text: '全新升级了', timestamp: 2_999_000,
+    });
+    assert.equal(ctxBuf.formatContext('group:20001'), '- 😅 @我：全新升级了');
   });
 
   it('batches rapid bursts with OR-union wakeup signals and extends soft wait for unfinished lines', () => {
@@ -171,7 +179,7 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
     assert.equal(flushed.length, 1);
     assert.equal(flushed[0]?.hasDirect, true);
     assert.equal(flushed[0]?.merged.mentioned, true);
-    assert.ok(flushed[0]?.merged.text.includes('帮我看看这个'));
+    assert.ok(flushed[0]?.merged.text.includes('[阿明 @我] 帮我看看这个'));
   });
 });
 
@@ -481,5 +489,66 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
     assert.equal('thresholdBias' in calibrated, false);
     assert.ok(scoreWakeFeatures(pos, calibrated.weights, calibrated.bias).probability >= 0.5);
     assert.ok(scoreWakeFeatures(neg, calibrated.weights, calibrated.bias).probability < 0.5);
+  });
+
+  it('marks group messages and passive context from owner only when chatting.markOwnerInGroup is enabled', async () => {
+    const home = await makeTempDir();
+    const paths = resolveAppPaths(home, path.join(home, 'pkg'));
+    const {mkdir, writeFile} = await import('node:fs/promises');
+    await mkdir(paths.dataDir, {recursive: true});
+    await writeFile(paths.configFile, JSON.stringify({
+      ownerQQ: '10001',
+      allow: {groups: ['20001']},
+      chatting: {
+        mode: 'mentionOnly',
+        markOwnerInGroup: true,
+        directWindowMs: 0,
+      },
+    }));
+    const config = await loadConfig(paths);
+    const delivered: ChatMessage[] = [];
+    let clock = 1_000_000;
+    const conv = makeConversationRef('group', '20001');
+
+    const coordinator = new GroupAttentionCoordinator({
+      config,
+      stateDir: paths.stateDir,
+      enqueue: msg => { delivered.push(coordinator.prepareForRun(msg)); },
+      hasPendingOwner: () => false,
+      now: () => clock,
+    });
+    try {
+      // Passive owner message stored in buffer -> shows (主人) in context
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '10001', senderName: '😅', selfId: '10002', messageId: 'm-owner-prev',
+        mentioned: false, parts: [{type: 'text', text: '先聊聊这个'}], text: '先聊聊这个',
+      });
+      clock += 1000;
+      // Direct @ from owner -> shows [😅 (主人) @我] plus owner-tagged prior context
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '10001', senderName: '😅', selfId: '10002', messageId: 'm-owner-at',
+        mentioned: true, parts: [{type: 'text', text: '全新升级了'}], text: '全新升级了',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 1);
+      assert.ok(delivered[0]?.text.includes('- 😅 (主人)：先聊聊这个'));
+      assert.ok(delivered[0]?.text.includes('[😅 (主人) @我] 全新升级了'));
+
+      // Non-owner pretending via group card cannot trigger (主人) tag
+      delivered.length = 0;
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '30001', senderName: '普通群友', selfId: '10002', messageId: 'm-member-at',
+        mentioned: true, parts: [{type: 'text', text: '我来问一下'}], text: '我来问一下',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 1);
+      assert.ok(delivered[0]?.text.includes('[普通群友 @我] 我来问一下'));
+      assert.equal(delivered[0]?.senderIsOwner, undefined);
+    } finally {
+      await coordinator.dispose();
+    }
   });
 });

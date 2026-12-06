@@ -35,14 +35,18 @@ function replyLabel(message: ChatMessage): string {
 
 export function formatGroupMessageHeader(message: ChatMessage): string {
   const speaker = message.senderName ? sanitizeHeaderText(message.senderName) || '群友' : '群友';
+  const owner = message.senderIsOwner ? ' (主人)' : '';
   const reply = replyLabel(message);
-  return `[${speaker}${reply}]`;
+  const mention = message.mentioned ? ' @我' : '';
+  return `[${speaker}${owner}${reply}${mention}]`;
 }
 
 export function coalesceGroupMessages(messages: readonly ChatMessage[]): ChatMessage {
   const first = messages[0];
   if (!first) throw new Error('不能合并空消息批次');
-  if (messages.length === 1 && (first.formattedGroupContext || (!first.senderName && !first.replyTo))) return first;
+  const needsHeader = Boolean(first.senderName || first.replyTo ||
+    ((first.mentioned || first.senderIsOwner) && first.parts.some(p => p.type === 'text')));
+  if (messages.length === 1 && (first.formattedGroupContext || !needsHeader)) return first;
   const latest = messages[messages.length - 1]!;
   const mergedParts: MessagePart[] = [];
   const textLines: string[] = [];
@@ -100,6 +104,7 @@ export function coalesceGroupMessages(messages: readonly ChatMessage[]): ChatMes
     formattedGroupContext: true,
     ...(latest.senderId ? {senderId: latest.senderId} : {}),
     ...(latest.senderName ? {senderName: latest.senderName} : {}),
+    ...(latest.senderIsOwner ? {senderIsOwner: true} : {}),
     ...(latest.messageId ? {messageId: latest.messageId} : {}),
     ...(latest.timestamp !== undefined ? {timestamp: latest.timestamp} : {}),
     ...(messages.some(m => m.mentioned) ? {mentioned: true} : {}),

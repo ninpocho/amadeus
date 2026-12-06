@@ -61,6 +61,7 @@ export interface ChatMessage {
   audience: 'owner' | 'group';
   senderId?: string;
   senderName?: string;
+  senderIsOwner?: boolean;
   messageId?: string;
   timestamp?: number;
   mentioned?: boolean;

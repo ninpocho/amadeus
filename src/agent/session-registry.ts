@@ -59,8 +59,22 @@ export async function createSessionRegistry(cfg: Config, stateDir = resolveAppPa
     set(conversationId: string, entry: SessionEntry, signal: AbortSignal) {
       const update = writes.then(async () => {
         signal.throwIfAborted();
-        if (Object.values(entries).some(current => current.id === entry.id)) throw new Error('DSH 会话标识重复');
+        if (Object.entries(entries).some(([key, current]) => key !== conversationId && current.id === entry.id)) {
+          throw new Error('DSH 会话标识重复');
+        }
         const updated = {...entries, [conversationId]: entry};
+        await persist(updated, signal);
+        entries = updated;
+      });
+      writes = update.catch(() => {});
+      return update;
+    },
+    remove(conversationId: string, signal: AbortSignal) {
+      const update = writes.then(async () => {
+        signal.throwIfAborted();
+        if (!(conversationId in entries)) return;
+        const updated = {...entries};
+        delete updated[conversationId];
         await persist(updated, signal);
         entries = updated;
       });
