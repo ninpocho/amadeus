@@ -61,12 +61,25 @@ const mediaSchema = z.object({
   maxImageBytes: z.number().int().positive().max(20 * 1024 * 1024).default(5 * 1024 * 1024),
   linkAllowlist: z.array(z.string().trim().min(1)).optional(),
 }).optional();
+const managedEmbeddingSchema = z.object({
+  enabled: z.boolean().default(false),
+  executablePath: z.string().trim().min(1).default('F:\\llm\\bin\\llama-server.exe'),
+  modelPath: z.string().trim().min(1).default('F:\\llm\\models\\qwen3-embedding-0.6b\\Qwen3-Embedding-0.6B-Q8_0.gguf'),
+  port: z.number().int().min(1).max(65535).default(8081),
+  ctxSize: z.number().int().min(512).max(32768).default(2048),
+  gpuLayers: z.number().int().min(0).max(200).default(99),
+  threads: z.number().int().min(1).max(64).default(8),
+  pooling: z.enum(['last', 'mean', 'cls', 'none']).default('last'),
+  idleTimeoutMs: z.number().int().min(0).max(3_600_000).default(0),
+  startupTimeoutMs: z.number().int().min(5_000).max(300_000).default(60_000),
+}).optional();
 const embeddingSchema = z.object({
   enabled: z.boolean().default(false),
   baseUrl: z.string().trim().min(1).default('http://127.0.0.1:11434/v1'),
   apiKey: z.string().default(''),
   model: z.string().trim().min(1).default('bge-small-zh-v1.5'),
   timeoutMs: z.number().int().positive().max(30_000).default(3_000),
+  managedProcess: managedEmbeddingSchema,
 }).optional();
 const memorySchema = z.object({
   enabled: z.boolean().default(true),
@@ -210,6 +223,18 @@ export async function loadConfig(paths = resolveAppPaths()) {
       apiKey: cfg.embedding?.apiKey ?? '',
       model: cfg.embedding?.model ?? 'bge-small-zh-v1.5',
       timeoutMs: cfg.embedding?.timeoutMs ?? 3_000,
+      managedProcess: {
+        enabled: cfg.embedding?.managedProcess?.enabled ?? false,
+        executablePath: cfg.embedding?.managedProcess?.executablePath ?? 'F:\\llm\\bin\\llama-server.exe',
+        modelPath: cfg.embedding?.managedProcess?.modelPath ?? 'F:\\llm\\models\\qwen3-embedding-0.6b\\Qwen3-Embedding-0.6B-Q8_0.gguf',
+        port: cfg.embedding?.managedProcess?.port ?? 8081,
+        ctxSize: cfg.embedding?.managedProcess?.ctxSize ?? 2048,
+        gpuLayers: cfg.embedding?.managedProcess?.gpuLayers ?? 99,
+        threads: cfg.embedding?.managedProcess?.threads ?? 8,
+        pooling: cfg.embedding?.managedProcess?.pooling ?? 'last',
+        idleTimeoutMs: cfg.embedding?.managedProcess?.idleTimeoutMs ?? 0,
+        startupTimeoutMs: cfg.embedding?.managedProcess?.startupTimeoutMs ?? 60_000,
+      },
     },
     memory: {
       enabled: cfg.memory?.enabled ?? true,

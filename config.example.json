@@ -30,7 +30,19 @@
     "baseUrl": "http://127.0.0.1:11434/v1",
     "apiKey": "",
     "model": "bge-small-zh-v1.5",
-    "timeoutMs": 3000
+    "timeoutMs": 3000,
+    "managedProcess": {
+      "enabled": false,
+      "executablePath": "F:\\llm\\bin\\llama-server.exe",
+      "modelPath": "F:\\llm\\models\\qwen3-embedding-0.6b\\Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "port": 8081,
+      "ctxSize": 2048,
+      "gpuLayers": 99,
+      "threads": 8,
+      "pooling": "last",
+      "idleTimeoutMs": 0,
+      "startupTimeoutMs": 60000
+    }
   },
   "memory": {
     "enabled": true,

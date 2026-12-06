@@ -18,7 +18,7 @@ import { OwnerInteractions } from './input/owner-interactions.js';
 import { GlobalScheduler } from './scheduler/global.js';
 import { OutputDispatcher } from './output/dispatcher.js';
 import { GroupReplyService } from './output/replies.js';
-import { createHttpEmbeddingClient, type EmbeddingClient } from './media/embedding.js';
+import { createEmbeddingClient, type EmbeddingClient } from './media/embedding.js';
 import type { ChatCompletionClient } from './media/local-vlm.js';
 import { enrichMessage, type MediaProviders } from './media/pipeline.js';
 import { GroupAttentionCoordinator } from './group/coordinator.js';
@@ -163,6 +163,7 @@ export async function startApplication(
   const lifetime = new AbortController();
   const signal = shutdown ? AbortSignal.any([shutdown, lifetime.signal]) : lifetime.signal;
   let scheduler: GlobalScheduler | undefined;
+  let embeddingClient: EmbeddingClient | undefined;
   try {
     signal.throwIfAborted();
     replies.server.listen({port: overrides.replyListenPort ?? config.port, host: '127.0.0.1', signal});
@@ -195,8 +196,8 @@ export async function startApplication(
       fetchMedia: platform.fetchMedia?.bind(platform),
       providers: overrides.mediaProviders,
     }, turnSignal);
-    const embeddingClient = overrides.embeddingClient ??
-      (config.embedding.enabled ? createHttpEmbeddingClient(config.embedding) : undefined);
+    embeddingClient = overrides.embeddingClient ?? createEmbeddingClient(config.embedding);
+    embeddingClient?.warmup?.();
     const queue = scheduler = new GlobalScheduler(
       config.queueLimit,
       message => runChat(coordinator!.prepareForRun(message), agent, output, policies[message.audience], enrich, signal),
@@ -244,6 +245,9 @@ export async function startApplication(
   } finally {
     lifetime.abort();
     await coordinator?.dispose();
+    if (!overrides.embeddingClient) {
+      await embeddingClient?.dispose?.();
+    }
     scheduler?.setAvailable(false);
     controls.clear();
     replies.close();

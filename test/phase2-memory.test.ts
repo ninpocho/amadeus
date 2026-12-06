@@ -17,7 +17,7 @@ import {
   JsonGroupMemoryStore,
   prepareMemoryVector,
 } from '../src/group/memory-store.js';
-import type { EmbeddingClient } from '../src/media/embedding.js';
+import { createHttpEmbeddingClient, ManagedEmbeddingClient, type EmbeddingClient } from '../src/media/embedding.js';
 import {
   createHttpChatCompletionClient,
   ManagedLlamaServer,
@@ -243,6 +243,72 @@ describe('Local VLM HTTP client & ManagedLlamaServer', () => {
     // Wait past 40ms idleTimeoutMs -> child process terminates automatically to release VRAM
     await waitUntil(() => kills === 1);
     await server.dispose();
+  });
+
+  it('warms up managed embedding llama-server with --embedding --pooling last and keeps resident until dispose', async () => {
+    let healthy = false;
+    let kills = 0;
+    let capturedArgs: readonly string[] = [];
+    let exitListener: ((code: number | null) => void) | undefined;
+    const fakeProc: ManagedProcessLike = {
+      get killed() { return kills > 0; },
+      get exitCode() { return kills > 0 ? 0 : null; },
+      kill() {
+        kills++;
+        healthy = false;
+        exitListener?.(0);
+        return true;
+      },
+      once(event, listener) {
+        if (event === 'exit') exitListener = listener as (code: number | null) => void;
+      },
+    };
+
+    const httpClient = createHttpEmbeddingClient(
+      {baseUrl: 'http://127.0.0.1:8081/v1', apiKey: '', model: 'Qwen3-Embedding-0.6B', timeoutMs: 5000},
+      async () => new Response(JSON.stringify({data: [{index: 0, embedding: [1, 0, 0]}]}), {status: 200}),
+    );
+
+    const managed = new ManagedEmbeddingClient(
+      {
+        enabled: true,
+        executablePath: 'F:\\llm\\bin\\llama-server.exe',
+        modelPath: 'F:\\llm\\models\\qwen3-embedding-0.6b\\Qwen3-Embedding-0.6B-Q8_0.gguf',
+        port: 8081,
+        ctxSize: 2048,
+        gpuLayers: 99,
+        threads: 8,
+        pooling: 'last',
+        idleTimeoutMs: 0,
+        startupTimeoutMs: 2000,
+      },
+      httpClient,
+      {
+        exists: () => true,
+        pollIntervalMs: 10,
+        fetchImpl: async () => new Response(JSON.stringify({status: healthy ? 'ok' : 'loading'}), {status: healthy ? 200 : 503}),
+        spawnProcess: (_cmd, args) => {
+          capturedArgs = args;
+          setTimeout(() => { healthy = true; }, 15);
+          return fakeProc;
+        },
+      },
+    );
+
+    managed.warmup();
+    await waitUntil(() => healthy);
+    assert.ok(capturedArgs.includes('--embedding'));
+    assert.ok(capturedArgs.includes('--pooling'));
+    assert.ok(capturedArgs.includes('last'));
+    assert.equal(capturedArgs.includes('--jinja'), false);
+
+    const vecs = await managed.embed(['hello'], AbortSignal.timeout(2000));
+    assert.equal(vecs.length, 1);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(kills, 0); // idleTimeoutMs=0 stays resident while bridge runs
+
+    await managed.dispose();
+    assert.equal(kills, 1);
   });
 });
 
