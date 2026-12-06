@@ -48,6 +48,8 @@ export interface PlatformMessage {
   ttlMs?: number;
   formattedGroupContext?: boolean;
   promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest';
+  memoryContext?: string;
+  memberRoster?: string;
   batchMessageIds?: string[];
   batchPassiveSeqs?: number[];
   softWakeChargeIds?: string[];
@@ -75,6 +77,8 @@ export interface ChatMessage {
   ttlMs?: number;
   formattedGroupContext?: boolean;
   promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest';
+  memoryContext?: string;
+  memberRoster?: string;
   batchMessageIds?: string[];
   batchPassiveSeqs?: number[];
   softWakeChargeIds?: string[];

@@ -19,6 +19,7 @@ import { GlobalScheduler } from './scheduler/global.js';
 import { OutputDispatcher } from './output/dispatcher.js';
 import { GroupReplyService } from './output/replies.js';
 import { createHttpEmbeddingClient, type EmbeddingClient } from './media/embedding.js';
+import type { ChatCompletionClient } from './media/local-vlm.js';
 import { enrichMessage, type MediaProviders } from './media/pipeline.js';
 import { GroupAttentionCoordinator } from './group/coordinator.js';
 import type {
@@ -105,6 +106,7 @@ export interface ApplicationOverrides {
   platform?: PlatformPort;
   mediaProviders?: MediaProviders;
   embeddingClient?: EmbeddingClient;
+  chatClient?: ChatCompletionClient;
   now?: () => number;
   dshAddress?: string;
   dshToken?: string;
@@ -175,7 +177,7 @@ export async function startApplication(
     });
     const secrets = [
       token ?? '', config.dsh.authToken ?? '', config.snow.accessToken, config.snow.wsToken,
-      config.snowStartup.webUiPassword, config.embedding.apiKey,
+      config.snowStartup.webUiPassword, config.embedding.apiKey, config.coldPath.apiKey,
     ];
     const agent = overrides.createAgent
       ? await overrides.createAgent({config, paths, controls, readPersona, secrets, address: address ?? '', token: token ?? ''})
@@ -211,6 +213,9 @@ export async function startApplication(
       hasPendingOwner: () => queue.hasPendingOwner(),
       onOwnerControlMessage: text => controls.consume(text),
       embeddingClient,
+      chatClient: overrides.chatClient,
+      secrets,
+      sensitivePaths,
       now: overrides.now,
     });
     let dsh: DshStatus = {connected: false, recovery: 'idle'};

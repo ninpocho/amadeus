@@ -68,6 +68,38 @@ const embeddingSchema = z.object({
   model: z.string().trim().min(1).default('bge-small-zh-v1.5'),
   timeoutMs: z.number().int().positive().max(30_000).default(3_000),
 }).optional();
+const memorySchema = z.object({
+  enabled: z.boolean().default(true),
+  vectorDim: z.number().int().min(64).max(4096).default(512),
+  maxMemoriesPerGroup: z.number().int().min(50).max(5_000).default(1_000),
+  topK: z.number().int().min(1).max(10).default(3),
+  minScore: z.number().min(0.1).max(0.95).default(0.35),
+  memberLazyMinMessages: z.number().int().min(1).max(100).default(5),
+  maxRosterMembers: z.number().int().min(1).max(10).default(4),
+}).optional();
+const managedLlamaSchema = z.object({
+  enabled: z.boolean().default(false),
+  executablePath: z.string().trim().min(1).default('F:\\llm\\bin\\llama-server.exe'),
+  modelPath: z.string().trim().min(1).default('F:\\llm\\models\\qwen3-vl-8b\\Qwen3VL-8B-Instruct-Q4_K_M.gguf'),
+  mmprojPath: z.string().trim().default('F:\\llm\\models\\qwen3-vl-8b\\mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf'),
+  port: z.number().int().min(1).max(65535).default(8080),
+  ctxSize: z.number().int().min(1024).max(32768).default(4096),
+  gpuLayers: z.number().int().min(0).max(200).default(99),
+  threads: z.number().int().min(1).max(64).default(8),
+  idleTimeoutMs: z.number().int().min(10_000).max(3_600_000).default(240_000),
+  startupTimeoutMs: z.number().int().min(5_000).max(300_000).default(90_000),
+}).optional();
+const coldPathSchema = z.object({
+  enabled: z.boolean().default(false),
+  baseUrl: z.string().trim().min(1).default('http://127.0.0.1:8080/v1'),
+  apiKey: z.string().default(''),
+  model: z.string().trim().min(1).default('qwen3-vl-8b'),
+  timeoutMs: z.number().int().positive().max(120_000).default(30_000),
+  minBatchMessages: z.number().int().min(4).max(100).default(16),
+  maxBatchMessages: z.number().int().min(8).max(200).default(40),
+  flushIntervalMs: z.number().int().min(60_000).max(86_400_000).default(900_000),
+  managedProcess: managedLlamaSchema,
+}).optional();
 const chattingModeSchema = z.enum(['mentionOnly', 'restrained', 'natural', 'lively']);
 export type ChattingMode = z.infer<typeof chattingModeSchema>;
 const quietHoursSchema = z.object({
@@ -106,6 +138,8 @@ const configSchema = z.object({
   }).optional(),
   media: mediaSchema,
   embedding: embeddingSchema,
+  memory: memorySchema,
+  coldPath: coldPathSchema,
   chatting: chattingSchema,
 });
 
@@ -136,6 +170,13 @@ export async function loadConfig(paths = resolveAppPaths()) {
     const parsedUrl = URL.parse(embeddingUrl);
     if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol)) {
       throw new OperationError('validate_embedding_url', 'invalid_config');
+    }
+  }
+  const coldPathUrl = cfg.coldPath?.baseUrl ?? 'http://127.0.0.1:8080/v1';
+  if (cfg.coldPath?.enabled) {
+    const parsedColdUrl = URL.parse(coldPathUrl);
+    if (!parsedColdUrl || !['http:', 'https:'].includes(parsedColdUrl.protocol)) {
+      throw new OperationError('validate_cold_path_url', 'invalid_config');
     }
   }
   return {
@@ -169,6 +210,37 @@ export async function loadConfig(paths = resolveAppPaths()) {
       apiKey: cfg.embedding?.apiKey ?? '',
       model: cfg.embedding?.model ?? 'bge-small-zh-v1.5',
       timeoutMs: cfg.embedding?.timeoutMs ?? 3_000,
+    },
+    memory: {
+      enabled: cfg.memory?.enabled ?? true,
+      vectorDim: cfg.memory?.vectorDim ?? 512,
+      maxMemoriesPerGroup: cfg.memory?.maxMemoriesPerGroup ?? 1_000,
+      topK: cfg.memory?.topK ?? 3,
+      minScore: cfg.memory?.minScore ?? 0.35,
+      memberLazyMinMessages: cfg.memory?.memberLazyMinMessages ?? 5,
+      maxRosterMembers: cfg.memory?.maxRosterMembers ?? 4,
+    },
+    coldPath: {
+      enabled: cfg.coldPath?.enabled ?? false,
+      baseUrl: coldPathUrl,
+      apiKey: cfg.coldPath?.apiKey ?? '',
+      model: cfg.coldPath?.model ?? 'qwen3-vl-8b',
+      timeoutMs: cfg.coldPath?.timeoutMs ?? 30_000,
+      minBatchMessages: cfg.coldPath?.minBatchMessages ?? 16,
+      maxBatchMessages: cfg.coldPath?.maxBatchMessages ?? 40,
+      flushIntervalMs: cfg.coldPath?.flushIntervalMs ?? 900_000,
+      managedProcess: {
+        enabled: cfg.coldPath?.managedProcess?.enabled ?? false,
+        executablePath: cfg.coldPath?.managedProcess?.executablePath ?? 'F:\\llm\\bin\\llama-server.exe',
+        modelPath: cfg.coldPath?.managedProcess?.modelPath ?? 'F:\\llm\\models\\qwen3-vl-8b\\Qwen3VL-8B-Instruct-Q4_K_M.gguf',
+        mmprojPath: cfg.coldPath?.managedProcess?.mmprojPath ?? 'F:\\llm\\models\\qwen3-vl-8b\\mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf',
+        port: cfg.coldPath?.managedProcess?.port ?? 8080,
+        ctxSize: cfg.coldPath?.managedProcess?.ctxSize ?? 4096,
+        gpuLayers: cfg.coldPath?.managedProcess?.gpuLayers ?? 99,
+        threads: cfg.coldPath?.managedProcess?.threads ?? 8,
+        idleTimeoutMs: cfg.coldPath?.managedProcess?.idleTimeoutMs ?? 240_000,
+        startupTimeoutMs: cfg.coldPath?.managedProcess?.startupTimeoutMs ?? 90_000,
+      },
     },
     chatting: {
       passiveListen: cfg.chatting?.passiveListen ?? true,

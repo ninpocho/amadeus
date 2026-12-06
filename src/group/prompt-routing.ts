@@ -2,6 +2,8 @@ import type { ChatMessage, MessagePart } from '../core/contracts.js';
 import type { PromptRoute } from './features.js';
 
 export const GROUP_CONTEXT_HEADER = '【最近群聊前情】\n';
+export const MEMORY_CONTEXT_HEADER = '【相关群聊记忆】\n';
+export const MEMBER_ROSTER_HEADER = '【在场群友印象】\n';
 export const ROUTE_HINT_HEADER = '【回复语气参考】';
 
 const ROUTE_HINTS: Readonly<Record<Exclude<PromptRoute, 'direct'>, string>> = {
@@ -18,12 +20,18 @@ export function routeHintFor(route: PromptRoute): string | undefined {
 
 export function applyGroupRoutingContext(
   message: ChatMessage,
-  options: {recentContext?: string; route?: PromptRoute} = {},
+  options: {recentContext?: string; memoryContext?: string; memberRoster?: string; route?: PromptRoute} = {},
 ): ChatMessage {
   if (message.audience !== 'group') return message;
   const sections: string[] = [];
   if (options.recentContext?.trim()) {
     sections.push(`${GROUP_CONTEXT_HEADER}${options.recentContext.trim()}`);
+  }
+  if (options.memoryContext?.trim()) {
+    sections.push(`${MEMORY_CONTEXT_HEADER}${options.memoryContext.trim()}`);
+  }
+  if (options.memberRoster?.trim()) {
+    sections.push(`${MEMBER_ROSTER_HEADER}${options.memberRoster.trim()}`);
   }
   const routeHint = options.route ? routeHintFor(options.route) : undefined;
   if (routeHint) {
