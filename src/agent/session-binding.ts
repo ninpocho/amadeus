@@ -70,12 +70,21 @@ export class SessionBinding {
     }
     const sessionId = await this.client.createSession(this.config.cwd, preset, signal);
     await saveSessionPersona(sessionId, preset, persona, signal, this.stateDir);
-    await this.client.confirmSession(sessionId, signal);
     await this.sessions.set(
       conversationId,
       {id: sessionId, preset, personaRevision: revision, ...(currentDayKey ? {dayKey: currentDayKey} : {})},
       signal,
     );
+    try {
+      await this.client.confirmSession(sessionId, signal);
+    } catch (error) {
+      const rollbackSignal = AbortSignal.timeout(2_000);
+      await (previous
+        ? this.sessions.set(conversationId, previous, rollbackSignal)
+        : this.sessions.remove(conversationId, rollbackSignal)
+      ).catch(() => {});
+      throw error;
+    }
     signal.throwIfAborted();
     if (previous) this.events.forget(previous.id);
     this.events.follow(sessionId);

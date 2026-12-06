@@ -7,7 +7,9 @@ export interface PassiveEntry {
   displayName: string;
   isSelf: boolean;
   messageId?: string;
+  ownerSummary?: string;
   replySummary?: string;
+  mentionSummary?: string;
   text: string;
   hasMedia: boolean;
   timestamp: number;
@@ -88,7 +90,9 @@ export class PassiveGroupBuffer {
       displayName: sanitizeDisplay(message.senderName || '') || '群友',
       isSelf: false,
       ...(message.messageId ? {messageId: message.messageId} : {}),
+      ...(message.senderIsOwner ? {ownerSummary: ' (主人)'} : {}),
       ...(formatReplySummary(message.replyTo) ? {replySummary: formatReplySummary(message.replyTo)} : {}),
+      ...(message.mentioned ? {mentionSummary: ' @我'} : {}),
       text: combined,
       hasMedia: mediaText.length > 0,
       timestamp,
@@ -141,7 +145,7 @@ export class PassiveGroupBuffer {
       const entry = entries[i]!;
       if (excludedSeqs?.has(entry.seq)) continue;
       if (entry.messageId && excluded?.has(entry.messageId)) continue;
-      const line = `- ${entry.displayName}${entry.replySummary ?? ''}：${entry.text}`;
+      const line = `- ${entry.displayName}${entry.ownerSummary ?? ''}${entry.replySummary ?? ''}${entry.mentionSummary ?? ''}：${entry.text}`;
       if (picked.length > 0 && used + line.length + 1 > maxChars) break;
       picked.unshift(line.length > maxChars ? line.slice(0, maxChars - 1).toWellFormed() + '…' : line);
       used += line.length + 1;

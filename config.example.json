@@ -35,6 +35,7 @@
   "chatting": {
     "passiveListen": true,
     "mode": "mentionOnly",
+    "markOwnerInGroup": false,
     "aliases": [],
     "interestPrototypes": [],
     "quietHours": {

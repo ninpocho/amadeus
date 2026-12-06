@@ -80,7 +80,10 @@ export class GroupAttentionCoordinator {
 
   handlePlatformMessage(input: PlatformMessage): void {
     if (this.disposed) return;
-    const classified = classifyPlatformMessage(input, this.deps.config, this.deps.config.chatting.aliases);
+    const classified = classifyPlatformMessage(input, this.deps.config, {
+      aliases: this.deps.config.chatting.aliases,
+      markOwnerInGroup: this.deps.config.chatting.markOwnerInGroup,
+    });
     if (!classified) return;
 
     if (classified.kind === 'owner') {

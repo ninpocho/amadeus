@@ -40,12 +40,20 @@ export type InboundClassification =
   | {kind: 'owner'; message: ChatMessage}
   | {kind: 'group'; message: ChatMessage; direct: boolean; calledName: boolean};
 
+export interface ClassifyOptions {
+  aliases?: readonly string[];
+  markOwnerInGroup?: boolean;
+}
+
 export function classifyPlatformMessage(
   input: PlatformMessage,
   policy: Pick<Config, 'owner' | 'ownerAllowed' | 'blockedUsers' | 'groupAllowed'>,
-  aliases: readonly string[] = [],
+  optionsOrAliases: readonly string[] | ClassifyOptions = [],
 ): InboundClassification | undefined {
   if (input.senderId === input.selfId || policy.blockedUsers.has(input.senderId)) return undefined;
+  const isAliasArray = Array.isArray(optionsOrAliases);
+  const aliases = isAliasArray ? optionsOrAliases : (optionsOrAliases as ClassifyOptions).aliases ?? [];
+  const markOwnerInGroup = isAliasArray ? false : Boolean((optionsOrAliases as ClassifyOptions).markOwnerInGroup);
   const parts = normalizeParts(input);
   const meta = commonMeta(input, policy.blockedUsers);
   if (input.conversation.kind === 'private') {
@@ -63,6 +71,7 @@ export function classifyPlatformMessage(
     };
   }
   if (!policy.groupAllowed(input.conversation.peerId)) return undefined;
+  const senderIsOwner = markOwnerInGroup && policy.ownerAllowed && input.senderId === policy.owner;
   const calledName = matchesAlias(input.text, aliases);
   const direct = input.mentioned || input.quoteTargetIsSelf === true || calledName;
   const fallbackText = input.mentioned
@@ -81,6 +90,7 @@ export function classifyPlatformMessage(
       conversationId: input.conversationId,
       audience: 'group',
       ...meta,
+      ...(senderIsOwner ? {senderIsOwner: true} : {}),
       parts: groupParts,
       text: input.text || fallbackText,
     },

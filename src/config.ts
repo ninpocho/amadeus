@@ -77,6 +77,7 @@ const quietHoursSchema = z.object({
 const chattingSchema = z.object({
   passiveListen: z.boolean().default(true),
   mode: chattingModeSchema.default('mentionOnly'),
+  markOwnerInGroup: z.boolean().default(false),
   aliases: z.array(z.string().trim().min(1)).max(32).default([]),
   interestPrototypes: z.array(z.string().trim().min(1)).max(64).default([]),
   questionPrototypes: z.array(z.string().trim().min(1)).max(64).optional(),
@@ -172,6 +173,7 @@ export async function loadConfig(paths = resolveAppPaths()) {
     chatting: {
       passiveListen: cfg.chatting?.passiveListen ?? true,
       mode: cfg.chatting?.mode ?? 'mentionOnly',
+      markOwnerInGroup: cfg.chatting?.markOwnerInGroup ?? false,
       aliases: cfg.chatting?.aliases ?? [],
       interestPrototypes: cfg.chatting?.interestPrototypes ?? [],
       questionPrototypes: cfg.chatting?.questionPrototypes,

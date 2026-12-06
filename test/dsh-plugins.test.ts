@@ -8,8 +8,9 @@ import * as groupGuard from '../dsh/guard.mjs';
 import type { DshRoute, DshSession } from '../dsh/host-types.mjs';
 import * as sessionPlugin from '../dsh/session.mjs';
 import { registerSettings } from '../dsh/settings-api.mjs';
+import { SessionBinding } from '../src/agent/session-binding.js';
 import { createSessionRegistry } from '../src/agent/session-registry.js';
-import { loadConfig, resolveAppPaths } from '../src/config.js';
+import { groupPreset, loadConfig, resolveAppPaths } from '../src/config.js';
 import { personaRevision, saveSessionPersona } from '../src/persona/storage.js';
 
 const tempDirs: string[] = [];
@@ -108,6 +109,112 @@ describe('amadeus-session plugin route and systemPrompt', () => {
       rejectRequest = true;
       const denied = await fetch(baseUrl, {method: 'POST', headers: {'x-amadeus-session': 'sess-owner'}});
       assert.equal(denied.status, 403);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
+  it('persists new and rolled-over sessions before /amadeus/session confirmation and rolls back on failure', async () => {
+    const home = await makeTempDir();
+    const paths = resolveAppPaths(home, path.join(home, 'pkg'));
+    await mkdir(paths.dataDir, {recursive: true});
+    await writeFile(paths.configFile, JSON.stringify({ownerQQ: '10001', allow: {groups: ['20001']}}));
+    const config = await loadConfig(paths);
+    const registry = await createSessionRegistry(config, paths.stateDir);
+
+    let clock = new Date(2026, 11, 5, 23, 55, 0).getTime();
+    let seq = 1;
+    let route!: DshRoute;
+    const activeSessions = new Map<string, DshSession>();
+    let rejectNext = false;
+
+    sessionPlugin.apply(
+      {
+        webServer: {
+          getOrigin: () => 'http://127.0.0.1:8080',
+          register(r) { route = r; return () => {}; },
+        },
+        connection: {
+          admit: () => ({peer: {principal: {kind: 'owner'}}}),
+          requestRejection: () => (rejectNext ? 403 : undefined),
+          authenticatedUrl: origin => origin,
+        },
+        sessions: {get: id => activeSessions.get(id)},
+        sessionController: {
+          async resolveAgent() { return {error: {code: 'session/not-found'}}; },
+        },
+        permissionPresets: {set() {}},
+        systemPrompt: {section() { return () => {}; }},
+        effect(register) { register(); },
+      },
+      {paths},
+    );
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (req.url === route.path) void route.handler(req, res);
+      else res.writeHead(404).end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}/amadeus/session`;
+
+    const binding = new SessionBinding(
+      {
+        async confirmSession(id, signal) {
+          const response = await fetch(baseUrl, {method: 'POST', signal, headers: {'x-amadeus-session': id}});
+          if (!response.ok) throw new Error(`confirm failed: ${response.status}`);
+        },
+        async createSession(_cwd, preset) {
+          const id = `sess-live-${seq++}`;
+          activeSessions.set(id, {id, header: {agentPreset: preset}});
+          return id;
+        },
+        async readSessionEvents(sessionId) {
+          return {
+            type: 'session/snapshot',
+            sessionId,
+            records: [{
+              type: 'user/message',
+              data: {
+                source: {kind: 'user'},
+                content: [{type: 'text', text: `请用 qq_send_message 回复，凭据为 ama_${'0'.repeat(48)}\n群消息：昨晚讨论的本地向量库`}],
+              },
+            }],
+          };
+        },
+      },
+      {follow() {}, forget() {}},
+      config,
+      registry,
+      [],
+      async () => ({base: '测试人格', owner: '私聊', groups: {}}),
+      paths.stateDir,
+      [],
+      () => clock,
+    );
+
+    const signal = AbortSignal.timeout(5000);
+    try {
+      // First-time bind must pass real /amadeus/session (no 409)
+      const day1 = await binding.bind('group:20001', signal);
+      assert.equal(day1.sessionId, 'sess-live-1');
+      assert.equal(registry.get('group:20001')?.preset, groupPreset);
+
+      // Cross midnight: transient confirmation rejection rolls registry back so retry keeps handoff
+      clock = new Date(2026, 11, 6, 0, 5, 0).getTime();
+      rejectNext = true;
+      await assert.rejects(() => binding.bind('group:20001', signal), /403/);
+      assert.equal(registry.get('group:20001')?.id, 'sess-live-1');
+      assert.equal(registry.get('group:20001')?.dayKey, '2026-12-05');
+
+      // Retry succeeds (200 OK) with preserved handoff summary
+      rejectNext = false;
+      const day2 = await binding.bind('group:20001', signal);
+      assert.equal(day2.sessionId, 'sess-live-3');
+      assert.ok(day2.handoff?.includes('昨晚讨论的本地向量库'));
+      assert.equal(registry.get('group:20001')?.dayKey, '2026-12-06');
     } finally {
       server.close();
       server.closeAllConnections();
