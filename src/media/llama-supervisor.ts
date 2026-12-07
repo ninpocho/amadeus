@@ -42,7 +42,6 @@ async function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
       signal.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     const onAbort = () => {
       clearTimeout(timer);
       reject(signal.reason ?? new Error('Aborted'));
@@ -169,6 +168,7 @@ export class LlamaServerSupervisor {
       }
       const proc = this.spawnProcess(this.cfg.executablePath, this.buildArgs(), path.dirname(this.cfg.executablePath));
       this.child = proc;
+      const waitAbort = new AbortController();
       let spawnError: Error | undefined;
       proc.once('error', error => {
         spawnError = error;
@@ -176,18 +176,18 @@ export class LlamaServerSupervisor {
           this.child = undefined;
           this.clearIdleTimer();
         }
+        waitAbort.abort();
       });
       proc.once('exit', () => {
         if (this.child === proc) {
           this.child = undefined;
           this.clearIdleTimer();
         }
+        waitAbort.abort();
       });
       logEvent('info', 'managed_llama_started', 'start_managed_llama');
 
-      const deadline = this.now() + this.cfg.startupTimeoutMs;
-      while (this.now() < deadline) {
-        signal.throwIfAborted();
+      const checkChildFailed = () => {
         if (spawnError) {
           logFailure('warn', 'managed_llama_spawn_failed', 'start_managed_llama', spawnError);
           throw new OperationError('start_managed_llama', failureReason(spawnError, 'host_error'), {cause: spawnError});
@@ -195,10 +195,21 @@ export class LlamaServerSupervisor {
         if (proc.exitCode !== null) {
           throw new OperationError('start_managed_llama', 'host_error');
         }
+      };
+
+      const deadline = this.now() + this.cfg.startupTimeoutMs;
+      while (true) {
+        signal.throwIfAborted();
+        checkChildFailed();
+        if (this.now() >= deadline) break;
         if (await this.isHealthy(signal)) {
           return;
         }
-        await delayWithAbort(this.pollIntervalMs, signal);
+        try {
+          await delayWithAbort(this.pollIntervalMs, AbortSignal.any([signal, waitAbort.signal]));
+        } catch (error) {
+          if (signal.aborted) throw error;
+        }
       }
       this.stopManagedChild('dispose');
       throw new OperationError('start_managed_llama', 'timeout');
