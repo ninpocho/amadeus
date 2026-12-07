@@ -28,7 +28,7 @@ export class GroupReplyService {
     const urlToken = URL.parse(config.snow.wsUrl)?.searchParams.get('access_token');
     this.secrets = [
       config.snow.accessToken, config.snow.wsToken, urlToken ?? '', config.dsh.authToken ?? '',
-      config.snowStartup.webUiPassword, config.embedding.apiKey, dshToken,
+      config.snowStartup.webUiPassword, config.embedding.apiKey, config.coldPath.apiKey, dshToken,
     ];
     this.server = createServer({requestTimeout: 15000}, (request, response) => {
       void this.handle(request, response);

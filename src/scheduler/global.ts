@@ -117,6 +117,8 @@ export function coalesceGroupMessages(messages: readonly ChatMessage[]): ChatMes
     ...(messages.some(m => m.quoteTargetIsOther) ? {quoteTargetIsOther: true} : {}),
     ...(ttlMs !== undefined ? {ttlMs} : {}),
     ...(promptRoute ? {promptRoute} : {}),
+    ...(latest.memoryContext ? {memoryContext: latest.memoryContext} : {}),
+    ...(latest.memberRoster ? {memberRoster: latest.memberRoster} : {}),
     ...(batchMessageIds.length ? {batchMessageIds} : {}),
     ...(batchPassiveSeqs.length ? {batchPassiveSeqs} : {}),
     ...(softWakeChargeIds.length ? {softWakeChargeIds} : {}),

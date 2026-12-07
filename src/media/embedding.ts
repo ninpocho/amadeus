@@ -1,11 +1,15 @@
 import type { Config } from '../config.js';
 import { httpFailure, OperationError } from '../failure.js';
 import { isRecord } from '../record.js';
+import { LlamaServerSupervisor, type ManagedLlamaDeps } from './llama-supervisor.js';
 
 export type EmbeddingConfig = Config['embedding'];
+export type ManagedEmbeddingConfig = EmbeddingConfig['managedProcess'];
 
 export interface EmbeddingClient {
   embed(texts: readonly string[], signal: AbortSignal): Promise<number[][]>;
+  warmup?(): void;
+  dispose?(): Promise<void>;
 }
 
 /** Normalize an OpenAI-compatible base URL into its /embeddings endpoint URL. */
@@ -123,6 +127,50 @@ export function createHttpEmbeddingClient(
       return ordered;
     },
   };
+}
+
+/**
+ * Managed embedding client wrapping `LlamaServerSupervisor` with `--embedding --pooling <mode>`.
+ * Warmed up at bridge start (reusing any external instance) and terminated cleanly on `dispose()`.
+ */
+export class ManagedEmbeddingClient implements EmbeddingClient {
+  private readonly supervisor: LlamaServerSupervisor;
+
+  constructor(
+    managed: ManagedEmbeddingConfig,
+    private readonly inner: EmbeddingClient,
+    deps: ManagedLlamaDeps = {},
+  ) {
+    this.supervisor = new LlamaServerSupervisor({...managed, embedding: true}, deps);
+  }
+
+  warmup(): void {
+    this.supervisor.warmup();
+  }
+
+  embed(texts: readonly string[], signal: AbortSignal): Promise<number[][]> {
+    if (texts.length === 0) return Promise.resolve([]);
+    return this.supervisor.withServer(() => this.inner.embed(texts, signal), signal);
+  }
+
+  async dispose(): Promise<void> {
+    await this.supervisor.dispose();
+    await this.inner.dispose?.();
+  }
+}
+
+export function createEmbeddingClient(config: EmbeddingConfig): EmbeddingClient | undefined {
+  if (!config.enabled) return undefined;
+  const effectiveBaseUrl = config.managedProcess.enabled
+    ? `http://127.0.0.1:${config.managedProcess.port}/v1`
+    : config.baseUrl;
+  const httpClient = createHttpEmbeddingClient({
+    ...config,
+    baseUrl: effectiveBaseUrl,
+  });
+  return config.managedProcess.enabled
+    ? new ManagedEmbeddingClient(config.managedProcess, httpClient)
+    : httpClient;
 }
 
 /** Lazy in-memory cache of prototype embeddings keyed by exact prototype text array. */

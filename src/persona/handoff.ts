@@ -1,6 +1,11 @@
 import type { SessionFrame } from '../agent/events.js';
 import type { AgentContentPart } from '../core/contracts.js';
-import { GROUP_CONTEXT_HEADER, ROUTE_HINT_HEADER } from '../group/prompt-routing.js';
+import {
+  GROUP_CONTEXT_HEADER,
+  MEMBER_ROSTER_HEADER,
+  MEMORY_CONTEXT_HEADER,
+  ROUTE_HINT_HEADER,
+} from '../group/prompt-routing.js';
 import { ENRICHMENT_HEADER } from '../media/pipeline.js';
 import { isRecord } from '../record.js';
 import { containsSensitiveText } from '../sensitive.js';
@@ -18,7 +23,9 @@ function contentText(value: unknown): string {
 function stripRoutingHeader(text: string): string {
   let body = text.trimStart();
   while (true) {
-    if (body.startsWith(GROUP_CONTEXT_HEADER.trimEnd())) {
+    if (body.startsWith(GROUP_CONTEXT_HEADER.trimEnd()) ||
+        body.startsWith(MEMORY_CONTEXT_HEADER.trimEnd()) ||
+        body.startsWith(MEMBER_ROSTER_HEADER.trimEnd())) {
       const sep = body.indexOf('\n\n');
       if (sep < 0) return '';
       body = body.slice(sep + 2).trimStart();

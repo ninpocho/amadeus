@@ -7,6 +7,7 @@ import {
   PrototypeVectorCache,
   type EmbeddingClient,
 } from '../media/embedding.js';
+import type { ChatCompletionClient } from '../media/local-vlm.js';
 import { GroupBatcher, type FlushedBatch } from './batcher.js';
 import {
   DEFAULT_QUESTION_PROTOTYPES,
@@ -20,21 +21,26 @@ import {
   isQuietHours,
   isSpamOrCommand,
 } from './guards.js';
+import { GroupMemoryService, type WakeMemoryContext } from './memory-service.js';
 import {
   GroupOcoController,
   resolveEffectiveMode,
   type WakeChargeToken,
 } from './oco.js';
-import { PassiveGroupBuffer } from './passive-buffer.js';
+import { PassiveGroupBuffer, type PassiveEntry } from './passive-buffer.js';
 import { applyGroupRoutingContext } from './prompt-routing.js';
 
 export interface CoordinatorDeps {
-  config: Pick<Config, 'owner' | 'ownerAllowed' | 'blockedUsers' | 'groupAllowed' | 'chatting' | 'embedding'>;
+  config: Pick<Config, 'owner' | 'ownerAllowed' | 'blockedUsers' | 'groupAllowed' | 'chatting' | 'embedding' | 'memory' | 'coldPath'>;
   stateDir: string;
   enqueue: (message: ChatMessage) => void;
   hasPendingOwner: () => boolean;
   onOwnerControlMessage?: (text: string) => boolean;
   embeddingClient?: EmbeddingClient;
+  chatClient?: ChatCompletionClient;
+  memoryService?: GroupMemoryService;
+  secrets?: readonly string[];
+  sensitivePaths?: readonly string[];
   now?: () => number;
 }
 
@@ -52,6 +58,7 @@ export class GroupAttentionCoordinator {
   private readonly interestCache?: PrototypeVectorCache;
   private readonly questionCache?: PrototypeVectorCache;
   private readonly embeddingClient?: EmbeddingClient;
+  readonly memoryService?: GroupMemoryService;
   private readonly groupEmas = new Map<string, number[]>();
   private readonly pendingCharges = new Map<string, WakeChargeToken>();
   private readonly lastBotInterlocutors = new Map<string, Set<string>>();
@@ -76,6 +83,20 @@ export class GroupAttentionCoordinator {
       this.interestCache = new PrototypeVectorCache(this.embeddingClient);
       this.questionCache = new PrototypeVectorCache(this.embeddingClient);
     }
+    if (deps.memoryService) {
+      this.memoryService = deps.memoryService;
+    } else if (deps.config.memory.enabled || deps.config.coldPath.enabled) {
+      this.memoryService = new GroupMemoryService({
+        config: deps.config,
+        stateDir: deps.stateDir,
+        embeddingClient: this.embeddingClient,
+        chatClient: deps.chatClient,
+        hasPendingOwner: deps.hasPendingOwner,
+        secrets: deps.secrets,
+        sensitivePaths: deps.sensitivePaths,
+        now: this.now,
+      });
+    }
   }
 
   handlePlatformMessage(input: PlatformMessage): void {
@@ -95,6 +116,7 @@ export class GroupAttentionCoordinator {
     const {message, direct, calledName} = classified;
     if (!this.deps.config.chatting.passiveListen) {
       if (direct) {
+        void this.memoryService?.observeMessage(message, direct);
         this.deps.enqueue({
           ...message,
           ttlMs: this.deps.config.chatting.groupTtlMs,
@@ -103,6 +125,7 @@ export class GroupAttentionCoordinator {
       }
       return;
     }
+    void this.memoryService?.observeMessage(message, direct);
 
     const recorded = this.passiveBuffer.recordMessage(message);
     const taggedMessage = recorded ? {...message, batchPassiveSeqs: [recorded.seq]} : message;
@@ -164,6 +187,8 @@ export class GroupAttentionCoordinator {
     });
     return applyGroupRoutingContext(message, {
       recentContext,
+      memoryContext: message.memoryContext,
+      memberRoster: message.memberRoster,
       route: message.promptRoute,
     });
   }
@@ -180,6 +205,7 @@ export class GroupAttentionCoordinator {
   onBotReplySent(conversationId: string, text: string): void {
     const currentNow = this.now();
     this.passiveBuffer.recordBotReply(conversationId, text, currentNow);
+    void this.memoryService?.observeBotReply(conversationId, text, currentNow);
     this.lastBotReplies.set(conversationId, currentNow);
 
     const recentWindow = this.passiveBuffer.recent(conversationId, 180_000).filter(entry => !entry.isSelf);
@@ -209,6 +235,7 @@ export class GroupAttentionCoordinator {
     this.pendingCharges.clear();
     await Promise.allSettled([...this.flushChains.values()]);
     await this.oco.flush();
+    await this.memoryService?.dispose();
   }
 
   private configuredModeFor(conversationId: string): ChattingMode {
@@ -262,18 +289,63 @@ export class GroupAttentionCoordinator {
     this.flushChains.set(batch.conversationId, task);
   }
 
+  private collectRosterIds(batch: FlushedBatch, recentEntries: readonly PassiveEntry[], senderIds: readonly string[]): string[] {
+    const ids = new Set<string>(senderIds);
+    for (const msg of batch.messages) {
+      if (msg.replyTo?.senderId) ids.add(msg.replyTo.senderId);
+      for (const mentionedId of msg.mentionedIds ?? []) ids.add(mentionedId);
+    }
+    for (let i = recentEntries.length - 1; i >= 0; i--) {
+      const entry = recentEntries[i]!;
+      if (!entry.isSelf && entry.senderId) ids.add(entry.senderId);
+    }
+    return [...ids];
+  }
+
+  private async queryMemoryForBatch(
+    batch: FlushedBatch,
+    batchText: string,
+    messageEmbedding: readonly number[] | undefined,
+    senderIds: readonly string[],
+    recentEntries: readonly PassiveEntry[],
+  ): Promise<WakeMemoryContext | undefined> {
+    if (!this.memoryService) return undefined;
+    return this.memoryService.queryWakeContext({
+      conversationId: batch.conversationId,
+      text: batchText,
+      messageEmbedding,
+      senderIds,
+      rosterIds: this.collectRosterIds(batch, recentEntries, senderIds),
+    });
+  }
+
   private async processBatch(batch: FlushedBatch): Promise<void> {
     if (this.disposed || this.lifetime.signal.aborted) return;
     const batchMessageIds = batch.messages
       .map(message => message.messageId)
       .filter((id): id is string => Boolean(id));
+    const batchText = batch.merged.text.trim();
+    const senderIds = batch.messages.map(m => m.senderId).filter((id): id is string => Boolean(id));
+    const recentEntries = this.passiveBuffer.recent(batch.conversationId, 180_000);
 
     if (batch.hasDirect) {
+      let directEmbedding: number[] | undefined;
+      if (this.memoryService && this.deps.config.memory.enabled && this.embeddingClient && batchText) {
+        try {
+          directEmbedding = (await this.embeddingClient.embed([batchText], this.lifetime.signal))[0];
+        } catch (error) {
+          if (this.lifetime.signal.aborted) return;
+          logFailure('warn', 'group_embedding_failed', 'fetch_embeddings', error);
+        }
+      }
+      const memCtx = await this.queryMemoryForBatch(batch, batchText, directEmbedding, senderIds, recentEntries);
       this.deps.enqueue({
         ...batch.merged,
         ttlMs: this.deps.config.chatting.groupTtlMs,
         formattedGroupContext: true,
         promptRoute: 'direct',
+        ...(memCtx?.memoryContext ? {memoryContext: memCtx.memoryContext} : {}),
+        ...(memCtx?.memberRoster ? {memberRoster: memCtx.memberRoster} : {}),
         ...(batchMessageIds.length ? {batchMessageIds} : {}),
       });
       return;
@@ -291,11 +363,9 @@ export class GroupAttentionCoordinator {
     const mode = this.effectiveModeFor(batch.conversationId);
     if (mode === 'mentionOnly') return;
 
-    const recentEntries = this.passiveBuffer.recent(batch.conversationId, 180_000);
     const recent3MinCount = this.passiveBuffer.countSince(batch.conversationId, 180_000);
     await this.oco.settleObservationIfDue(batch.conversationId, mode, recent3MinCount / 3);
 
-    const batchText = batch.merged.text.trim();
     let messageEmbedding: number[] | undefined;
     let interestEmbeddings: number[][] | undefined;
     let questionEmbeddings: number[][] | undefined;
@@ -322,7 +392,7 @@ export class GroupAttentionCoordinator {
     }
 
     const previousEma = this.groupEmas.get(batch.conversationId);
-    const senderIds = batch.messages.map(m => m.senderId).filter((id): id is string => Boolean(id));
+    const memCtx = await this.queryMemoryForBatch(batch, batchText, messageEmbedding, senderIds, recentEntries);
     const features = extractWakeFeatures({
       text: batchText,
       senderIds,
@@ -335,6 +405,8 @@ export class GroupAttentionCoordinator {
       groupEmaEmbedding: previousEma,
       lastBotReplyAt: this.lastBotReplies.get(batch.conversationId),
       lastBotTargetSenders: this.lastBotInterlocutors.get(batch.conversationId),
+      memorySimilarity: memCtx?.s_memory,
+      speakerAffinity: memCtx?.d_affinity,
     });
 
     if (messageEmbedding?.length) {
@@ -364,6 +436,8 @@ export class GroupAttentionCoordinator {
       ttlMs: this.deps.config.chatting.softTtlMs,
       formattedGroupContext: true,
       promptRoute: scored.dominantDriver,
+      ...(memCtx?.memoryContext ? {memoryContext: memCtx.memoryContext} : {}),
+      ...(memCtx?.memberRoster ? {memberRoster: memCtx.memberRoster} : {}),
       ...(batchMessageIds.length ? {batchMessageIds} : {}),
       ...(decision.charge ? {softWakeChargeIds: [decision.charge.id]} : {}),
     });
