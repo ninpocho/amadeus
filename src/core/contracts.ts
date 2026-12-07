@@ -47,7 +47,9 @@ export interface PlatformMessage {
   quoteTargetIsOther?: boolean;
   ttlMs?: number;
   formattedGroupContext?: boolean;
-  promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest';
+  promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest' | 'proactive';
+  proactiveHookId?: string;
+  proactiveSnapshotAt?: number;
   memoryContext?: string;
   memberRoster?: string;
   batchMessageIds?: string[];
@@ -76,7 +78,9 @@ export interface ChatMessage {
   quoteTargetIsOther?: boolean;
   ttlMs?: number;
   formattedGroupContext?: boolean;
-  promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest';
+  promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest' | 'proactive';
+  proactiveHookId?: string;
+  proactiveSnapshotAt?: number;
   memoryContext?: string;
   memberRoster?: string;
   batchMessageIds?: string[];
@@ -123,6 +127,7 @@ export interface AgentInteraction {
 export interface AgentRunInput {
   conversationId: string;
   audience: 'owner' | 'group';
+  promptRoute?: ChatMessage['promptRoute'];
   content: AgentContentPart[];
 }
 

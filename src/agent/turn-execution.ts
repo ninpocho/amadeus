@@ -94,7 +94,7 @@ export class TurnExecution {
       return await this.execute(this.turnBudgets[input.audience], async signal => {
         const {sessionId, handoff} = await this.binding.bind(input.conversationId, signal);
         signal.throwIfAborted();
-        const content = policy.wrapPrompt(input.content, handoff ?? '', replyTicket);
+        const content = policy.wrapPrompt(input.content, handoff ?? '', replyTicket, input.promptRoute);
         const record = {sessionId, conversationId: input.conversationId, requestId: randomUUID()};
         if (policy.persistRetry) {
           recordToDiscard = record.requestId;

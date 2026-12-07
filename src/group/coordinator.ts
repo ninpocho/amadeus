@@ -13,6 +13,7 @@ import {
   DEFAULT_QUESTION_PROTOTYPES,
   extractWakeFeatures,
   scoreWakeFeatures,
+  type PromptRoute,
 } from './features.js';
 import {
   classifyClosureSignal,
@@ -28,6 +29,8 @@ import {
   type WakeChargeToken,
 } from './oco.js';
 import { PassiveGroupBuffer, type PassiveEntry } from './passive-buffer.js';
+import { ProactiveInitiator } from './proactive-initiator.js';
+import { JsonProactiveHookStore } from './proactive-store.js';
 import { applyGroupRoutingContext } from './prompt-routing.js';
 
 export interface CoordinatorDeps {
@@ -59,6 +62,7 @@ export class GroupAttentionCoordinator {
   private readonly questionCache?: PrototypeVectorCache;
   private readonly embeddingClient?: EmbeddingClient;
   readonly memoryService?: GroupMemoryService;
+  readonly proactive?: ProactiveInitiator;
   private readonly groupEmas = new Map<string, number[]>();
   private readonly pendingCharges = new Map<string, WakeChargeToken>();
   private readonly lastBotInterlocutors = new Map<string, Set<string>>();
@@ -97,6 +101,23 @@ export class GroupAttentionCoordinator {
         now: this.now,
       });
     }
+    if (deps.config.chatting.proactive.enabled) {
+      const proactiveStore = this.memoryService?.proactiveStore ?? new JsonProactiveHookStore(deps.stateDir, {
+        vectorDim: deps.config.memory.vectorDim,
+        activeWithinMs: deps.config.chatting.proactive.activeWithinMs,
+        now: this.now,
+      });
+      this.proactive = new ProactiveInitiator({
+        config: deps.config,
+        proactiveStore,
+        memoryService: this.memoryService,
+        embeddingClient: this.embeddingClient,
+        hasPendingOwner: deps.hasPendingOwner,
+        enqueue: deps.enqueue,
+        now: this.now,
+      });
+      this.proactive.start();
+    }
   }
 
   handlePlatformMessage(input: PlatformMessage): void {
@@ -114,7 +135,9 @@ export class GroupAttentionCoordinator {
     }
 
     const {message, direct, calledName} = classified;
+    const msgTimestamp = message.timestamp ?? this.now();
     if (!this.deps.config.chatting.passiveListen) {
+      this.proactive?.onGroupActivity(message.conversationId, msgTimestamp, direct);
       if (direct) {
         void this.memoryService?.observeMessage(message, direct);
         this.deps.enqueue({
@@ -125,6 +148,7 @@ export class GroupAttentionCoordinator {
       }
       return;
     }
+    this.proactive?.onGroupActivity(message.conversationId, msgTimestamp, true);
     void this.memoryService?.observeMessage(message, direct);
 
     const recorded = this.passiveBuffer.recordMessage(message);
@@ -193,7 +217,20 @@ export class GroupAttentionCoordinator {
     });
   }
 
+  isProactiveStale(message: ChatMessage): boolean {
+    return this.proactive?.isStale(message) ?? false;
+  }
+
+  onProactiveTurnFinished(message: ChatMessage): void {
+    if (message.promptRoute === 'proactive') {
+      this.proactive?.releaseInflight(message.conversationId);
+    }
+  }
+
   onGroupExpired(message: ChatMessage): void {
+    if (message.promptRoute === 'proactive') {
+      this.proactive?.releaseInflight(message.conversationId);
+    }
     for (const id of message.softWakeChargeIds ?? []) {
       const charge = this.pendingCharges.get(id);
       if (!charge) continue;
@@ -202,11 +239,15 @@ export class GroupAttentionCoordinator {
     }
   }
 
-  onBotReplySent(conversationId: string, text: string): void {
+  onBotReplySent(conversationId: string, text: string, promptRoute?: PromptRoute): void {
     const currentNow = this.now();
     this.passiveBuffer.recordBotReply(conversationId, text, currentNow);
     void this.memoryService?.observeBotReply(conversationId, text, currentNow);
     this.lastBotReplies.set(conversationId, currentNow);
+    if (promptRoute === 'proactive') {
+      void this.proactive?.confirmSent(conversationId, text);
+      return;
+    }
 
     const recentWindow = this.passiveBuffer.recent(conversationId, 180_000).filter(entry => !entry.isSelf);
     const interlocutors = new Set(recentWindow.slice(-4).map(entry => entry.senderId));
@@ -235,6 +276,7 @@ export class GroupAttentionCoordinator {
     this.pendingCharges.clear();
     await Promise.allSettled([...this.flushChains.values()]);
     await this.oco.flush();
+    await this.proactive?.dispose();
     await this.memoryService?.dispose();
   }
 

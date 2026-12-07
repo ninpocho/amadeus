@@ -14,7 +14,7 @@ export interface WakeFeatures {
 }
 
 export type FeatureName = keyof WakeFeatures;
-export type PromptRoute = 'direct' | 'chorus' | 'question' | 'continuity' | 'interest';
+export type PromptRoute = 'direct' | 'chorus' | 'question' | 'continuity' | 'interest' | 'proactive';
 
 export const FEATURE_NAMES: readonly FeatureName[] = [
   's_interest',
@@ -192,7 +192,7 @@ export function extractWakeFeatures(input: FeatureExtractionInput): WakeFeatures
 export interface FeatureScoreResult {
   logit: number;
   probability: number;
-  dominantDriver: Exclude<PromptRoute, 'direct'>;
+  dominantDriver: Exclude<PromptRoute, 'direct' | 'proactive'>;
 }
 
 export function scoreWakeFeatures(
@@ -205,7 +205,7 @@ export function scoreWakeFeatures(
     const weight = weightOverrides?.[name] ?? DEFAULT_FEATURE_WEIGHTS[name];
     logit += weight * features[name];
   }
-  const driverContributions: Array<{driver: Exclude<PromptRoute, 'direct'>; score: number}> = [
+  const driverContributions: Array<{driver: Exclude<PromptRoute, 'direct' | 'proactive'>; score: number}> = [
     {driver: 'continuity', score: features.u_continuity * (weightOverrides?.u_continuity ?? DEFAULT_FEATURE_WEIGHTS.u_continuity)},
     {driver: 'question', score: features.u_question * (weightOverrides?.u_question ?? DEFAULT_FEATURE_WEIGHTS.u_question)},
     {driver: 'interest', score: Math.max(features.s_interest, features.s_memory) * (weightOverrides?.s_interest ?? DEFAULT_FEATURE_WEIGHTS.s_interest)},

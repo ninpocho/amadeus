@@ -61,8 +61,15 @@ async function runChat(
   policy: AudiencePolicy,
   enrich: (message: ChatMessage, signal: AbortSignal) => Promise<AgentContentPart[]>,
   signal: AbortSignal,
+  proactiveHooks?: {
+    beforeSend?: (message: ChatMessage) => string | undefined;
+    onFinished?: (message: ChatMessage) => void;
+  },
 ): Promise<void> {
-  const ticket = policy.issueTicket(message.conversationId);
+  const ticket = policy.issueTicket(message.conversationId, {
+    route: message.promptRoute,
+    beforeSend: proactiveHooks?.beforeSend ? () => proactiveHooks.beforeSend!(message) : undefined,
+  });
   let result: AgentResult;
   let stage: 'enrich' | 'agent' = 'enrich';
   let ticketUnused = false;
@@ -73,6 +80,7 @@ async function runChat(
     result = await agent.run({
       conversationId: message.conversationId,
       audience: message.audience,
+      ...(message.promptRoute ? {promptRoute: message.promptRoute} : {}),
       content,
     }, ticket);
   } catch (error) {
@@ -82,6 +90,7 @@ async function runChat(
     return;
   } finally {
     ticketUnused = policy.revokeTicket(ticket);
+    proactiveHooks?.onFinished?.(message);
   }
   if (message.audience === 'group' && result.reason === 'completed' && ticketUnused) {
     logEvent('info', 'group_turn_silent', 'run_turn');
@@ -155,7 +164,7 @@ export async function startApplication(
     (destination, text) => output.sendText(destination, text),
     token ?? '',
     sensitivePaths,
-    (conversationId, text) => coordinator?.onBotReplySent(conversationId, text),
+    (conversationId, text, promptRoute) => coordinator?.onBotReplySent(conversationId, text, promptRoute),
   );
   const policies = createAudiencePolicies(replies);
   const ownerDestination = config.owner ? conversationKey(makeConversationRef('private', config.owner)) : '';
@@ -200,11 +209,23 @@ export async function startApplication(
     embeddingClient?.warmup?.();
     const queue = scheduler = new GlobalScheduler(
       config.queueLimit,
-      message => runChat(coordinator!.prepareForRun(message), agent, output, policies[message.audience], enrich, signal),
+      message => runChat(
+        coordinator!.prepareForRun(message),
+        agent,
+        output,
+        policies[message.audience],
+        enrich,
+        signal,
+        {
+          beforeSend: msg => (coordinator?.isProactiveStale(msg) ? '群内刚有新消息，已取消本次主动开场' : undefined),
+          onFinished: msg => coordinator?.onProactiveTurnFinished(msg),
+        },
+      ),
       {
         groupTtlMs: config.chatting.groupTtlMs,
         now: overrides.now,
         onGroupExpired: message => coordinator?.onGroupExpired(message),
+        shouldDropGroupTurn: message => coordinator?.isProactiveStale(message) ?? false,
       },
     );
     coordinator = new GroupAttentionCoordinator({

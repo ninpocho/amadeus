@@ -6,12 +6,13 @@ import {
   MEMORY_CONTEXT_HEADER,
   ROUTE_HINT_HEADER,
 } from '../group/prompt-routing.js';
+import { PROACTIVE_HOOK_HEADER } from '../group/proactive-initiator.js';
 import { ENRICHMENT_HEADER } from '../media/pipeline.js';
 import { isRecord } from '../record.js';
 import { containsSensitiveText } from '../sensitive.js';
 
 const HANDOFF_HEADER = '\n\n【上一会话摘要】\n';
-const GROUP_INPUT = /^(?:请用 qq_send_message 回复，凭据为|如需向群内回复，请调用 qq_send_message[^\n]*凭据为) ama_[0-9a-f]{48}[^\n]*\n群消息：/u;
+const GROUP_INPUT = /^(?:请用 qq_send_message 回复，凭据为|如需向群内回复，请调用 qq_send_message[^\n]*凭据为|如需向群内主动发起一句话题，请调用 qq_send_message[^\n]*凭据为) ama_[0-9a-f]{48}[^\n]*\n(?:群消息：|主动开场：\n?)/u;
 const GROUP_SPEAKER_PREFIX = /^\[[^\]\n]+\]\s*/u;
 const URL_IN_HANDOFF = /https?:\/\/[^\s<>'"\]]+/giu;
 
@@ -25,7 +26,8 @@ function stripRoutingHeader(text: string): string {
   while (true) {
     if (body.startsWith(GROUP_CONTEXT_HEADER.trimEnd()) ||
         body.startsWith(MEMORY_CONTEXT_HEADER.trimEnd()) ||
-        body.startsWith(MEMBER_ROSTER_HEADER.trimEnd())) {
+        body.startsWith(MEMBER_ROSTER_HEADER.trimEnd()) ||
+        body.startsWith(PROACTIVE_HOOK_HEADER.trimEnd())) {
       const sep = body.indexOf('\n\n');
       if (sep < 0) return '';
       body = body.slice(sep + 2).trimStart();

@@ -8,6 +8,7 @@ export interface GlobalSchedulerOptions {
   coalesceGroup?: boolean;
   now?: () => number;
   onGroupExpired?: (message: ChatMessage) => void;
+  shouldDropGroupTurn?: (message: ChatMessage) => boolean;
 }
 
 interface WaitingMessage {
@@ -133,6 +134,7 @@ export class GlobalScheduler {
   private readonly coalesceGroup: boolean;
   private readonly now: () => number;
   private readonly onGroupExpired?: (message: ChatMessage) => void;
+  private readonly shouldDropGroupTurn?: (message: ChatMessage) => boolean;
   private activeAudience: ChatMessage['audience'] | undefined;
   private sequence = 0;
   private running = false;
@@ -148,6 +150,7 @@ export class GlobalScheduler {
     this.coalesceGroup = options.coalesceGroup ?? true;
     this.now = options.now ?? (() => Date.now());
     this.onGroupExpired = options.onGroupExpired;
+    this.shouldDropGroupTurn = options.shouldDropGroupTurn;
   }
 
   hasPendingOwner(): boolean {
@@ -201,22 +204,39 @@ export class GlobalScheduler {
 
   private takeNext(): ChatMessage | undefined {
     this.pruneExpired();
-    let next: WaitingMessage | undefined;
-    for (const [head] of this.queues.values()) {
-      if (!next || precedes(head, next)) next = head;
+    while (true) {
+      let next: WaitingMessage | undefined;
+      for (const [head] of this.queues.values()) {
+        if (!next || precedes(head, next)) next = head;
+      }
+      if (!next) return;
+      const {conversationId, audience} = next.message;
+      const queue = this.queues.get(conversationId)!;
+      if (audience === 'group' && this.coalesceGroup) {
+        const batch = queue.splice(0);
+        this.queues.delete(conversationId);
+        const kept: WaitingMessage[] = [];
+        for (const item of batch) {
+          if (this.shouldDropGroupTurn?.(item.message)) {
+            this.onGroupExpired?.(item.message);
+            logEvent('info', 'waiting_group_turn_cancelled', 'dequeue_turn');
+          } else {
+            kept.push(item);
+          }
+        }
+        if (kept.length === 0) continue;
+        if (kept.length > 1) logEvent('info', 'waiting_group_messages_coalesced', 'dequeue_turn');
+        return coalesceGroupMessages(kept.map(item => item.message));
+      }
+      queue.shift();
+      if (!queue.length) this.queues.delete(conversationId);
+      if (audience === 'group' && this.shouldDropGroupTurn?.(next.message)) {
+        this.onGroupExpired?.(next.message);
+        logEvent('info', 'waiting_group_turn_cancelled', 'dequeue_turn');
+        continue;
+      }
+      return next.message;
     }
-    if (!next) return;
-    const {conversationId, audience} = next.message;
-    const queue = this.queues.get(conversationId)!;
-    if (audience === 'group' && this.coalesceGroup) {
-      const batch = queue.splice(0);
-      this.queues.delete(conversationId);
-      if (batch.length > 1) logEvent('info', 'waiting_group_messages_coalesced', 'dequeue_turn');
-      return coalesceGroupMessages(batch.map(item => item.message));
-    }
-    queue.shift();
-    if (!queue.length) this.queues.delete(conversationId);
-    return next.message;
   }
 
   private async drain(): Promise<void> {

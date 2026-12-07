@@ -1,14 +1,20 @@
 import type { AgentContentPart, AgentResult, ChatMessage } from './contracts.js';
+import type { PromptRoute } from '../group/features.js';
 import type { OutputDispatcher } from '../output/dispatcher.js';
-import type { GroupReplyService } from '../output/replies.js';
+import type { GroupReplyService, IssueTicketOptions } from '../output/replies.js';
 import { attachHandoffContent } from '../persona/handoff.js';
 
 export interface AudiencePolicy {
   readonly audience: ChatMessage['audience'];
   readonly persistRetry: boolean;
-  issueTicket(conversationId: string): string | undefined;
+  issueTicket(conversationId: string, options?: IssueTicketOptions): string | undefined;
   revokeTicket(ticket: string | undefined): boolean;
-  wrapPrompt(content: readonly AgentContentPart[], handoff: string, replyTicket?: string): AgentContentPart[];
+  wrapPrompt(
+    content: readonly AgentContentPart[],
+    handoff: string,
+    replyTicket?: string,
+    promptRoute?: PromptRoute,
+  ): AgentContentPart[];
   deliverResult(output: OutputDispatcher, destination: string, result: AgentResult): Promise<void>;
 }
 
@@ -22,10 +28,16 @@ export async function sendOwnerResult(output: OutputDispatcher, destination: str
   if (result.reason === 'completed' && result.text) await output.sendAgentText(destination, result.text);
 }
 
-function prependGroupInstruction(content: readonly AgentContentPart[], replyTicket: string): AgentContentPart[] {
-  const prefix =
-    '如需向群内回复，请调用 qq_send_message（凭据为 ' + replyTicket + '）；' +
-    '若当前无需回应（例如误触、纯起哄或他人正在对话），请不要调用工具（保持沉默）。\n群消息：';
+function prependGroupInstruction(
+  content: readonly AgentContentPart[],
+  replyTicket: string,
+  promptRoute?: PromptRoute,
+): AgentContentPart[] {
+  const prefix = promptRoute === 'proactive'
+    ? '如需向群内主动发起一句话题，请调用 qq_send_message（凭据为 ' + replyTicket + '）；' +
+      '若觉得当前不合适开口，请不要调用工具（保持沉默）。\n主动开场：\n'
+    : '如需向群内回复，请调用 qq_send_message（凭据为 ' + replyTicket + '）；' +
+      '若当前无需回应（例如误触、纯起哄或他人正在对话），请不要调用工具（保持沉默）。\n群消息：';
   const firstTextIndex = content.findIndex((block): block is Extract<AgentContentPart, {type: 'text'}> => block.type === 'text');
   if (firstTextIndex >= 0) {
     const first = content[firstTextIndex] as Extract<AgentContentPart, {type: 'text'}>;
@@ -49,10 +61,10 @@ export function createAudiencePolicies(
     group: {
       audience: 'group',
       persistRetry: false,
-      issueTicket: conversationId => replies.issue(conversationId),
+      issueTicket: (conversationId, options) => replies.issue(conversationId, options),
       revokeTicket: ticket => (ticket ? replies.revoke(ticket) : false),
-      wrapPrompt: (content, handoff, replyTicket) => {
-        const wrapped = replyTicket ? prependGroupInstruction(content, replyTicket) : [...content];
+      wrapPrompt: (content, handoff, replyTicket, promptRoute) => {
+        const wrapped = replyTicket ? prependGroupInstruction(content, replyTicket, promptRoute) : [...content];
         return attachHandoffContent(wrapped, handoff);
       },
       deliverResult: async () => {},
