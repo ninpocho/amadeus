@@ -85,6 +85,20 @@
       "start": "23:30",
       "end": "08:30"
     },
+    "proactive": {
+      "enabled": false,
+      "allowMicroThought": false,
+      "minIdleMs": 7200000,
+      "maxIdleMs": 21600000,
+      "activeWithinMs": 172800000,
+      "minRecentMessages": 8,
+      "dailyMaxPerGroup": 1,
+      "minGapMs": 43200000,
+      "silenceObserveMs": 900000,
+      "silenceBackoffMs": 172800000,
+      "sweepIntervalMs": 600000,
+      "ttlMs": 60000
+    },
     "groupModes": {}
   },
   "agentPort": 3100,

@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Config } from '../config.js';
 import { parseConversationKey } from '../core/conversation.js';
+import type { PromptRoute } from '../group/features.js';
 import { isRecord } from '../record.js';
 import { detectSensitiveCategory, sensitiveRejectionMessage } from '../sensitive.js';
 import { logEvent, logFailure } from '../log.js';
@@ -13,9 +14,19 @@ export function isSilentReply(text: string): boolean {
   return SILENT_REPLY.test(text.trim());
 }
 
+export interface IssueTicketOptions {
+  route?: PromptRoute;
+  beforeSend?: () => string | undefined;
+}
+
 export class GroupReplyService {
   readonly server;
-  private readonly tickets = new Map<string, {conversationId: string; expiresAt: number}>();
+  private readonly tickets = new Map<string, {
+    conversationId: string;
+    expiresAt: number;
+    route?: PromptRoute;
+    beforeSend?: () => string | undefined;
+  }>();
   private readonly secrets: string[];
 
   constructor(
@@ -23,7 +34,7 @@ export class GroupReplyService {
     private readonly sendText: (conversationId: string, text: string) => Promise<void>,
     dshToken: string,
     private readonly sensitivePaths: readonly string[] = [],
-    private readonly onSent?: (conversationId: string, text: string) => void,
+    private readonly onSent?: (conversationId: string, text: string, route?: PromptRoute) => void,
   ) {
     const urlToken = URL.parse(config.snow.wsUrl)?.searchParams.get('access_token');
     this.secrets = [
@@ -35,10 +46,15 @@ export class GroupReplyService {
     });
   }
 
-  issue(conversationId: string): string {
+  issue(conversationId: string, options: IssueTicketOptions = {}): string {
     this.removeExpired();
     const ticket = 'ama_' + randomBytes(24).toString('hex');
-    this.tickets.set(ticket, {conversationId, expiresAt: Date.now() + 600_000});
+    this.tickets.set(ticket, {
+      conversationId,
+      expiresAt: Date.now() + 600_000,
+      ...(options.route ? {route: options.route} : {}),
+      ...(options.beforeSend ? {beforeSend: options.beforeSend} : {}),
+    });
     return ticket;
   }
 
@@ -100,9 +116,15 @@ export class GroupReplyService {
       if (sensitive) {
         return reply(403, sensitiveRejectionMessage(sensitive));
       }
+      const cancelReason = entry.beforeSend?.();
+      if (cancelReason) {
+        this.tickets.delete(ticket);
+        logEvent('info', 'group_reply_cancelled', 'send_group_reply');
+        return reply(200, cancelReason);
+      }
       if (!this.tickets.delete(ticket) || entry.expiresAt < Date.now()) return reply(403, '授权已失效');
       await this.sendText(entry.conversationId, text);
-      this.onSent?.(entry.conversationId, text);
+      this.onSent?.(entry.conversationId, text, entry.route);
       reply(200, '已发送');
     } catch (error) {
       logFailure('warn', 'group_reply_failed', 'send_group_reply', error);

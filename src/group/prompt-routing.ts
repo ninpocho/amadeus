@@ -11,6 +11,7 @@ const ROUTE_HINTS: Readonly<Record<Exclude<PromptRoute, 'direct'>, string>> = {
   interest: '聊到了你感兴趣的话题，用群友口吻简短聊一两句即可，像日常随口分享看法。',
   question: '有人在询问你了解的问题，保持群友口吻给出直接有用的短答案，不要写成客服说明书。',
   continuity: '大家正顺着你刚才的话继续往下聊，直接自然接上一句即可，不用重新开场。',
+  proactive: '当前群里已经安静了一段时间，请以群友口吻自然起 1 句简短话头（不要提“我看到记录/记忆”，也不要机械问早安）；如果觉得当前不太自然或不适合开口，可不调用工具保持沉默。',
 };
 
 export function routeHintFor(route: PromptRoute): string | undefined {

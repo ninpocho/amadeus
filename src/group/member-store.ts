@@ -34,6 +34,7 @@ const memberCardSchema = z.object({
     relationshipNote: z.string().trim().optional(),
   }).default({traits: []}),
   recentHooks: z.array(recentHookSchema).max(2).default([]),
+  recentColdBatches: z.array(z.string().min(1)).max(8).default([]),
   messageCount: z.number().int().nonnegative().default(0),
   interactionCount: z.number().int().nonnegative().default(0),
   lastSeenAt: z.number().finite(),
@@ -75,9 +76,10 @@ export interface MemberStore {
   observeActivity(groupId: string, qqId: string, displayName: string, interacted: boolean): Promise<void>;
   ensureMemberCode(groupId: string, qqId: string): Promise<string>;
   resolveMemberCode(groupId: string, qqId: string): Promise<string | undefined>;
+  resolveQqId(groupId: string, memberCode: string): Promise<string | undefined>;
   getCard(groupId: string, qqId: string): Promise<MemberImpressionCard | undefined>;
   maxAffinityFor(groupId: string, qqIds: readonly string[]): Promise<number>;
-  applyColdUpdates(groupId: string, updates: readonly ColdMemberUpdate[]): Promise<number>;
+  applyColdUpdates(groupId: string, updates: readonly ColdMemberUpdate[], batchKey?: string): Promise<number>;
   formatPresentRoster(groupId: string, qqIds: readonly string[], options?: RosterFormatOptions): Promise<string>;
   flush(): Promise<void>;
 }
@@ -248,6 +250,16 @@ export class JsonGroupMemberStore implements MemberStore {
     return index.codes[qqId];
   }
 
+  async resolveQqId(groupId: string, memberCode: string): Promise<string | undefined> {
+    const clean = memberCode.trim();
+    if (!clean) return undefined;
+    const index = await this.loadCodes(groupId);
+    for (const [qqId, code] of Object.entries(index.codes)) {
+      if (code === clean) return qqId;
+    }
+    return undefined;
+  }
+
   async ensureMemberCode(groupId: string, qqId: string): Promise<string> {
     if (!validId(qqId)) return '#u0';
     const index = await this.loadCodes(groupId);
@@ -309,6 +321,7 @@ export class JsonGroupMemberStore implements MemberStore {
       pendingObservations: [],
       confirmedProfile: {traits: []},
       recentHooks: [],
+      recentColdBatches: [],
       messageCount: counter.messages,
       interactionCount: counter.interactions,
       lastSeenAt: currentNow,
@@ -336,7 +349,7 @@ export class JsonGroupMemberStore implements MemberStore {
     return found ? best : 0;
   }
 
-  async applyColdUpdates(groupId: string, updates: readonly ColdMemberUpdate[]): Promise<number> {
+  async applyColdUpdates(groupId: string, updates: readonly ColdMemberUpdate[], batchKey?: string): Promise<number> {
     if (updates.length === 0) return 0;
     const index = await this.loadCodes(groupId);
     const codeToQq = new Map<string, string>();
@@ -344,6 +357,7 @@ export class JsonGroupMemberStore implements MemberStore {
       codeToQq.set(code, qqId);
     }
 
+    const cleanBatchKey = batchKey?.trim() || undefined;
     const currentNow = this.now();
     let updatedCount = 0;
 
@@ -366,12 +380,17 @@ export class JsonGroupMemberStore implements MemberStore {
           pendingObservations: [],
           confirmedProfile: {traits: []},
           recentHooks: [],
+          recentColdBatches: [],
           messageCount: counter.messages,
           interactionCount: counter.interactions,
           lastSeenAt: currentNow,
         };
         this.cardCache.set(this.keyFor(groupId, qqId), card);
         this.activityCounts.delete(this.keyFor(groupId, qqId));
+      }
+
+      if (cleanBatchKey && card.recentColdBatches.includes(cleanBatchKey)) {
+        continue;
       }
 
       let dirty = false;
@@ -438,6 +457,9 @@ export class JsonGroupMemberStore implements MemberStore {
       }
 
       if (dirty) {
+        if (cleanBatchKey) {
+          card.recentColdBatches = [...card.recentColdBatches, cleanBatchKey].slice(-8);
+        }
         try {
           await this.persistCard(groupId, card);
         } catch (error) {

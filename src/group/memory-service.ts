@@ -5,6 +5,7 @@ import { createColdPathClient, type ChatCompletionClient } from '../media/local-
 import { ColdPathProcessor } from './cold-path.js';
 import { JsonGroupMemberStore, type MemberStore } from './member-store.js';
 import { JsonGroupMemoryStore, type MemoryStore } from './memory-store.js';
+import { JsonProactiveHookStore, type ProactiveStore } from './proactive-store.js';
 
 export interface GroupMemoryServiceDeps {
   config: Pick<Config, 'owner' | 'ownerAllowed' | 'chatting' | 'embedding' | 'memory' | 'coldPath'>;
@@ -13,6 +14,7 @@ export interface GroupMemoryServiceDeps {
   chatClient?: ChatCompletionClient;
   memoryStore?: MemoryStore;
   memberStore?: MemberStore;
+  proactiveStore?: ProactiveStore;
   hasPendingOwner: () => boolean;
   secrets?: readonly string[];
   sensitivePaths?: readonly string[];
@@ -37,6 +39,7 @@ function extractGroupId(conversationId: string): string {
 export class GroupMemoryService {
   readonly memoryStore: MemoryStore;
   readonly memberStore: MemberStore;
+  readonly proactiveStore?: ProactiveStore;
   readonly coldPath?: ColdPathProcessor;
   private readonly chatClient?: ChatCompletionClient;
   private observeChain = Promise.resolve();
@@ -53,6 +56,15 @@ export class GroupMemoryService {
       sensitivePaths: deps.sensitivePaths,
       now: deps.now,
     });
+    this.proactiveStore = deps.proactiveStore ?? (
+      deps.config.chatting.proactive.enabled || deps.config.coldPath.enabled
+        ? new JsonProactiveHookStore(deps.stateDir, {
+          vectorDim: deps.config.memory.vectorDim,
+          activeWithinMs: deps.config.chatting.proactive.activeWithinMs,
+          now: deps.now,
+        })
+        : undefined
+    );
     this.chatClient = deps.chatClient ?? createColdPathClient(deps.config.coldPath);
     if (this.chatClient) {
       this.coldPath = new ColdPathProcessor(deps.stateDir, {
@@ -62,6 +74,7 @@ export class GroupMemoryService {
         chatClient: this.chatClient,
         memoryStore: this.memoryStore,
         memberStore: this.memberStore,
+        proactiveStore: this.proactiveStore,
         hasPendingOwner: deps.hasPendingOwner,
         secrets: deps.secrets,
         sensitivePaths: deps.sensitivePaths,
@@ -76,6 +89,7 @@ export class GroupMemoryService {
     const task = this.observeChain.then(async () => {
       const groupId = extractGroupId(message.conversationId);
       const displayName = message.senderName || '群友';
+      const ts = message.timestamp ?? (this.deps.now?.() ?? Date.now());
       await this.memberStore.observeActivity(groupId, message.senderId!, displayName, direct);
 
       if (this.coldPath) {
@@ -87,7 +101,7 @@ export class GroupMemoryService {
           memberCode: code,
           displayName,
           text: message.text,
-          timestamp: message.timestamp ?? (this.deps.now?.() ?? Date.now()),
+          timestamp: ts,
           ...(replyToCode ? {replyToCode} : {}),
         });
       }
@@ -157,6 +171,7 @@ export class GroupMemoryService {
     await Promise.all([
       this.memoryStore.flush(),
       this.memberStore.flush(),
+      this.proactiveStore?.flush(),
     ]);
   }
 
