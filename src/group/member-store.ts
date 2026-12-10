@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { writeAtomicFile } from '../atomic-file.js';
@@ -80,6 +80,19 @@ export interface MemberStore {
   getCard(groupId: string, qqId: string): Promise<MemberImpressionCard | undefined>;
   maxAffinityFor(groupId: string, qqIds: readonly string[]): Promise<number>;
   applyColdUpdates(groupId: string, updates: readonly ColdMemberUpdate[], batchKey?: string): Promise<number>;
+  listCards?(groupId: string): Promise<MemberImpressionCard[]>;
+  updateCard?(
+    groupId: string,
+    qqId: string,
+    patch: {
+      affinity?: number;
+      traits?: readonly string[];
+      relationshipNote?: string;
+      removePendingTrait?: string;
+    },
+  ): Promise<MemberImpressionCard | undefined>;
+  resetCard?(groupId: string, qqId: string): Promise<MemberImpressionCard | undefined>;
+  deleteCard?(groupId: string, qqId: string): Promise<boolean>;
   formatPresentRoster(groupId: string, qqIds: readonly string[], options?: RosterFormatOptions): Promise<string>;
   flush(): Promise<void>;
 }
@@ -522,6 +535,122 @@ export class JsonGroupMemberStore implements MemberStore {
     }
 
     return lines.join('\n');
+  }
+
+  async listCards(groupId: string): Promise<MemberImpressionCard[]> {
+    const gid = extractGroupId(groupId);
+    const qqIds = new Set<string>();
+    const prefix = `${gid}:`;
+    for (const [key, cached] of this.cardCache) {
+      if (key.startsWith(prefix) && cached) {
+        qqIds.add(key.slice(prefix.length));
+      }
+    }
+    try {
+      const entries = await readdir(path.join(this.groupDir(gid), 'members'), {withFileTypes: true});
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        const qqId = entry.name.slice(0, -'.json'.length);
+        if (validId(qqId)) qqIds.add(qqId);
+      }
+    } catch (error) {
+      if (!hasCode(error, 'ENOENT')) {
+        logFailure('warn', 'group_member_cards_scan_failed', 'list_member_cards', error);
+      }
+    }
+    const cards: MemberImpressionCard[] = [];
+    for (const qqId of qqIds) {
+      const card = await this.loadCard(gid, qqId);
+      if (card) cards.push(structuredClone(card));
+    }
+    cards.sort((a, b) => b.interactionCount - a.interactionCount || b.lastSeenAt - a.lastSeenAt);
+    return cards;
+  }
+
+  async updateCard(
+    groupId: string,
+    qqId: string,
+    patch: {
+      affinity?: number;
+      traits?: readonly string[];
+      relationshipNote?: string;
+      removePendingTrait?: string;
+    },
+  ): Promise<MemberImpressionCard | undefined> {
+    if (!validId(qqId)) return undefined;
+    const gid = extractGroupId(groupId);
+    const card = await this.loadCard(gid, qqId);
+    if (!card) return undefined;
+
+    if (typeof patch.affinity === 'number' && Number.isFinite(patch.affinity)) {
+      card.affinity = Number(clamp(patch.affinity, -1, 1).toFixed(4));
+      card.familiarityTier = computeFamiliarityTier(card.messageCount, card.interactionCount, card.affinity);
+    }
+    if (patch.traits !== undefined) {
+      const deduped: string[] = [];
+      const seen = new Set<string>();
+      for (const raw of patch.traits) {
+        const clean = sanitizeCardText(raw, 28, this.secrets, this.sensitivePaths);
+        const key = normalizeTraitKey(clean);
+        if (!clean || !key || seen.has(key)) continue;
+        seen.add(key);
+        deduped.push(clean);
+        if (deduped.length >= 4) break;
+      }
+      card.confirmedProfile.traits = deduped;
+    }
+    if (patch.relationshipNote !== undefined) {
+      const cleanNote = sanitizeCardText(patch.relationshipNote, 28, this.secrets, this.sensitivePaths);
+      card.confirmedProfile.relationshipNote = cleanNote || undefined;
+    }
+    if (patch.removePendingTrait !== undefined) {
+      const targetKey = normalizeTraitKey(patch.removePendingTrait);
+      card.pendingObservations = card.pendingObservations.filter(
+        p => p.trait !== patch.removePendingTrait && normalizeTraitKey(p.trait) !== targetKey,
+      );
+    }
+
+    try {
+      await this.persistCard(gid, card);
+    } catch (error) {
+      this.cardCache.delete(this.keyFor(gid, qqId));
+      throw error;
+    }
+    return structuredClone(card);
+  }
+
+  async resetCard(groupId: string, qqId: string): Promise<MemberImpressionCard | undefined> {
+    if (!validId(qqId)) return undefined;
+    const gid = extractGroupId(groupId);
+    const card = await this.loadCard(gid, qqId);
+    if (!card) return undefined;
+    card.affinity = 0;
+    card.familiarityTier = computeFamiliarityTier(card.messageCount, card.interactionCount, 0);
+    card.pendingObservations = [];
+    card.confirmedProfile = {traits: []};
+    card.recentHooks = [];
+    card.recentColdBatches = [];
+    try {
+      await this.persistCard(gid, card);
+    } catch (error) {
+      this.cardCache.delete(this.keyFor(gid, qqId));
+      throw error;
+    }
+    return structuredClone(card);
+  }
+
+  async deleteCard(groupId: string, qqId: string): Promise<boolean> {
+    if (!validId(qqId)) return false;
+    const gid = extractGroupId(groupId);
+    const existing = await this.loadCard(gid, qqId);
+    const cacheKey = this.keyFor(gid, qqId);
+    this.cardCache.set(cacheKey, null);
+    const task = this.writes.then(() => rm(this.cardFile(gid, qqId), {force: true}));
+    this.writes = task.catch(error => {
+      logFailure('warn', 'group_member_card_delete_failed', 'delete_member_card', error);
+    });
+    await task;
+    return Boolean(existing);
   }
 
   flush(): Promise<void> {

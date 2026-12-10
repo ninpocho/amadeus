@@ -66,6 +66,8 @@ export interface MemoryStore {
   ): Promise<MemorySearchResult>;
   upsertBatch(groupId: string, drafts: readonly MemoryDraft[]): Promise<number>;
   list(groupId: string): Promise<readonly GroupMemoryRecord[]>;
+  deleteMemory?(groupId: string, memoryId: string): Promise<boolean>;
+  clearGroup?(groupId: string): Promise<number>;
   flush(): Promise<void>;
 }
 
@@ -324,6 +326,36 @@ export class JsonGroupMemoryStore implements MemoryStore {
       }
     }
     return changed;
+  }
+
+  async deleteMemory(groupId: string, memoryId: string): Promise<boolean> {
+    const gid = extractGroupId(groupId);
+    const records = await this.load(gid);
+    const idx = records.findIndex(r => r.id === memoryId);
+    if (idx < 0) return false;
+    records.splice(idx, 1);
+    try {
+      await this.persist(gid, records);
+    } catch (error) {
+      this.cache.delete(gid);
+      throw error;
+    }
+    return true;
+  }
+
+  async clearGroup(groupId: string): Promise<number> {
+    const gid = extractGroupId(groupId);
+    const records = await this.load(gid);
+    const count = records.length;
+    if (count === 0) return 0;
+    records.length = 0;
+    try {
+      await this.persist(gid, records);
+    } catch (error) {
+      this.cache.delete(gid);
+      throw error;
+    }
+    return count;
   }
 
   flush(): Promise<void> {

@@ -1,10 +1,21 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { isRecord } from '../src/record.js';
+import { ZodError } from 'zod';
+import { isRecord, validId } from '../src/record.js';
+import { OperationError } from '../src/failure.js';
 import { logFailure } from '../src/log.js';
 import { generatePersonaTemplates } from '../src/persona/settings.js';
 import type { DshHost } from './host-types.mjs';
 
 export type SettingsHost = Pick<DshHost, 'webServer' | 'connection'>;
+
+export interface StrategyRoutesDeps {
+  readConfig(): Promise<object>;
+  saveConfig(settings: unknown): Promise<object>;
+  restartBridge?(force?: boolean): Promise<{restarted: boolean; ownerBusy?: boolean}>;
+  getDiagnostics(): Promise<object>;
+  inspectMemory(groupId: string): Promise<object>;
+  mutateMemory(mutation: unknown): Promise<object>;
+}
 
 function isSettingsOwner(ctx: SettingsHost, request: IncomingMessage): boolean {
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '')) return false;
@@ -80,4 +91,105 @@ export function registerSettings(
       }
     },
   });
+}
+
+function isValidationError(error: unknown): boolean {
+  return error instanceof ZodError || (error instanceof OperationError && error.reason === 'invalid_config');
+}
+
+export function registerStrategyRoutes(
+  ctx: SettingsHost,
+  deps: StrategyRoutesDeps,
+): () => void {
+  const unregisters: Array<() => void> = [];
+
+  unregisters.push(ctx.webServer.register({
+    kind: 'exact',
+    path: '/amadeus/chatting-config',
+    async handler(request, response) {
+      const reply = (code: number, body?: object) => settingsReply(response, code, body);
+      if (!isSettingsOwner(ctx, request)) return reply(403);
+      try {
+        if (request.method === 'GET') return reply(200, await deps.readConfig());
+        if (request.method !== 'POST') return reply(405);
+        if (!isSettingsWrite(ctx, request)) return reply(403);
+        const payload = await readSettingsBody(request, 65_536);
+        if ('status' in payload) return reply(payload.status);
+        const {body} = payload;
+        if (!isRecord(body)) return reply(400);
+
+        if (body.restartOnly === true) {
+          const outcome = deps.restartBridge
+            ? await deps.restartBridge(body.forceRestart === true)
+            : {restarted: false};
+          return reply(200, outcome);
+        }
+
+        if (!Object.hasOwn(body, 'settings')) return reply(400);
+        const saved = await deps.saveConfig(body.settings);
+        let restartOutcome: {restarted: boolean; ownerBusy?: boolean} = {restarted: false};
+        if (body.restartBridge === true && deps.restartBridge) {
+          restartOutcome = await deps.restartBridge(body.forceRestart === true);
+        }
+        return reply(200, {settings: saved, ...restartOutcome});
+      } catch (error) {
+        if (isValidationError(error)) return reply(400, {error: 'invalid_config'});
+        logFailure('error', 'chatting_settings_failed', 'handle_chatting_settings', error);
+        return reply(503);
+      }
+    },
+  }));
+
+  unregisters.push(ctx.webServer.register({
+    kind: 'exact',
+    path: '/amadeus/diagnostics',
+    async handler(request, response) {
+      const reply = (code: number, body?: object) => settingsReply(response, code, body);
+      if (!isSettingsOwner(ctx, request)) return reply(403);
+      if (request.method !== 'GET') return reply(405);
+      try {
+        return reply(200, await deps.getDiagnostics());
+      } catch (error) {
+        logFailure('error', 'diagnostics_read_failed', 'handle_diagnostics', error);
+        return reply(503);
+      }
+    },
+  }));
+
+  unregisters.push(ctx.webServer.register({
+    kind: 'exact',
+    path: '/amadeus/memory',
+    async handler(request, response) {
+      const reply = (code: number, body?: object) => settingsReply(response, code, body);
+      if (!isSettingsOwner(ctx, request)) return reply(403);
+      try {
+        if (request.method === 'GET') {
+          const url = URL.parse(request.url ?? '', 'http://127.0.0.1');
+          const groupId = url?.searchParams.get('groupId') ?? '';
+          if (!validId(groupId)) return reply(400, {error: 'invalid_group'});
+          return reply(200, await deps.inspectMemory(groupId));
+        }
+        if (request.method !== 'POST') return reply(405);
+        if (!isSettingsWrite(ctx, request)) return reply(403);
+        const payload = await readSettingsBody(request, 32_768);
+        if ('status' in payload) return reply(payload.status);
+        const {body} = payload;
+        if (!isRecord(body)) return reply(400);
+        if (body.action === 'inspect') {
+          const groupId = typeof body.groupId === 'string' ? body.groupId : '';
+          if (!validId(groupId)) return reply(400, {error: 'invalid_group'});
+          return reply(200, await deps.inspectMemory(groupId));
+        }
+        return reply(200, await deps.mutateMemory(body));
+      } catch (error) {
+        if (isValidationError(error)) return reply(400, {error: 'invalid_mutation'});
+        logFailure('error', 'memory_admin_failed', 'handle_memory_admin', error);
+        return reply(503);
+      }
+    },
+  }));
+
+  return () => {
+    for (const unregister of unregisters) unregister();
+  };
 }

@@ -1,7 +1,12 @@
 import { once } from 'node:events';
 import { startApplication } from './application.js';
 import { resolveAppPaths } from './config.js';
-import { parseLaunchUrl, type BridgeStatus } from './core/bridge-ipc.js';
+import {
+  parseBridgeControlRequest,
+  parseLaunchUrl,
+  type BridgeControlOp,
+  type BridgeStatus,
+} from './core/bridge-ipc.js';
 import { enableFileLogging, logFailure } from './log.js';
 import { OperationError } from './failure.js';
 
@@ -16,9 +21,45 @@ async function start(): Promise<void> {
   const [rawLaunchUrl] = await once(process, 'message', {signal: shutdown.signal}) as [unknown];
   const launchUrl = parseLaunchUrl(rawLaunchUrl);
   if (!launchUrl) throw new OperationError('read_launch_url', 'invalid_config');
-  await startApplication(launchUrl, (status: BridgeStatus) => {
-    if (process.connected) process.send?.(status, () => {});
-  }, shutdown.signal);
+
+  let controlHandler: ((op: BridgeControlOp, payload: unknown) => Promise<unknown>) | undefined;
+  const onControlMessage = (raw: unknown) => {
+    const req = parseBridgeControlRequest(raw);
+    if (!req) return;
+    const reply = (ok: boolean, data?: unknown, error?: string) => {
+      if (process.connected) {
+        process.send?.({kind: 'ipc_response', id: req.id, ok, data, error}, () => {});
+      }
+    };
+    if (!controlHandler) {
+      reply(false, undefined, 'bridge_not_ready');
+      return;
+    }
+    void controlHandler(req.op, req.payload).then(
+      data => reply(true, data),
+      err => reply(false, undefined, err instanceof Error ? err.message : 'control_failed'),
+    );
+  };
+  process.on('message', onControlMessage);
+  try {
+    await startApplication(
+      launchUrl,
+      (status: BridgeStatus) => {
+        if (process.connected) process.send?.(status, () => {});
+      },
+      shutdown.signal,
+      {
+        registerControl(handler) {
+          controlHandler = handler;
+          return () => {
+            if (controlHandler === handler) controlHandler = undefined;
+          };
+        },
+      },
+    );
+  } finally {
+    process.off('message', onControlMessage);
+  }
 }
 
 const stop = () => shutdown.abort();

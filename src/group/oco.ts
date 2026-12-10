@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { writeAtomicFile } from '../atomic-file.js';
 import type { ChattingMode } from '../config.js';
 import { logEvent, logFailure } from '../log.js';
-import { hasCode } from '../record.js';
+import { hasCode, validId } from '../record.js';
 
 export interface ModePreset {
   targetRatePerHour: number;
@@ -287,6 +287,36 @@ export class GroupOcoController {
 
     await this.persistGroup(extractGroupId(conversationId), state);
     return obs.directHits > 0 ? 'positive' : 'neutral';
+  }
+
+  async getGroupSnapshot(conversationId: string, mode: ChattingMode): Promise<GroupOcoState> {
+    const state = await this.loadGroup(conversationId, mode);
+    return structuredClone(state);
+  }
+
+  async clearClosureCooldown(conversationId: string, mode: ChattingMode): Promise<boolean> {
+    const state = await this.loadGroup(conversationId, mode);
+    if (state.closureCooldownUntil <= 0) return false;
+    state.closureCooldownUntil = 0;
+    state.updatedAt = this.now();
+    await this.persistGroup(extractGroupId(conversationId), state);
+    return true;
+  }
+
+  async listKnownGroupIds(): Promise<string[]> {
+    const ids = new Set<string>(this.states.keys());
+    try {
+      const entries = await readdir(path.join(this.stateDir, 'chatting', 'groups'), {withFileTypes: true});
+      for (const entry of entries) {
+        const clean = entry.name.endsWith('.json') ? entry.name.slice(0, -'.json'.length) : entry.name;
+        if (validId(clean)) ids.add(clean);
+      }
+    } catch (error) {
+      if (!hasCode(error, 'ENOENT')) {
+        logFailure('warn', 'group_oco_scan_failed', 'scan_group_oco_states', error);
+      }
+    }
+    return [...ids].sort();
   }
 
   flush(): Promise<void> {

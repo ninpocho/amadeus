@@ -4,14 +4,14 @@ Amadeus 支持在全部 QQ 会话中共用同一角色底座，并分别为主�
 
 ## 1. 文件初始化与路径
 
-启用 `amadeus-desktop` 插件后，首次启动会自动生成以下示例文件（已有文件不会被覆盖）：
+启用 **Amadeus** 插件后，首次启动会自动生成以下示例文件（已有文件不会被覆盖）：
 
 - `DSH_HOME/amadeus/persona.json`（默认路径 `%USERPROFILE%\.dsh\amadeus\persona.json`）
 - `DSH_HOME/amadeus/persona/amadeus.md`（角色底座示例）
 - `DSH_HOME/amadeus/persona/private.md`（主人私聊场景示例）
 - `DSH_HOME/amadeus/persona/group.md`（群聊场景示例）
 
-在 DSH Desktop 的 **插件 → 已安装 → amadeus-desktop** 中可查看当前生效的 `persona.json` 路径，并可点击「补齐示例文件」重新生成缺失的内置示例。
+在 DSH Desktop 的 **插件 → 已安装 → Amadeus** 中可查看当前生效的 `persona.json` 路径，并可点击「补齐示例文件」重新生成缺失的内置示例。
 
 ## 2. `persona.json` 配置格式
 

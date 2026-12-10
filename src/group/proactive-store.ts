@@ -80,6 +80,7 @@ export interface ProactiveStore {
   recordGroupActivity(groupId: string, timestamp: number): Promise<void>;
   addHooks(groupId: string, drafts: readonly ProactiveHookDraft[]): Promise<number>;
   removeHook(groupId: string, hookId: string): Promise<boolean>;
+  clearSilenceBackoff?(groupId: string): Promise<boolean>;
   isDuplicateInitiation(
     groupId: string,
     candidateText: string,
@@ -436,6 +437,22 @@ export class JsonProactiveHookStore implements ProactiveStore {
     state.pendingOutcome = undefined;
     state.silenceBackoffUntil = Math.max(state.silenceBackoffUntil, outcome.observeUntil + backoffMs);
     logEvent('info', 'group_proactive_silence_backoff', 'settle_proactive_outcome');
+    try {
+      await this.persist(gid, state);
+    } catch (error) {
+      this.cache.delete(gid);
+      throw error;
+    }
+    return true;
+  }
+
+  async clearSilenceBackoff(groupId: string): Promise<boolean> {
+    const gid = extractGroupId(groupId);
+    const state = await this.load(gid);
+    const hadState = state.silenceBackoffUntil > 0 || state.pendingOutcome !== undefined;
+    if (!hadState) return false;
+    state.silenceBackoffUntil = 0;
+    state.pendingOutcome = undefined;
     try {
       await this.persist(gid, state);
     } catch (error) {

@@ -11,7 +11,9 @@ import { DshRpcClient } from './agent/rpc-client.js';
 import { SessionBinding } from './agent/session-binding.js';
 import { createSessionRegistry } from './agent/session-registry.js';
 import { createAudiencePolicies, sendOwnerResult, type AudiencePolicy } from './core/audience-policy.js';
-import type { BridgeStatus } from './core/bridge-ipc.js';
+import type { BridgeControlOp, BridgeStatus } from './core/bridge-ipc.js';
+import { GroupAdminService } from './group/admin.js';
+import { validId } from './record.js';
 import { conversationKey, makeConversationRef } from './core/conversation.js';
 import { OneBotPlatform } from './platform/onebot.js';
 import { OwnerInteractions } from './input/owner-interactions.js';
@@ -121,6 +123,7 @@ export interface ApplicationOverrides {
   dshToken?: string;
   replyListenPort?: number;
   onReplyListening?: (port: number) => void;
+  registerControl?: (handler: (op: BridgeControlOp, payload: unknown) => Promise<unknown>) => () => void;
   createAgent?: (context: {
     config: Config;
     paths: AppPaths;
@@ -173,6 +176,7 @@ export async function startApplication(
   const signal = shutdown ? AbortSignal.any([shutdown, lifetime.signal]) : lifetime.signal;
   let scheduler: GlobalScheduler | undefined;
   let embeddingClient: EmbeddingClient | undefined;
+  let detachControl: (() => void) | undefined;
   try {
     signal.throwIfAborted();
     replies.server.listen({port: overrides.replyListenPort ?? config.port, host: '127.0.0.1', signal});
@@ -240,6 +244,28 @@ export async function startApplication(
       sensitivePaths,
       now: overrides.now,
     });
+    const admin = new GroupAdminService({
+      stateDir: paths.stateDir,
+      configFile: paths.configFile,
+      config,
+      coordinator,
+      hasPendingOwner: () => queue.hasPendingOwner(),
+      secrets,
+      sensitivePaths,
+      now: overrides.now,
+    });
+    detachControl = overrides.registerControl?.(async (op, payload) => {
+      if (op === 'diagnostics.snapshot') return admin.snapshotDiagnostics();
+      if (op === 'memory.inspect') {
+        const groupId = isRecord(payload) && typeof payload.groupId === 'string' ? payload.groupId : '';
+        if (!validId(groupId)) throw new OperationError('inspect_group_memory', 'invalid_config');
+        return admin.inspectGroupMemory(groupId);
+      }
+      if (op === 'memory.mutate') {
+        return admin.mutateGroupMemory(payload);
+      }
+      throw new OperationError('dispatch_bridge_control', 'invalid_config');
+    });
     let dsh: DshStatus = {connected: false, recovery: 'idle'};
     let oneBot: PlatformStatus = {state: 'connecting'};
     const publish = () => {
@@ -264,6 +290,7 @@ export async function startApplication(
   } catch (error) {
     if (!shutdown?.aborted) throw error;
   } finally {
+    detachControl?.();
     lifetime.abort();
     await coordinator?.dispose();
     if (!overrides.embeddingClient) {
