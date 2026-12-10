@@ -14,6 +14,7 @@ import {
   extractWakeFeatures,
   scoreWakeFeatures,
   type PromptRoute,
+  type WakeFeatures,
 } from './features.js';
 import {
   classifyClosureSignal,
@@ -49,6 +50,32 @@ export interface CoordinatorDeps {
 
 const CLOSURE_WINDOW_MS = 180_000;
 const EMA_ALPHA = 0.25;
+const MAX_DIAGNOSTIC_DECISIONS = 30;
+
+export type WakeDecisionOutcome =
+  | 'wake'
+  | 'below_threshold'
+  | 'mention_only'
+  | 'closure_cooldown'
+  | 'at_other'
+  | 'quote_other'
+  | 'junk'
+  | 'spam'
+  | 'quiet_hours'
+  | 'fish_burst'
+  | 'owner_busy';
+
+export interface WakeDecisionTrace {
+  timestamp: number;
+  groupId: string;
+  trigger: 'direct' | 'soft';
+  outcome: WakeDecisionOutcome;
+  score?: number;
+  threshold?: number;
+  lambda?: number;
+  driver?: PromptRoute;
+  features?: WakeFeatures;
+}
 
 function groupPeerId(conversationId: string): string {
   return conversationId.startsWith('group:') ? conversationId.slice('group:'.length) : conversationId;
@@ -57,17 +84,19 @@ function groupPeerId(conversationId: string): string {
 export class GroupAttentionCoordinator {
   private readonly passiveBuffer: PassiveGroupBuffer;
   private readonly batcher: GroupBatcher;
-  private readonly oco: GroupOcoController;
+  readonly oco: GroupOcoController;
   private readonly interestCache?: PrototypeVectorCache;
   private readonly questionCache?: PrototypeVectorCache;
   private readonly embeddingClient?: EmbeddingClient;
   readonly memoryService?: GroupMemoryService;
   readonly proactive?: ProactiveInitiator;
+  readonly proactiveStore?: JsonProactiveHookStore;
   private readonly groupEmas = new Map<string, number[]>();
   private readonly pendingCharges = new Map<string, WakeChargeToken>();
   private readonly lastBotInterlocutors = new Map<string, Set<string>>();
   private readonly lastBotReplies = new Map<string, number>();
   private readonly flushChains = new Map<string, Promise<void>>();
+  private readonly recentDecisions: WakeDecisionTrace[] = [];
   private readonly now: () => number;
   private readonly lifetime = new AbortController();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -107,6 +136,7 @@ export class GroupAttentionCoordinator {
         activeWithinMs: deps.config.chatting.proactive.activeWithinMs,
         now: this.now,
       });
+      this.proactiveStore = proactiveStore instanceof JsonProactiveHookStore ? proactiveStore : undefined;
       this.proactive = new ProactiveInitiator({
         config: deps.config,
         proactiveStore,
@@ -174,7 +204,22 @@ export class GroupAttentionCoordinator {
       isSpamOrCommand(message.text) ||
       isQuietHours(this.now(), this.deps.config.chatting.quietHours);
 
-    if (!direct && softBlocked) return;
+    if (!direct && softBlocked) {
+      const gid = groupPeerId(message.conversationId);
+      const outcome: WakeDecisionOutcome = effectiveMode === 'mentionOnly'
+        ? 'mention_only'
+        : message.atOther
+          ? 'at_other'
+          : message.quoteTargetIsOther
+            ? 'quote_other'
+            : isQuietHours(this.now(), this.deps.config.chatting.quietHours)
+              ? 'quiet_hours'
+              : isJunkMessage(message.text)
+                ? 'junk'
+                : 'spam';
+      this.recordDecision({groupId: gid, trigger: 'soft', outcome});
+      return;
+    }
 
     const immediate = this.batcher.push({
       message: taggedMessage,
@@ -280,6 +325,40 @@ export class GroupAttentionCoordinator {
     await this.memoryService?.dispose();
   }
 
+  private recordDecision(entry: Omit<WakeDecisionTrace, 'timestamp'>): void {
+    this.recentDecisions.push({
+      ...entry,
+      timestamp: this.now(),
+    });
+    if (this.recentDecisions.length > MAX_DIAGNOSTIC_DECISIONS) {
+      this.recentDecisions.splice(0, this.recentDecisions.length - MAX_DIAGNOSTIC_DECISIONS);
+    }
+  }
+
+  getRecentDecisions(): readonly WakeDecisionTrace[] {
+    return [...this.recentDecisions];
+  }
+
+  getGroupRuntimeInfo(groupId: string): {
+    configuredMode: ChattingMode;
+    effectiveMode: ChattingMode;
+    passiveWindowCount10m: number;
+  } {
+    const cid = `group:${groupPeerId(groupId)}`;
+    return {
+      configuredMode: this.configuredModeFor(cid),
+      effectiveMode: this.effectiveModeFor(cid),
+      passiveWindowCount10m: this.passiveBuffer.countSince(cid, 10 * 60_000),
+    };
+  }
+
+  listLiveGroupIds(): string[] {
+    const ids = new Set<string>();
+    for (const d of this.recentDecisions) ids.add(d.groupId);
+    for (const cid of this.lastBotReplies.keys()) ids.add(groupPeerId(cid));
+    return [...ids];
+  }
+
   private configuredModeFor(conversationId: string): ChattingMode {
     const peerId = groupPeerId(conversationId);
     return this.deps.config.chatting.groupModes[peerId] ?? this.deps.config.chatting.mode;
@@ -381,6 +460,12 @@ export class GroupAttentionCoordinator {
         }
       }
       const memCtx = await this.queryMemoryForBatch(batch, batchText, directEmbedding, senderIds, recentEntries);
+      this.recordDecision({
+        groupId: groupPeerId(batch.conversationId),
+        trigger: 'direct',
+        outcome: 'wake',
+        driver: 'direct',
+      });
       this.deps.enqueue({
         ...batch.merged,
         ttlMs: this.deps.config.chatting.groupTtlMs,
@@ -394,16 +479,29 @@ export class GroupAttentionCoordinator {
     }
 
     if (!batch.hasSoftEligible) return;
-    if (this.deps.hasPendingOwner()) return;
+    const gid = groupPeerId(batch.conversationId);
+    if (this.deps.hasPendingOwner()) {
+      this.recordDecision({groupId: gid, trigger: 'soft', outcome: 'owner_busy'});
+      return;
+    }
 
     const currentNow = this.now();
-    if (isQuietHours(currentNow, this.deps.config.chatting.quietHours)) return;
+    if (isQuietHours(currentNow, this.deps.config.chatting.quietHours)) {
+      this.recordDecision({groupId: gid, trigger: 'soft', outcome: 'quiet_hours'});
+      return;
+    }
 
     const recent5Min = this.passiveBuffer.recent(batch.conversationId, 5 * 60_000);
-    if (isFishBurst(recent5Min)) return;
+    if (isFishBurst(recent5Min)) {
+      this.recordDecision({groupId: gid, trigger: 'soft', outcome: 'fish_burst'});
+      return;
+    }
 
     const mode = this.effectiveModeFor(batch.conversationId);
-    if (mode === 'mentionOnly') return;
+    if (mode === 'mentionOnly') {
+      this.recordDecision({groupId: gid, trigger: 'soft', outcome: 'mention_only'});
+      return;
+    }
 
     const recent3MinCount = this.passiveBuffer.countSince(batch.conversationId, 180_000);
     await this.oco.settleObservationIfDue(batch.conversationId, mode, recent3MinCount / 3);
@@ -466,6 +564,17 @@ export class GroupAttentionCoordinator {
       scored.probability,
       this.deps.config.chatting.thresholdBias ?? 0,
     );
+
+    this.recordDecision({
+      groupId: gid,
+      trigger: 'soft',
+      outcome: decision.reason,
+      score: Number(scored.probability.toFixed(4)),
+      threshold: Number(decision.effectiveThreshold.toFixed(4)),
+      lambda: Number(decision.lambda.toFixed(4)),
+      driver: scored.dominantDriver,
+      features: {...features},
+    });
 
     if (!decision.wake) return;
 

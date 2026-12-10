@@ -1,6 +1,6 @@
 # Amadeus
 
-Windows 本地的 QQ 与 DSH 文本/图片桥接插件（`amadeus-desktop`）。SnowLuma 负责 OneBot 收发，DSH 运行会话与工具：
+Windows 本地的 QQ 与 DSH 文本/图片桥接插件（**Amadeus**）。SnowLuma 负责 OneBot 收发，DSH 运行会话与工具：
 
 - **主人私聊**：可使用 DSH 本机工具，并在 QQ 内直接回答提问、批准或拒绝工具操作，支持文字与图片输入。
 - **授权群聊**：仅在白名单群明确 `@机器人` 时唤醒；每群独立会话，通过受限 MCP 工具向原群回复一条纯文本。
@@ -19,7 +19,7 @@ Windows 本地的 QQ 与 DSH 文本/图片桥接插件（`amadeus-desktop`）。
    - 至少填写 `ownerQQ`、`allow.groups` 以及 `snowluma` 的 `wsUrl`、`httpUrl`、`accessToken`（WebSocket 若有独立令牌则填 `snowluma.wsToken`）。
 3. **安装并启用插件**
    - 打开 DSH Desktop，在 **插件 → 添加插件** 中选择本地包 `build/amadeus-desktop-0.1.0.tgz` 安装并启用。
-   - 启用后在 **插件 → 已安装 → amadeus-desktop** 查看用法和人格配置路径，在 **设置 → Amadeus** 查看连接状态及管理 SnowLuma。
+   - 启用后在 **插件 → 已安装 → Amadeus** 查看用法和人格配置路径，在 **设置 → Amadeus** 调整策略与管理 SnowLuma，或点击主界面左上角 **Amadeus** 图标打开控制台。
 
 ## 常用开发命令
 

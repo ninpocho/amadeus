@@ -171,26 +171,22 @@ const configSchema = z.object({
   chatting: chattingSchema,
 });
 
-export type Config = Awaited<ReturnType<typeof loadConfig>>;
-export async function loadConfig(paths = resolveAppPaths()) {
-  const data = await readObject(paths.configFile).catch((cause: unknown) => {
-    throw new OperationError('load_config', failureReason(cause, 'invalid_config'), {cause});
-  });
+export function validateRawConfig(data: unknown): z.infer<typeof configSchema> {
   const parsed = configSchema.safeParse(data);
   if (!parsed.success) throw new OperationError('validate_config', 'invalid_config', {cause: parsed.error});
   const cfg = parsed.data;
   const port = cfg.agentPort ?? 3100;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new OperationError('validate_bridge_port', 'invalid_config');
   if (cfg.ownerQQ != null && cfg.ownerQQ !== '' && !validId(cfg.ownerQQ)) throw new OperationError('validate_owner', 'invalid_config');
-  const groups = ids(cfg.allow?.groups);
-  const blockedGroups = ids(cfg.deny?.groups);
-  const blockedUsers = ids(cfg.deny?.users);
-  const blockedPrivate = ids(cfg.deny?.private);
+  ids(cfg.allow?.groups);
+  ids(cfg.deny?.groups);
+  ids(cfg.deny?.users);
+  ids(cfg.deny?.private);
   const owner = String(cfg.ownerQQ ?? '');
   const bot = String(cfg.snowluma?.botQQ ?? '');
   if (bot && (!validId(bot) || bot === owner)) throw new OperationError('validate_snowluma_account', 'invalid_config');
   const sandbox = cfg.ownerPrivateSandbox || 'danger-full-access';
-  if (!['read-only','workspace-write','danger-full-access'].includes(sandbox)) {
+  if (!['read-only', 'workspace-write', 'danger-full-access'].includes(sandbox)) {
     throw new OperationError('validate_owner_permissions', 'invalid_config');
   }
   const embeddingUrl = cfg.embedding?.baseUrl ?? 'http://127.0.0.1:11434/v1';
@@ -207,6 +203,25 @@ export async function loadConfig(paths = resolveAppPaths()) {
       throw new OperationError('validate_cold_path_url', 'invalid_config');
     }
   }
+  return cfg;
+}
+
+export type Config = Awaited<ReturnType<typeof loadConfig>>;
+export async function loadConfig(paths: Pick<AppPaths, 'configFile' | 'dataDir'> = resolveAppPaths()) {
+  const data = await readObject(paths.configFile).catch((cause: unknown) => {
+    throw new OperationError('load_config', failureReason(cause, 'invalid_config'), {cause});
+  });
+  const cfg = validateRawConfig(data);
+  const port = cfg.agentPort ?? 3100;
+  const groups = ids(cfg.allow?.groups);
+  const blockedGroups = ids(cfg.deny?.groups);
+  const blockedUsers = ids(cfg.deny?.users);
+  const blockedPrivate = ids(cfg.deny?.private);
+  const owner = String(cfg.ownerQQ ?? '');
+  const bot = String(cfg.snowluma?.botQQ ?? '');
+  const sandbox = cfg.ownerPrivateSandbox || 'danger-full-access';
+  const embeddingUrl = cfg.embedding?.baseUrl ?? 'http://127.0.0.1:11434/v1';
+  const coldPathUrl = cfg.coldPath?.baseUrl ?? 'http://127.0.0.1:8080/v1';
   return {
     owner, blockedUsers, port, sandbox, queueLimit: cfg.queueLimit,
     ownerPreset: cfg.ownerPrivatePreset || 'standard',
