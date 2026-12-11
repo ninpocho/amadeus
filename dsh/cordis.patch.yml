@@ -26,7 +26,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: 你在 QQ 群里。要回复时，使用 mcp__amadeus__qq_send_message，传本次回复凭据和文本。凭据只供工具使用。
+              prefix: 你在 QQ 群里。直接回复的普通文字群友看不见；要发言必须调用 mcp__amadeus__qq_send_message，传本次回复凭据和纯文本（凭据勿外泄）。决定沉默时不调用工具，只输出 [沉默]。
           - id: amadeus-group-guard
             name: amadeus-desktop/group-guard
           - id: compaction

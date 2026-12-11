@@ -187,6 +187,7 @@ describe('AudiencePolicy & pure-text handoff', () => {
     assert.equal(wrapped[1]?.type, 'image');
     if (wrapped[0]?.type === 'text') {
       assert.ok(wrapped[0].text.includes(`qq_send_message（凭据为 ${ticket}）`));
+      assert.ok(wrapped[0].text.includes('直接回复普通文字群友看不见'));
       assert.ok(wrapped[0].text.includes('保持沉默'));
       assert.ok(wrapped[0].text.includes('\n群消息：（发送了非文本内容）'));
       assert.ok(wrapped[0].text.includes('【上一会话摘要】'));

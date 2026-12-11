@@ -19,7 +19,7 @@ import { OneBotPlatform } from './platform/onebot.js';
 import { OwnerInteractions } from './input/owner-interactions.js';
 import { GlobalScheduler } from './scheduler/global.js';
 import { OutputDispatcher } from './output/dispatcher.js';
-import { GroupReplyService } from './output/replies.js';
+import { GroupReplyService, isSilentReply } from './output/replies.js';
 import { createEmbeddingClient, type EmbeddingClient } from './media/embedding.js';
 import type { ChatCompletionClient } from './media/local-vlm.js';
 import { enrichMessage, type MediaProviders } from './media/pipeline.js';
@@ -103,7 +103,12 @@ async function runChat(
     proactiveHooks?.onFinished?.(message, {silent});
   }
   if (message.audience === 'group' && result.reason === 'completed' && ticketUnused) {
-    logEvent('info', 'group_turn_silent', 'run_turn');
+    const trimmedText = (result.text ?? '').trim();
+    if (!trimmedText || isSilentReply(trimmedText)) {
+      logEvent('info', 'group_turn_silent', 'run_turn');
+    } else {
+      logEvent('warn', 'group_turn_text_without_tool', 'run_turn');
+    }
   }
   await policy.deliverResult(output, message.conversationId, result);
 }

@@ -111,10 +111,14 @@ describe('startApplication with dependency overrides', () => {
             assert.ok(replyTicket);
             capturedTickets.push(replyTicket);
             const firstText = input.content.find(c => c.type === 'text');
-            if (firstText?.type === 'text' && firstText.text.includes('沉默-跳过')) {
+            const body = firstText?.type === 'text' ? (firstText.text.trim().split('\n').at(-1) ?? '') : '';
+            if (body.includes('沉默-跳过')) {
               return {reason: 'completed', text: '[沉默]'};
             }
-            if (firstText?.type === 'text' && firstText.text.includes('沉默-误调')) {
+            if (body.includes('漏调工具')) {
+              return {reason: 'completed', text: '直接回复正文忘记调用工具'};
+            }
+            if (body.includes('沉默-误调')) {
               const res = await createGroupReplyHandler(boundReplyPort)({ticket: replyTicket, text: '[沉默]'});
               assert.equal(res.isError, false);
               assert.equal(res.content[0]?.text, '已保持沉默');
@@ -189,28 +193,52 @@ describe('startApplication with dependency overrides', () => {
       // 3. Explicit [沉默] or unused ticket leaves group quiet without leaking [沉默] to QQ
       const seenBeforeSilent = seenInputs.length;
       const sentBeforeSilent = sent.length;
-      emitPlatform({
-        conversation: makeConversationRef('group', '20001'),
-        conversationId: 'group:20001',
-        senderId: '30001',
-        selfId: '10002',
-        mentioned: true,
-        parts: [{type: 'text', text: '沉默-跳过'}],
-        text: '沉默-跳过',
-      });
-      await waitUntil(() => seenInputs.length === seenBeforeSilent + 1);
+      const loggedEvents: string[] = [];
+      const origConsoleError = console.error;
+      console.error = (...args: unknown[]) => {
+        loggedEvents.push(String(args[0] ?? ''));
+        origConsoleError(...args);
+      };
+      try {
+        emitPlatform({
+          conversation: makeConversationRef('group', '20001'),
+          conversationId: 'group:20001',
+          senderId: '30001',
+          selfId: '10002',
+          mentioned: true,
+          parts: [{type: 'text', text: '沉默-跳过'}],
+          text: '沉默-跳过',
+        });
+        await waitUntil(() => seenInputs.length === seenBeforeSilent + 1);
 
-      emitPlatform({
-        conversation: makeConversationRef('group', '20001'),
-        conversationId: 'group:20001',
-        senderId: '30001',
-        selfId: '10002',
-        mentioned: true,
-        parts: [{type: 'text', text: '沉默-误调'}],
-        text: '沉默-误调',
-      });
-      await waitUntil(() => seenInputs.length === seenBeforeSilent + 2);
+        emitPlatform({
+          conversation: makeConversationRef('group', '20001'),
+          conversationId: 'group:20001',
+          senderId: '30001',
+          selfId: '10002',
+          mentioned: true,
+          parts: [{type: 'text', text: '沉默-误调'}],
+          text: '沉默-误调',
+        });
+        await waitUntil(() => seenInputs.length === seenBeforeSilent + 2);
+
+        emitPlatform({
+          conversation: makeConversationRef('group', '20001'),
+          conversationId: 'group:20001',
+          senderId: '30001',
+          selfId: '10002',
+          mentioned: true,
+          parts: [{type: 'text', text: '漏调工具'}],
+          text: '漏调工具',
+        });
+        await waitUntil(() => seenInputs.length === seenBeforeSilent + 3);
+        await waitUntil(() => loggedEvents.some(l => l.includes('group_turn_text_without_tool')));
+      } finally {
+        console.error = origConsoleError;
+      }
       assert.equal(sent.length, sentBeforeSilent);
+      assert.ok(loggedEvents.some(l => l.includes('"event":"group_turn_silent"')));
+      assert.ok(loggedEvents.some(l => l.includes('"level":"warn","event":"group_turn_text_without_tool"')));
 
       // 4. DSH returns MODEL_DOES_NOT_SUPPORT_IMAGES -> clear user notice
       simulateUnsupportedImage = true;

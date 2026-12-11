@@ -35,9 +35,9 @@ function prependGroupInstruction(
 ): AgentContentPart[] {
   const prefix = promptRoute === 'proactive'
     ? '如需向群内主动发起一句话题，请调用 qq_send_message（凭据为 ' + replyTicket + '）；' +
-      '若觉得当前不合适开口，请不要调用工具（保持沉默）。\n主动开场：\n'
+      '直接回复普通文字群友看不见。若觉得当前不合适开口，请不要调用工具，只输出 [沉默]（保持沉默）。\n主动开场：\n'
     : '如需向群内回复，请调用 qq_send_message（凭据为 ' + replyTicket + '）；' +
-      '若当前无需回应（例如误触、纯起哄或他人正在对话），请不要调用工具（保持沉默）。\n群消息：';
+      '直接回复普通文字群友看不见。若当前无需回应（例如误触、纯起哄或他人正在对话），请不要调用工具，只输出 [沉默]（保持沉默）。\n群消息：';
   const firstTextIndex = content.findIndex((block): block is Extract<AgentContentPart, {type: 'text'}> => block.type === 'text');
   if (firstTextIndex >= 0) {
     const first = content[firstTextIndex] as Extract<AgentContentPart, {type: 'text'}>;
