@@ -601,4 +601,107 @@ describe('Phase 3A proactive hook initiator', () => {
       await coldPath.dispose();
     }
   });
+
+  it('consumes hook and arms minGap cooldown on silent proactive turns without charging dailyCount, 48h backoff, or 7-day dedup', async () => {
+    const dir = await makeTempDir();
+    const paths = resolveAppPaths(dir, path.join(dir, 'pkg'));
+    await mkdir(paths.dataDir, {recursive: true});
+
+    let clock = new Date(2026, 11, 11, 13, 0, 0).getTime();
+    await writeFile(paths.configFile, JSON.stringify({
+      ownerQQ: '10001',
+      allow: {groups: ['20001']},
+      chatting: {
+        mode: 'natural',
+        interestPrototypes: ['最近在玩什么游戏'],
+        proactive: {
+          enabled: true,
+          allowMicroThought: true,
+          minIdleMs: 600_000,
+          maxIdleMs: 21_600_000,
+          activeWithinMs: 172_800_000,
+          minRecentMessages: 2,
+          dailyMaxPerGroup: 1,
+          minGapMs: 3_600_000,
+          silenceObserveMs: 900_000,
+          silenceBackoffMs: 172_800_000,
+          sweepIntervalMs: 300_000,
+          ttlMs: 60_000,
+        },
+      },
+    }));
+    const config: Config = await loadConfig(paths);
+    const store = new JsonProactiveHookStore(paths.stateDir, {
+      vectorDim: 64,
+      activeWithinMs: config.chatting.proactive.activeWithinMs,
+      now: () => clock,
+    });
+
+    await store.recordGroupActivity('20001', clock);
+    clock += 1_000;
+    await store.recordGroupActivity('20001', clock);
+    await store.addHooks('20001', [
+      {kind: 'lore', summary: '昨晚聊的显卡驱动更新翻车记', notBefore: clock, expiresAt: clock + 86_400_000},
+    ]);
+
+    const enqueued: ChatMessage[] = [];
+    const coordinator = new GroupAttentionCoordinator({
+      config,
+      stateDir: paths.stateDir,
+      enqueue: msg => enqueued.push(msg),
+      hasPendingOwner: () => false,
+      now: () => clock,
+    });
+    // Use coordinator.proactive + same stateDir store check
+    try {
+      const proactiveStore = coordinator.proactiveStore!;
+      await proactiveStore.recordGroupActivity('20001', clock);
+
+      // Idle 600s -> triggers hook #1
+      clock += 600_000;
+      const initiated1 = await coordinator.proactive!.tryInitiateGroup('20001');
+      assert.equal(initiated1, true);
+      assert.equal(enqueued.length, 1);
+
+      // Cancelled / failed turn (silent: false) must NOT consume hook or arm minGapMs
+      coordinator.onProactiveTurnFinished(enqueued[0]!, {silent: false});
+      let st = await proactiveStore.getState('20001');
+      assert.equal(st.pendingHooks.length, 1);
+      assert.equal(st.lastInitiatedAt, 0);
+
+      // Triggers again cleanly after non-silent release
+      const initiatedRetry = await coordinator.proactive!.tryInitiateGroup('20001');
+      assert.equal(initiatedRetry, true);
+      assert.equal(enqueued.length, 2);
+
+      // Model actively chooses [沉默] (completed cleanly without sending)
+      coordinator.onProactiveTurnFinished(enqueued[1]!, {silent: true});
+      await coordinator.proactive!.flush();
+
+      st = await proactiveStore.getState('20001');
+      assert.equal(st.pendingHooks.length, 0);
+      assert.equal(st.dailyCount, 0);
+      assert.ok(st.lastInitiatedAt > 0);
+      assert.equal(st.pendingOutcome, undefined);
+      assert.equal(st.recentInitiations.length, 0);
+
+      // 5 minutes later (next sweep) -> blocked by minGapMs cooldown (no 5-minute infinite loop!)
+      clock += 300_000;
+      assert.equal(await coordinator.proactive!.tryInitiateGroup('20001'), false);
+
+      // Even after 15m observe window passes, 48h silenceBackoffUntil must remain 0
+      clock += 1_200_000;
+      assert.equal(await proactiveStore.settleExpiredOutcomeIfDue('20001', config.chatting.proactive.silenceBackoffMs), false);
+      assert.equal((await proactiveStore.getState('20001')).silenceBackoffUntil, 0);
+
+      // Once minGapMs (1h) elapses, dailyCount is still 0/1 and interestPrototype was NOT polluted in recentInitiations
+      clock += 2_400_000;
+      const initiatedLater = await coordinator.proactive!.tryInitiateGroup('20001');
+      assert.equal(initiatedLater, true);
+      assert.equal(enqueued.length, 3);
+      assert.ok(enqueued[2]!.text.includes('最近在玩什么游戏'));
+    } finally {
+      await coordinator.dispose();
+    }
+  });
 });

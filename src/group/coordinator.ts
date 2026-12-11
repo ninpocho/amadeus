@@ -266,10 +266,13 @@ export class GroupAttentionCoordinator {
     return this.proactive?.isStale(message) ?? false;
   }
 
-  onProactiveTurnFinished(message: ChatMessage): void {
-    if (message.promptRoute === 'proactive') {
-      this.proactive?.releaseInflight(message.conversationId);
+  onProactiveTurnFinished(message: ChatMessage, options?: {silent?: boolean}): void {
+    if (message.promptRoute !== 'proactive') return;
+    if (options?.silent && !this.isProactiveStale(message)) {
+      void this.proactive?.confirmSilent(message.conversationId);
+      return;
     }
+    this.proactive?.releaseInflight(message.conversationId);
   }
 
   onGroupExpired(message: ChatMessage): void {

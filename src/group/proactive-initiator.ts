@@ -56,6 +56,7 @@ export class ProactiveInitiator {
   private readonly liveActivityAt = new Map<string, number>();
   private readonly inflightGroups = new Map<string, InflightProactive>();
   private activityChain = Promise.resolve();
+  private confirmChain = Promise.resolve();
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private sweepChain = Promise.resolve();
   private disposed = false;
@@ -87,6 +88,7 @@ export class ProactiveInitiator {
 
   async flush(): Promise<void> {
     await this.activityChain;
+    await this.confirmChain;
     await this.deps.proactiveStore.flush();
   }
 
@@ -101,14 +103,40 @@ export class ProactiveInitiator {
     this.inflightGroups.delete(extractGroupId(conversationId));
   }
 
-  async confirmSent(conversationId: string, sentText: string): Promise<void> {
+  confirmSilent(conversationId: string): Promise<void> {
     const gid = extractGroupId(conversationId);
     const inflight = this.inflightGroups.get(gid);
     this.inflightGroups.delete(gid);
-    if (!inflight) return;
+    if (!inflight) return Promise.resolve();
+
+    const initiatedAt = this.now();
+    const task = this.confirmChain.then(async () => {
+      if (this.disposed || this.lifetime.signal.aborted) return;
+      await this.deps.proactiveStore.markInitiated(gid, {
+        hookId: inflight.hookId,
+        summary: inflight.summary,
+        observeWindowMs: 0,
+        initiatedAt,
+        silent: true,
+      });
+      logEvent('info', 'group_proactive_silenced', 'confirm_proactive_silence');
+    }).catch(error => {
+      if (!this.disposed && !this.lifetime.signal.aborted) {
+        logFailure('warn', 'group_proactive_confirm_failed', 'confirm_proactive_silence', error);
+      }
+    });
+    this.confirmChain = task;
+    return task;
+  }
+
+  confirmSent(conversationId: string, sentText: string): Promise<void> {
+    const gid = extractGroupId(conversationId);
+    const inflight = this.inflightGroups.get(gid);
+    this.inflightGroups.delete(gid);
+    if (!inflight) return Promise.resolve();
 
     const sentAt = this.now();
-    try {
+    const task = this.confirmChain.then(async () => {
       let vector: number[] | undefined;
       if (this.deps.embeddingClient && this.deps.config.embedding.enabled && sentText.trim()) {
         try {
@@ -131,11 +159,13 @@ export class ProactiveInitiator {
         latestActivityAt: this.liveActivityAt.get(gid),
       });
       logEvent('info', 'group_proactive_sent', 'confirm_proactive_send');
-    } catch (error) {
+    }).catch(error => {
       if (!this.disposed && !this.lifetime.signal.aborted) {
         logFailure('warn', 'group_proactive_confirm_failed', 'confirm_proactive_send', error);
       }
-    }
+    });
+    this.confirmChain = task;
+    return task;
   }
 
   private configuredModeFor(groupId: string): ChattingMode {
@@ -146,6 +176,7 @@ export class ProactiveInitiator {
     if (this.disposed || !this.deps.config.chatting.proactive.enabled) return Promise.resolve();
     const task = this.sweepChain.then(async () => {
       await this.activityChain;
+      await this.confirmChain;
       if (this.disposed || this.lifetime.signal.aborted) return;
       const groupIds = await this.deps.proactiveStore.listGroupIds();
       for (const gid of groupIds) {
@@ -167,6 +198,7 @@ export class ProactiveInitiator {
     const proactiveCfg = this.deps.config.chatting.proactive;
     if (this.disposed || this.lifetime.signal.aborted || !proactiveCfg.enabled) return false;
     await this.activityChain;
+    await this.confirmChain;
     if (!this.deps.config.groupAllowed(gid)) return false;
     if (this.inflightGroups.has(gid)) return false;
     if (this.configuredModeFor(gid) === 'mentionOnly') return false;
@@ -317,6 +349,7 @@ export class ProactiveInitiator {
     }
     this.lifetime.abort();
     await this.activityChain.catch(() => {});
+    await this.confirmChain.catch(() => {});
     await this.sweepChain.catch(() => {});
   }
 }

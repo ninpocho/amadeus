@@ -65,14 +65,21 @@ async function runChat(
   signal: AbortSignal,
   proactiveHooks?: {
     beforeSend?: (message: ChatMessage) => string | undefined;
-    onFinished?: (message: ChatMessage) => void;
+    onFinished?: (message: ChatMessage, outcome?: {silent: boolean}) => void;
   },
 ): Promise<void> {
+  let cancelledBeforeSend = false;
   const ticket = policy.issueTicket(message.conversationId, {
     route: message.promptRoute,
-    beforeSend: proactiveHooks?.beforeSend ? () => proactiveHooks.beforeSend!(message) : undefined,
+    beforeSend: proactiveHooks?.beforeSend
+      ? () => {
+        const reason = proactiveHooks.beforeSend!(message);
+        if (reason) cancelledBeforeSend = true;
+        return reason;
+      }
+      : undefined,
   });
-  let result: AgentResult;
+  let result: AgentResult | undefined;
   let stage: 'enrich' | 'agent' = 'enrich';
   let ticketUnused = false;
   try {
@@ -92,7 +99,8 @@ async function runChat(
     return;
   } finally {
     ticketUnused = policy.revokeTicket(ticket);
-    proactiveHooks?.onFinished?.(message);
+    const silent = Boolean(result?.reason === 'completed' && !cancelledBeforeSend);
+    proactiveHooks?.onFinished?.(message, {silent});
   }
   if (message.audience === 'group' && result.reason === 'completed' && ticketUnused) {
     logEvent('info', 'group_turn_silent', 'run_turn');
@@ -222,7 +230,7 @@ export async function startApplication(
         signal,
         {
           beforeSend: msg => (coordinator?.isProactiveStale(msg) ? '群内刚有新消息，已取消本次主动开场' : undefined),
-          onFinished: msg => coordinator?.onProactiveTurnFinished(msg),
+          onFinished: (msg, outcome) => coordinator?.onProactiveTurnFinished(msg, outcome),
         },
       ),
       {
