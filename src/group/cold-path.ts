@@ -7,7 +7,7 @@ import type { Config } from '../config.js';
 import { logEvent, logFailure } from '../log.js';
 import type { EmbeddingClient } from '../media/embedding.js';
 import type { ChatCompletionClient } from '../media/local-vlm.js';
-import { hasCode, validId } from '../record.js';
+import { hasCode, isRecord, validId } from '../record.js';
 import { containsSensitiveText } from '../sensitive.js';
 import type { ColdMemberUpdate, MemberStore } from './member-store.js';
 import type { MemoryDraft, MemoryStore } from './memory-store.js';
@@ -29,28 +29,33 @@ const backlogFileSchema = z.object({
 
 export type ColdBacklogItem = z.infer<typeof backlogEntrySchema>;
 
-const coldExtractionSchema = z.object({
-  memories: z.array(z.object({
-    kind: z.enum(['event', 'slang', 'fact']).default('event'),
-    summary: z.string().trim().min(1),
-    tags: z.array(z.string().trim().min(1)).max(8).optional(),
-    salience: z.number().min(0.05).max(1).optional(),
-  })).max(8).default([]),
-  memberUpdates: z.array(z.object({
-    memberCode: z.string().trim().regex(/^#u\d+$/u),
-    affinityDelta: z.number().min(-0.3).max(0.3).optional(),
-    observations: z.array(z.string().trim().min(1)).max(4).optional(),
-    relationshipNote: z.string().trim().optional(),
-    hook: z.string().trim().optional(),
-  })).max(10).default([]),
-  hooks: z.array(z.object({
-    kind: z.enum(['callback', 'lore']).default('callback'),
-    targetMemberCode: z.string().trim().regex(/^#u\d+$/u).optional(),
-    summary: z.string().trim().min(1),
-    delayHours: z.number().min(0).max(96).optional(),
-    ttlHours: z.number().min(4).max(168).optional(),
-  })).max(3).default([]),
-});
+export interface ColdExtractedMemory {
+  kind: 'event' | 'slang' | 'fact';
+  summary: string;
+  tags?: string[];
+  salience?: number;
+}
+
+export interface ColdExtractedHook {
+  kind: 'callback' | 'lore';
+  targetMemberCode?: string;
+  summary: string;
+  delayHours?: number;
+  ttlHours?: number;
+}
+
+export interface ColdExtractionResult {
+  memories: ColdExtractedMemory[];
+  memberUpdates: ColdMemberUpdate[];
+  hooks: ColdExtractedHook[];
+}
+
+interface GroupFailureState {
+  batchKey: string;
+  invalidJsonStreak: number;
+  totalStreak: number;
+  nextRetryAt: number;
+}
 
 export interface ColdPathDeps {
   config: Pick<Config['coldPath'], 'minBatchMessages' | 'maxBatchMessages' | 'flushIntervalMs'>;
@@ -68,7 +73,9 @@ export interface ColdPathDeps {
 }
 
 const MAX_BACKLOG_PER_GROUP = 200;
-const RETRY_COOLDOWN_MS = 120_000;
+const RETRY_BACKOFF_MS = [5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
+const POISON_INVALID_JSON_LIMIT = 3;
+const COLD_EXTRACTION_MAX_TOKENS = 1_500;
 const PHONE_RE = /\b1[3-9]\d{9}\b/gu;
 const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}/gu;
 const PRIVATE_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+)[^\s]*/giu;
@@ -106,21 +113,138 @@ function sanitizeForPrompt(
   return cleaned.slice(0, 220);
 }
 
-/** Parse strict JSON from local VLM completion output, stripping optional markdown code fences. */
-export function parseColdExtractionResponse(raw: string): z.infer<typeof coldExtractionSchema> | undefined {
-  let trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
-  if (fenced) trimmed = fenced[1]!.trim();
+function clampNumber(value: unknown, min: number, max: number): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(min, Math.min(max, value));
+}
+
+function asTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function asTrimmedStringArray(value: unknown, maxItems: number): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    const clean = asTrimmedString(item);
+    if (clean) out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function normalizeMemberCode(value: unknown): string | undefined {
+  const clean = asTrimmedString(value);
+  if (!clean) return undefined;
+  const match = /^#?u(\d+)$/iu.exec(clean);
+  return match ? `#u${match[1]}` : undefined;
+}
+
+function parseColdMemoryItem(raw: unknown): ColdExtractedMemory | undefined {
+  if (!isRecord(raw)) return undefined;
+  const summary = asTrimmedString(raw.summary);
+  if (!summary) return undefined;
+  const kind = raw.kind === 'slang' || raw.kind === 'fact' || raw.kind === 'event' ? raw.kind : 'event';
+  const tags = asTrimmedStringArray(raw.tags, 8);
+  const salience = clampNumber(raw.salience, 0.05, 1);
+  return {
+    kind,
+    summary,
+    ...(tags && tags.length > 0 ? {tags} : {}),
+    ...(salience !== undefined ? {salience} : {}),
+  };
+}
+
+function parseColdMemberUpdate(raw: unknown): ColdMemberUpdate | undefined {
+  if (!isRecord(raw)) return undefined;
+  const memberCode = normalizeMemberCode(raw.memberCode);
+  if (!memberCode) return undefined;
+  const affinityDelta = clampNumber(raw.affinityDelta, -0.3, 0.3);
+  const observations = asTrimmedStringArray(raw.observations, 4);
+  const relationshipNote = asTrimmedString(raw.relationshipNote);
+  const hook = asTrimmedString(raw.hook);
+  return {
+    memberCode,
+    ...(affinityDelta !== undefined ? {affinityDelta} : {}),
+    ...(observations && observations.length > 0 ? {observations} : {}),
+    ...(relationshipNote ? {relationshipNote} : {}),
+    ...(hook ? {hook} : {}),
+  };
+}
+
+function parseColdHookItem(raw: unknown): ColdExtractedHook | undefined {
+  if (!isRecord(raw)) return undefined;
+  const summary = asTrimmedString(raw.summary);
+  if (!summary) return undefined;
+  const kind = raw.kind === 'lore' || raw.kind === 'callback' ? raw.kind : 'callback';
+  const targetMemberCode = normalizeMemberCode(raw.targetMemberCode);
+  const delayHours = clampNumber(raw.delayHours, 0, 96);
+  const ttlHours = clampNumber(raw.ttlHours, 4, 168);
+  return {
+    kind,
+    summary,
+    ...(targetMemberCode ? {targetMemberCode} : {}),
+    ...(delayHours !== undefined ? {delayHours} : {}),
+    ...(ttlHours !== undefined ? {ttlHours} : {}),
+  };
+}
+
+function stripThinkingAndFences(raw: string): string {
+  let cleaned = raw.replace(/<think>[\s\S]*?<\/think>/giu, '');
+  const trailingThinkEnd = cleaned.lastIndexOf('</think>');
+  if (trailingThinkEnd >= 0) {
+    cleaned = cleaned.slice(trailingThinkEnd + '</think>'.length);
+  }
+  cleaned = cleaned.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(cleaned);
+  if (fenced) cleaned = fenced[1]!.trim();
+  return cleaned;
+}
+
+/**
+ * Fault-tolerant JSON parser for local VLM extraction output:
+ * strips reasoning `<think>` blocks and markdown fences, validates top-level structure,
+ * and sanitizes/clamps each item individually so one bad entry never invalidates an entire batch.
+ */
+export function parseColdExtractionResponse(raw: string): ColdExtractionResult | undefined {
+  const trimmed = stripThinkingAndFences(raw);
   const start = trimmed.indexOf('{');
   const end = trimmed.lastIndexOf('}');
   if (start < 0 || end <= start) return undefined;
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(trimmed.slice(start, end + 1));
-    const result = coldExtractionSchema.safeParse(parsed);
-    return result.success ? result.data : undefined;
+    parsed = JSON.parse(trimmed.slice(start, end + 1));
   } catch {
     return undefined;
   }
+  if (!isRecord(parsed)) return undefined;
+
+  const hasExpectedKey = Object.hasOwn(parsed, 'memories') ||
+    Object.hasOwn(parsed, 'memberUpdates') ||
+    Object.hasOwn(parsed, 'hooks');
+  if (!hasExpectedKey) return undefined;
+
+  const isOptionalArray = (v: unknown) => v === undefined || v === null || Array.isArray(v);
+  if (!isOptionalArray(parsed.memories) || !isOptionalArray(parsed.memberUpdates) || !isOptionalArray(parsed.hooks)) {
+    return undefined;
+  }
+
+  const memories = (Array.isArray(parsed.memories) ? parsed.memories : [])
+    .map(parseColdMemoryItem)
+    .filter((item): item is ColdExtractedMemory => Boolean(item))
+    .slice(0, 8);
+  const memberUpdates = (Array.isArray(parsed.memberUpdates) ? parsed.memberUpdates : [])
+    .map(parseColdMemberUpdate)
+    .filter((item): item is ColdMemberUpdate => Boolean(item))
+    .slice(0, 10);
+  const hooks = (Array.isArray(parsed.hooks) ? parsed.hooks : [])
+    .map(parseColdHookItem)
+    .filter((item): item is ColdExtractedHook => Boolean(item))
+    .slice(0, 3);
+
+  return {memories, memberUpdates, hooks};
 }
 
 /**
@@ -132,7 +256,7 @@ export class ColdPathProcessor {
   private readonly backlogs = new Map<string, ColdBacklogItem[]>();
   private readonly inflightLoads = new Map<string, Promise<ColdBacklogItem[]>>();
   private readonly loadedGroups = new Set<string>();
-  private readonly lastFailedAt = new Map<string, number>();
+  private readonly failures = new Map<string, GroupFailureState>();
   private readonly secrets: readonly string[];
   private readonly sensitivePaths: readonly string[];
   private readonly maxBacklogPerGroup: number;
@@ -272,6 +396,8 @@ export class ColdPathProcessor {
     const currentNow = this.now();
     for (const [gid, items] of this.backlogs) {
       if (items.length === 0) continue;
+      const failure = this.failures.get(gid);
+      if (failure && currentNow < failure.nextRetryAt) continue;
       const oldest = items[0]!;
       const ageDue = items.length >= 4 && currentNow - oldest.timestamp >= this.deps.config.flushIntervalMs;
       if (items.length >= this.deps.config.minBatchMessages || ageDue) {
@@ -292,14 +418,49 @@ export class ColdPathProcessor {
     return processed;
   }
 
+  private recordFailure(
+    groupId: string,
+    kind: 'llm' | 'invalid_json' | 'persist',
+    batchKey: string,
+  ): {skipPoison: boolean} {
+    const prev = this.failures.get(groupId);
+    const totalStreak = (prev?.totalStreak ?? 0) + 1;
+    const sameBatch = prev?.batchKey === batchKey;
+    const invalidJsonStreak = kind === 'invalid_json'
+      ? (sameBatch ? prev.invalidJsonStreak + 1 : 1)
+      : (sameBatch ? prev.invalidJsonStreak : 0);
+
+    if (kind === 'invalid_json' && invalidJsonStreak >= POISON_INVALID_JSON_LIMIT) {
+      this.failures.delete(groupId);
+      return {skipPoison: true};
+    }
+
+    const backoffMs = RETRY_BACKOFF_MS[Math.min(totalStreak - 1, RETRY_BACKOFF_MS.length - 1)]!;
+    this.failures.set(groupId, {
+      batchKey,
+      invalidJsonStreak,
+      totalStreak,
+      nextRetryAt: this.now() + backoffMs,
+    });
+    return {skipPoison: false};
+  }
+
+  private async consumeProcessedBatch(groupId: string, batchLastSeq: number): Promise<void> {
+    // Consume only entries that belonged to this processed batch (immune to head trimming during inference)
+    const currentList = await this.loadBacklog(groupId);
+    const remaining = currentList.filter(entry => (entry.seq ?? 0) > batchLastSeq);
+    this.backlogs.set(groupId, remaining);
+    await this.persistBacklog(groupId, remaining);
+  }
+
   private async processGroup(groupId: string, force: boolean): Promise<boolean> {
     if (this.disposed || this.lifetime.signal.aborted || !this.deps.chatClient) return false;
     if (!force && this.deps.hasPendingOwner()) return false;
 
     const currentNow = this.now();
     if (!force) {
-      const failedAt = this.lastFailedAt.get(groupId) ?? 0;
-      if (failedAt > 0 && currentNow - failedAt < RETRY_COOLDOWN_MS) return false;
+      const failure = this.failures.get(groupId);
+      if (failure && currentNow < failure.nextRetryAt) return false;
     }
 
     const list = await this.loadBacklog(groupId);
@@ -333,11 +494,11 @@ export class ColdPathProcessor {
           {role: 'system', content: COLD_EXTRACTION_SYSTEM_PROMPT},
           {role: 'user', content: `请整理以下群聊片段：\n${transcript}`},
         ],
-        {temperature: 0.1, maxTokens: 900, jsonMode: true},
+        {temperature: 0.1, maxTokens: COLD_EXTRACTION_MAX_TOKENS, jsonMode: true},
         this.lifetime.signal,
       );
     } catch (error) {
-      this.lastFailedAt.set(groupId, this.now());
+      this.recordFailure(groupId, 'llm', batchKey);
       if (!this.disposed && !this.lifetime.signal.aborted) {
         logFailure('warn', 'group_cold_path_failed', 'extract_cold_memories', error);
       }
@@ -346,12 +507,16 @@ export class ColdPathProcessor {
 
     const extracted = parseColdExtractionResponse(rawOutput);
     if (!extracted) {
-      this.lastFailedAt.set(groupId, this.now());
+      const {skipPoison} = this.recordFailure(groupId, 'invalid_json', batchKey);
       logFailure('warn', 'group_cold_path_invalid_json', 'parse_cold_extraction', new Error('invalid json'));
+      if (skipPoison) {
+        await this.consumeProcessedBatch(groupId, batchLastSeq);
+        logFailure('warn', 'group_cold_path_poison_skipped', 'skip_poison_cold_batch', new Error('invalid json'));
+      }
       return false;
     }
 
-    this.lastFailedAt.delete(groupId);
+    this.failures.delete(groupId);
 
     const safeSummaries = extracted.memories
       .map(m => ({...m, summary: sanitizeForPrompt(m.summary, this.secrets, this.sensitivePaths)}))
@@ -408,20 +573,20 @@ export class ColdPathProcessor {
         await this.deps.proactiveStore?.addHooks(groupId, hookDrafts);
       }
     } catch (error) {
-      this.lastFailedAt.set(groupId, this.now());
+      this.recordFailure(groupId, 'persist', batchKey);
       if (!this.disposed && !this.lifetime.signal.aborted) {
         logFailure('warn', 'group_cold_path_persist_failed', 'persist_cold_memories', error);
       }
       return false;
     }
 
-    // Consume only entries that belonged to this processed batch (immune to head trimming during inference)
-    const currentList = await this.loadBacklog(groupId);
-    const remaining = currentList.filter(entry => (entry.seq ?? 0) > batchLastSeq);
-    this.backlogs.set(groupId, remaining);
-    await this.persistBacklog(groupId, remaining);
+    await this.consumeProcessedBatch(groupId, batchLastSeq);
     logEvent('info', 'group_cold_path_processed', 'extract_cold_memories');
     return true;
+  }
+
+  async flush(): Promise<void> {
+    await Promise.allSettled([this.processChain, this.persistChain]);
   }
 
   async dispose(): Promise<void> {

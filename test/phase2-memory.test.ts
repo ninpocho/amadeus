@@ -644,4 +644,133 @@ describe('ColdPathProcessor & Phase 2 coordinator integration', () => {
     await waitUntil(() => sweptQuietGroup);
     await restarted.dispose();
   });
+
+  it('tolerantly parses thinking blocks, null fields, normalized codes, clamped bounds, and drops single bad entries', () => {
+    const raw = [
+      '<think>思考草稿：{"tmp": 123}</think>',
+      '```json',
+      JSON.stringify({
+        memories: [
+          {kind: 'unknown-kind', summary: '群友聊起周末去爬山', tags: null, salience: 0},
+          {kind: 'fact', summary: '   ', tags: ['空摘要']},
+          null,
+        ],
+        memberUpdates: [
+          {memberCode: 'u1', affinityDelta: 0.9, observations: ['早睡早起', '', null], relationshipNote: null, hook: null},
+          {memberCode: 'invalid-user', affinityDelta: 0.1},
+        ],
+        hooks: [
+          {kind: 'callback', targetMemberCode: null, summary: '问问周末爬山累不累', delayHours: 200, ttlHours: 1},
+          {kind: 'lore', targetMemberCode: 'u2', summary: '群里的咖啡豆推荐', delayHours: null, ttlHours: null},
+          {kind: 'lore', summary: ''},
+        ],
+      }),
+      '```',
+    ].join('\n');
+
+    const parsed = parseColdExtractionResponse(raw);
+    assert.ok(parsed);
+    assert.equal(parsed.memories.length, 1);
+    assert.equal(parsed.memories[0]?.kind, 'event');
+    assert.equal(parsed.memories[0]?.salience, 0.05);
+
+    assert.equal(parsed.memberUpdates.length, 1);
+    assert.equal(parsed.memberUpdates[0]?.memberCode, '#u1');
+    assert.equal(parsed.memberUpdates[0]?.affinityDelta, 0.3);
+    assert.deepEqual(parsed.memberUpdates[0]?.observations, ['早睡早起']);
+    assert.equal(parsed.memberUpdates[0]?.relationshipNote, undefined);
+
+    assert.equal(parsed.hooks.length, 2);
+    assert.equal(parsed.hooks[0]?.targetMemberCode, undefined);
+    assert.equal(parsed.hooks[0]?.delayHours, 96);
+    assert.equal(parsed.hooks[0]?.ttlHours, 4);
+    assert.equal(parsed.hooks[1]?.targetMemberCode, '#u2');
+
+    // Unrelated JSON without expected extraction keys must still be rejected
+    assert.equal(parseColdExtractionResponse('{"status":"ok"}'), undefined);
+  });
+
+  it('applies 5m/15m backoff and skips poison batch after 3 invalid_json failures while keeping backlog on LLM errors', async () => {
+    const dir = await makeTempDir();
+    let clock = 1_700_000_000_000;
+    let mode: 'invalid' | 'throw' | 'ok' = 'invalid';
+    let calls = 0;
+
+    const memoryStore = new JsonGroupMemoryStore(dir, {vectorDim: 64, now: () => clock});
+    const memberStore = new JsonGroupMemberStore(dir, {now: () => clock});
+    const processor = new ColdPathProcessor(dir, {
+      config: {minBatchMessages: 2, maxBatchMessages: 2, flushIntervalMs: 300_000},
+      memoryStore,
+      memberStore,
+      hasPendingOwner: () => false,
+      chatClient: {
+        async complete() {
+          calls += 1;
+          if (mode === 'invalid') return 'not valid json at all';
+          if (mode === 'throw') throw new Error('vlm offline');
+          return JSON.stringify({memories: [{summary: '后续正常消息'}], memberUpdates: []});
+        },
+      },
+      now: () => clock,
+    });
+
+    try {
+      // Seed 3 messages: batch 1 takes [m1, m2]; m3 stays behind poison batch
+      await processor.enqueueMessage('20001', {memberCode: '#u1', displayName: 'A', text: 'm1', timestamp: clock});
+      clock += 1_000;
+      await processor.enqueueMessage('20001', {memberCode: '#u1', displayName: 'A', text: 'm2', timestamp: clock});
+      await waitUntil(() => calls === 1);
+
+      // Enqueue m3 at +1m during 5m backoff -> must NOT call LLM again before 5m elapses
+      clock += 60_000;
+      await processor.enqueueMessage('20001', {memberCode: '#u1', displayName: 'A', text: 'm3', timestamp: clock});
+      await processor.sweepDueGroups();
+      await processor.flush();
+      assert.equal(calls, 1);
+
+      // Advance past 5m -> invalid_json #2 triggers 15m backoff
+      clock += 240_000;
+      await processor.sweepDueGroups();
+      await waitUntil(() => calls === 2);
+
+      // 10m later (< 15m backoff) -> still suppressed
+      clock += 600_000;
+      await processor.sweepDueGroups();
+      await processor.flush();
+      assert.equal(calls, 2);
+
+      // +5m more (total 15m) -> invalid_json #3 hits POISON_INVALID_JSON_LIMIT -> consumes [m1, m2] poison batch!
+      clock += 300_000;
+      await processor.sweepDueGroups();
+      await waitUntil(() => calls === 3);
+
+      const backlogPath = path.join(dir, 'chatting', 'groups', '20001', 'cold-backlog.json');
+      await waitUntil(async () => {
+        const afterPoison = JSON.parse(await readFile(backlogPath, 'utf8')) as {items: Array<{text: string}>};
+        return afterPoison.items.length === 1 && afterPoison.items[0]?.text === 'm3';
+      });
+
+      // Next batch [m3, m4]: transient LLM errors NEVER trigger poison skip, even after 4 failures
+      mode = 'throw';
+      await processor.enqueueMessage('20001', {memberCode: '#u1', displayName: 'A', text: 'm4', timestamp: clock});
+      await waitUntil(() => calls === 4);
+      for (const waitMs of [300_000, 900_000, 1_800_000]) {
+        clock += waitMs;
+        await processor.sweepDueGroups();
+        await processor.flush();
+      }
+      assert.equal(calls, 7);
+      const keptAfterThrow = JSON.parse(await readFile(backlogPath, 'utf8')) as {items: Array<{text: string}>};
+      assert.deepEqual(keptAfterThrow.items.map(i => i.text), ['m3', 'm4']);
+
+      // Server recovers -> batch [m3, m4] succeeds once backoff expires
+      mode = 'ok';
+      clock += 1_800_000;
+      await processor.sweepDueGroups();
+      await waitUntil(() => calls === 8);
+      await waitUntil(async () => (await memoryStore.list('20001')).length === 1);
+    } finally {
+      await processor.dispose();
+    }
+  });
 });
