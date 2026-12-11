@@ -98,6 +98,7 @@ export interface ProactiveStore {
       observeWindowMs: number;
       initiatedAt?: number;
       latestActivityAt?: number;
+      silent?: boolean;
     },
   ): Promise<void>;
   settleExpiredOutcomeIfDue(groupId: string, backoffMs: number): Promise<boolean>;
@@ -370,6 +371,7 @@ export class JsonProactiveHookStore implements ProactiveStore {
       observeWindowMs: number;
       initiatedAt?: number;
       latestActivityAt?: number;
+      silent?: boolean;
     },
   ): Promise<void> {
     const gid = extractGroupId(groupId);
@@ -377,44 +379,50 @@ export class JsonProactiveHookStore implements ProactiveStore {
     const currentNow = this.now();
     const initiatedAt = input.initiatedAt ?? currentNow;
     const observeUntil = initiatedAt + input.observeWindowMs;
+    const isSilent = Boolean(input.silent);
     this.pruneState(state, currentNow);
-    const today = localDayKey(initiatedAt);
-    if (state.dayKey !== today) {
+    if (!isSilent) {
+      const today = localDayKey(initiatedAt);
+      if (state.dayKey !== today) {
+        state.dayKey = today;
+        state.dailyCount = 0;
+      }
       state.dayKey = today;
-      state.dailyCount = 0;
+      state.dailyCount += 1;
     }
-    state.dayKey = today;
-    state.dailyCount += 1;
     state.lastInitiatedAt = initiatedAt;
     if (input.hookId) {
       state.pendingHooks = state.pendingHooks.filter(h => h.id !== input.hookId);
     }
-    const latestActivity = Math.max(state.lastGroupMessageAt, input.latestActivityAt ?? 0);
-    if (latestActivity >= initiatedAt && latestActivity <= observeUntil) {
-      state.pendingOutcome = undefined;
-      logEvent('info', 'group_proactive_engaged', 'settle_proactive_outcome');
-    } else {
-      state.pendingOutcome = {
-        ...(input.hookId ? {hookId: input.hookId} : {}),
-        summary: input.summary.slice(0, 140),
-        initiatedAt,
-        observeUntil,
-      };
-    }
 
-    const dedupText = (input.sentText || input.summary).replace(/\s+/gu, ' ').trim();
-    if (dedupText) {
-      const prepared = prepareMemoryVector(input.vector, this.vectorDim);
-      const modelSpace = prepared.length > 0 && input.modelSpace
-        ? buildModelSpace(input.modelSpace, prepared.length)
-        : undefined;
-      state.recentInitiations.push({
-        text: dedupText.slice(0, 220),
-        ...(prepared.length > 0 ? {embeddingB64: encodeFloat32Base64(prepared), dim: prepared.length, modelSpace} : {}),
-        createdAt: currentNow,
-      });
-      if (state.recentInitiations.length > MAX_RECENT_INITIATIONS) {
-        state.recentInitiations.splice(0, state.recentInitiations.length - MAX_RECENT_INITIATIONS);
+    if (!isSilent) {
+      const latestActivity = Math.max(state.lastGroupMessageAt, input.latestActivityAt ?? 0);
+      if (latestActivity >= initiatedAt && latestActivity <= observeUntil) {
+        state.pendingOutcome = undefined;
+        logEvent('info', 'group_proactive_engaged', 'settle_proactive_outcome');
+      } else {
+        state.pendingOutcome = {
+          ...(input.hookId ? {hookId: input.hookId} : {}),
+          summary: input.summary.slice(0, 140),
+          initiatedAt,
+          observeUntil,
+        };
+      }
+
+      const dedupText = (input.sentText || input.summary).replace(/\s+/gu, ' ').trim();
+      if (dedupText) {
+        const prepared = prepareMemoryVector(input.vector, this.vectorDim);
+        const modelSpace = prepared.length > 0 && input.modelSpace
+          ? buildModelSpace(input.modelSpace, prepared.length)
+          : undefined;
+        state.recentInitiations.push({
+          text: dedupText.slice(0, 220),
+          ...(prepared.length > 0 ? {embeddingB64: encodeFloat32Base64(prepared), dim: prepared.length, modelSpace} : {}),
+          createdAt: currentNow,
+        });
+        if (state.recentInitiations.length > MAX_RECENT_INITIATIONS) {
+          state.recentInitiations.splice(0, state.recentInitiations.length - MAX_RECENT_INITIATIONS);
+        }
       }
     }
 
