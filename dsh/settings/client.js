@@ -824,7 +824,7 @@ window.__ModuleLoader__.load({
         event.preventDefault();
         if (!editingMember) return;
         const traits = editingMember.traitsText
-          .split(/[,，\n]+/u)
+          .split(/[,，、\n]+/u)
           .map(s => s.trim())
           .filter(Boolean)
           .slice(0, 4);
@@ -945,7 +945,7 @@ window.__ModuleLoader__.load({
                       ),
                     ),
                     h('div', {style: rowStyle},
-                      h('label', null, '确认特征（最多 4 个，逗号分隔） ',
+                      h('label', null, '确认特征（最多 4 个，逗号或顿号分隔） ',
                         h('input', {
                           type: 'text',
                           style: {width: '280px'},
