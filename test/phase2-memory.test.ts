@@ -18,6 +18,7 @@ import {
   prepareMemoryVector,
 } from '../src/group/memory-store.js';
 import { createHttpEmbeddingClient, ManagedEmbeddingClient, type EmbeddingClient } from '../src/media/embedding.js';
+import { LlamaServerSupervisor } from '../src/media/llama-supervisor.js';
 import {
   createHttpChatCompletionClient,
   ManagedLlamaServer,
@@ -309,6 +310,101 @@ describe('Local VLM HTTP client & ManagedLlamaServer', () => {
 
     await managed.dispose();
     assert.equal(kills, 1);
+  });
+
+  it('prevents orphan spawn when disposed during health check, isolates caller abort, and awaits child exit on dispose', async () => {
+    // 1. Dispose during initial isHealthy() must NOT spawn a child process
+    let spawnCount1 = 0;
+    let resolveHealth!: (res: Response) => void;
+    const sup1 = new LlamaServerSupervisor(
+      {
+        executablePath: 'llama-server.exe',
+        modelPath: 'model.gguf',
+        port: 18081,
+        ctxSize: 2048,
+        gpuLayers: 99,
+        threads: 4,
+        idleTimeoutMs: 0,
+        startupTimeoutMs: 2000,
+      },
+      {
+        exists: () => true,
+        pollIntervalMs: 10,
+        fetchImpl: () => new Promise<Response>(resolve => { resolveHealth = resolve; }),
+        spawnProcess: () => {
+          spawnCount1++;
+          throw new Error('must not spawn after dispose');
+        },
+      },
+    );
+    const ensurePromise = sup1.ensureRunning(AbortSignal.timeout(2000));
+    await waitUntil(() => Boolean(resolveHealth));
+    const disposePromise1 = sup1.dispose();
+    resolveHealth(new Response('not ready', {status: 503}));
+    await assert.rejects(() => ensurePromise);
+    await disposePromise1;
+    assert.equal(spawnCount1, 0);
+
+    // 2. Caller A aborting during startup must not kill shared startup for Caller B; dispose() must wait for delayed exit
+    let healthy = false;
+    let spawnCount2 = 0;
+    let exited = false;
+    let exitListener: ((code: number | null) => void) | undefined;
+    let killedFlag = false;
+    const fakeProc: ManagedProcessLike = {
+      get killed() { return killedFlag; },
+      get exitCode() { return exited ? 0 : null; },
+      kill() {
+        killedFlag = true;
+        healthy = false;
+        setTimeout(() => {
+          exited = true;
+          exitListener?.(0);
+        }, 30);
+        return true;
+      },
+      once(event, listener) {
+        if (event === 'exit') exitListener = listener as (code: number | null) => void;
+      },
+    };
+    const sup2 = new LlamaServerSupervisor(
+      {
+        executablePath: 'llama-server.exe',
+        modelPath: 'model.gguf',
+        port: 18082,
+        ctxSize: 2048,
+        gpuLayers: 99,
+        threads: 4,
+        idleTimeoutMs: 0,
+        startupTimeoutMs: 2000,
+      },
+      {
+        exists: () => true,
+        pollIntervalMs: 10,
+        stopTimeoutMs: 1000,
+        fetchImpl: async () => new Response(JSON.stringify({status: healthy ? 'ok' : 'loading'}), {status: healthy ? 200 : 503}),
+        spawnProcess: () => {
+          spawnCount2++;
+          setTimeout(() => { healthy = true; }, 45);
+          return fakeProc;
+        },
+      },
+    );
+
+    const callerA = new AbortController();
+    const waitA = sup2.ensureRunning(callerA.signal);
+    const waitB = sup2.ensureRunning(AbortSignal.timeout(2000));
+    await waitUntil(() => spawnCount2 === 1);
+    callerA.abort(new Error('caller-a-cancelled'));
+    await assert.rejects(() => waitA, /caller-a-cancelled/);
+    await waitB;
+    assert.equal(spawnCount2, 1);
+    assert.equal(killedFlag, false);
+
+    // dispose() must await delayed child exit before resolving
+    await sup2.dispose();
+    assert.equal(killedFlag, true);
+    assert.equal(exited, true);
   });
 });
 

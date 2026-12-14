@@ -147,6 +147,193 @@ describe('TurnExecution state machine', () => {
       (error: unknown) => error instanceof OperationError && error.reason === 'invalid_state',
     );
   });
+
+  it('keeps full turn budget after UncertainSubmission once DSH confirms turn start', async () => {
+    const dir = await makeTempDir();
+    const activeTurns = createActiveTurnStore(dir);
+    let capturedTurn!: import('../src/agent/turn-execution.js').PendingTurn;
+
+    const execution = new TurnExecution(
+      {
+        async confirmSession() {},
+        async prompt() {
+          throw new UncertainSubmission('session/prompt', 'timeout');
+        },
+        async readSessionEvents(sessionId) { return {type: 'session/snapshot', sessionId, records: []}; },
+        async findQueuedItem() { return undefined; },
+        async removeQueuedItem() {},
+      },
+      {async bind() { return {sessionId: 's1'}; }},
+      activeTurns,
+      {ownerMs: 600, uncertainMs: 60, reconciliationMs: 25, historyMs: 15},
+    );
+
+    const runPromise = execution.run(
+      {conversationId: 'private:10001', audience: 'owner', content: [{type: 'text', text: '长任务'}]},
+      undefined,
+      turn => { capturedTurn = turn; },
+    );
+
+    await waitUntil(() => Boolean(capturedTurn));
+    const {requestId, sessionId} = capturedTurn.record;
+    // Confirm start well before uncertainMs (60ms)
+    setTimeout(() => {
+      capturedTurn.observe({
+        type: 'session/event',
+        sessionId,
+        event: {type: 'user/message', data: {turn: 1, source: {kind: 'user', rpcId: requestId}}},
+      });
+    }, 15);
+    // Complete well AFTER uncertainMs (60ms) but within ownerMs (600ms)
+    setTimeout(() => {
+      capturedTurn.observe({
+        type: 'session/event',
+        sessionId,
+        event: {type: 'assistant/message', data: {turn: 1, message: {content: [{type: 'text', text: '长回合正常完成'}]}}},
+      });
+      capturedTurn.observe({
+        type: 'session/event',
+        sessionId,
+        event: {type: 'turn/end', data: {turn: 1, reason: {kind: 'completed'}}},
+      });
+    }, 110);
+
+    const result = await runPromise;
+    assert.deepEqual(result, {reason: 'completed', text: '长回合正常完成'});
+  });
+
+  it('skips duplicate prompt on retry when turn already completed or queued, and uses full owner budget when retried', async () => {
+    const dir = await makeTempDir();
+    const activeTurns = createActiveTurnStore(dir);
+    const {watchTurn} = await import('../src/agent/turn-execution.js');
+
+    // Case A: Original turn already completed before restart -> readSessionEvents recovers without calling prompt()
+    const reqCompleted = '22222222-2222-4222-8222-222222222222';
+    await activeTurns.save({
+      sessionId: 's1',
+      conversationId: 'private:10001',
+      requestId: reqCompleted,
+      retryContent: [{type: 'text', text: '已完成消息'}],
+    }, AbortSignal.timeout(5000));
+    let promptCallsA = 0;
+    const execA = new TurnExecution(
+      {
+        async confirmSession() {},
+        async prompt() { promptCallsA++; return undefined; },
+        async readSessionEvents(sessionId) {
+          return {
+            type: 'session/snapshot',
+            sessionId,
+            records: [
+              {type: 'user/message', data: {turn: 1, source: {kind: 'user', rpcId: reqCompleted}}},
+              {type: 'assistant/message', data: {turn: 1, message: {content: [{type: 'text', text: '崩溃前已完成'}]}}},
+              {type: 'turn/end', data: {turn: 1, reason: {kind: 'completed'}}},
+            ],
+          };
+        },
+        async findQueuedItem() { return undefined; },
+        async removeQueuedItem() {},
+      },
+      {async bind() { return {sessionId: 's1'}; }},
+      activeTurns,
+      {ownerMs: 600, uncertainMs: 60, reconciliationMs: 25, historyMs: 15},
+    );
+    const resA = await execA.retry(
+      watchTurn({sessionId: 's1', conversationId: 'private:10001', requestId: reqCompleted}),
+      [{type: 'text', text: '已完成消息'}],
+    );
+    assert.equal(promptCallsA, 0);
+    assert.deepEqual(resA, {reason: 'completed', text: '崩溃前已完成'});
+
+    // Case B: Original request is still queued -> reattaches without calling prompt() and completes after uncertainMs
+    const reqQueued = '33333333-3333-4333-8333-333333333333';
+    await activeTurns.save({
+      sessionId: 's1',
+      conversationId: 'private:10001',
+      requestId: reqQueued,
+      retryContent: [{type: 'text', text: '排队中消息'}],
+    }, AbortSignal.timeout(5000));
+    let promptCallsB = 0;
+    const turnB = watchTurn({sessionId: 's1', conversationId: 'private:10001', requestId: reqQueued});
+    const execB = new TurnExecution(
+      {
+        async confirmSession() {},
+        async prompt() { promptCallsB++; return undefined; },
+        async readSessionEvents(sessionId) { return {type: 'session/snapshot', sessionId, records: []}; },
+        async findQueuedItem() { return 'queued-item-42'; },
+        async removeQueuedItem() {},
+      },
+      {async bind() { return {sessionId: 's1'}; }},
+      activeTurns,
+      {ownerMs: 600, uncertainMs: 60, reconciliationMs: 25, historyMs: 15},
+    );
+    const retryPromiseB = execB.retry(turnB, [{type: 'text', text: '排队中消息'}]);
+    setTimeout(() => {
+      turnB.observe({
+        type: 'session/event',
+        sessionId: 's1',
+        event: {type: 'user/message', data: {turn: 2, source: {kind: 'user', rpcId: reqQueued}}},
+      });
+      turnB.observe({
+        type: 'session/event',
+        sessionId: 's1',
+        event: {type: 'assistant/message', data: {turn: 2, message: {content: [{type: 'text', text: '排队任务完成'}]}}},
+      });
+      turnB.observe({
+        type: 'session/event',
+        sessionId: 's1',
+        event: {type: 'turn/end', data: {turn: 2, reason: {kind: 'completed'}}},
+      });
+    }, 100);
+    const resB = await retryPromiseB;
+    assert.equal(promptCallsB, 0);
+    assert.deepEqual(resB, {reason: 'completed', text: '排队任务完成'});
+
+    // Case C: Not found in history or queue -> retries prompt() and succeeds beyond uncertainMs using full ownerMs budget
+    const reqRetried = '44444444-4444-4444-8444-444444444444';
+    await activeTurns.save({
+      sessionId: 's1',
+      conversationId: 'private:10001',
+      requestId: reqRetried,
+      retryContent: [{type: 'text', text: '需要补发'}],
+    }, AbortSignal.timeout(5000));
+    let promptCallsC = 0;
+    const turnC = watchTurn({sessionId: 's1', conversationId: 'private:10001', requestId: reqRetried});
+    const execC = new TurnExecution(
+      {
+        async confirmSession() {},
+        async prompt() { promptCallsC++; return undefined; },
+        async readSessionEvents(sessionId) { return {type: 'session/snapshot', sessionId, records: []}; },
+        async findQueuedItem() { return undefined; },
+        async removeQueuedItem() {},
+      },
+      {async bind() { return {sessionId: 's1'}; }},
+      activeTurns,
+      {ownerMs: 600, uncertainMs: 60, reconciliationMs: 25, historyMs: 15},
+    );
+    const retryPromiseC = execC.retry(turnC, [{type: 'text', text: '需要补发'}]);
+    await waitUntil(() => promptCallsC === 1);
+    setTimeout(() => {
+      turnC.observe({
+        type: 'session/event',
+        sessionId: 's1',
+        event: {type: 'user/message', data: {turn: 3, source: {kind: 'user', rpcId: reqRetried}}},
+      });
+      turnC.observe({
+        type: 'session/event',
+        sessionId: 's1',
+        event: {type: 'assistant/message', data: {turn: 3, message: {content: [{type: 'text', text: '补发长回合完成'}]}}},
+      });
+      turnC.observe({
+        type: 'session/event',
+        sessionId: 's1',
+        event: {type: 'turn/end', data: {turn: 3, reason: {kind: 'completed'}}},
+      });
+    }, 100);
+    const resC = await retryPromiseC;
+    assert.equal(promptCallsC, 1);
+    assert.deepEqual(resC, {reason: 'completed', text: '补发长回合完成'});
+  });
 });
 
 describe('DshAgent lifecycle, recovery, and interaction gating', () => {
