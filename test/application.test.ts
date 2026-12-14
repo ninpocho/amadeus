@@ -261,4 +261,109 @@ describe('startApplication with dependency overrides', () => {
       await runPromise.catch(() => {});
     }
   });
+
+  it('suppresses group error notices on soft-wake failures and sanitizes direct group failure notices', async () => {
+    const home = await makeTempDir();
+    const paths = resolveAppPaths(home, path.join(home, 'pkg'));
+    await mkdir(paths.dataDir, {recursive: true});
+    await writeFile(paths.configFile, JSON.stringify({
+      ownerQQ: '10001',
+      allow: {groups: ['20001']},
+      snowluma: {botQQ: '10002', accessToken: 'snow-secret'},
+      chatting: {
+        mode: 'lively',
+        directWindowMs: 0,
+        softWindowMs: 0,
+        bias: 5,
+      },
+    }));
+    const config = await loadConfig(paths);
+
+    const sent: Array<{conversationId: string; text: string}> = [];
+    let emitPlatform!: (msg: PlatformMessage) => void;
+    const fakePlatform: PlatformPort = {
+      async run(options: PlatformRun) {
+        emitPlatform = options.receive;
+        options.report({state: 'connected'});
+        await new Promise<void>(resolve => {
+          if (options.signal.aborted) return resolve();
+          options.signal.addEventListener('abort', () => resolve(), {once: true});
+        });
+      },
+      async send(conversationId: string, text: string) {
+        sent.push({conversationId, text});
+        return {status: 'sent'};
+      },
+    };
+
+    const shutdown = new AbortController();
+    let appReadyResolve!: () => void;
+    const appReady = new Promise<void>(resolve => { appReadyResolve = resolve; });
+    const seenRoutes: Array<string | undefined> = [];
+
+    const runPromise = startApplication(
+      undefined,
+      status => {
+        if (status.ready) appReadyResolve();
+      },
+      shutdown.signal,
+      {
+        paths,
+        config,
+        readPersona: async () => emptyProfile,
+        platform: fakePlatform,
+        dshToken: 'dsh-secret',
+        replyListenPort: 0,
+        createAgent: async () => ({
+          async start(report) {
+            report({connected: true, recovery: 'idle'});
+          },
+          async run(input) {
+            seenRoutes.push(input.promptRoute);
+            throw new Error('simulated agent failure');
+          },
+        }),
+      },
+    );
+
+    try {
+      await appReady;
+
+      // 1. Soft-wake failure must stay silent in the group
+      emitPlatform({
+        conversation: makeConversationRef('group', '20001'),
+        conversationId: 'group:20001',
+        senderId: '30001',
+        senderName: '群友A',
+        selfId: '10002',
+        mentioned: false,
+        parts: [{type: 'text', text: '大家今天晚饭吃什么呀？'}],
+        text: '大家今天晚饭吃什么呀？',
+      });
+      await waitUntil(() => seenRoutes.length === 1);
+      assert.notEqual(seenRoutes[0], 'direct');
+      await new Promise(resolve => setTimeout(resolve, 40));
+      assert.equal(sent.length, 0);
+
+      // 2. Direct @ mention failure sends a non-technical group-safe notice
+      emitPlatform({
+        conversation: makeConversationRef('group', '20001'),
+        conversationId: 'group:20001',
+        senderId: '30001',
+        senderName: '群友A',
+        selfId: '10002',
+        mentioned: true,
+        parts: [{type: 'text', text: '帮我看一下这个'}],
+        text: '帮我看一下这个',
+      });
+      await waitUntil(() => sent.length === 1);
+      assert.equal(seenRoutes[1], 'direct');
+      assert.equal(sent[0]?.conversationId, 'group:20001');
+      assert.equal(sent[0]?.text, '本次消息处理失败，请稍后重试。');
+      assert.ok(!sent[0]?.text.includes('DSH'));
+    } finally {
+      shutdown.abort();
+      await runPromise.catch(() => {});
+    }
+  });
 });

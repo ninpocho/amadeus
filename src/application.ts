@@ -40,7 +40,31 @@ import { hasCode, isRecord } from './record.js';
 
 const ENRICH_TIMEOUT_MS = 30_000;
 
-function deliveryNotice(error: unknown, stage: 'enrich' | 'agent'): string {
+function shouldNotifyDeliveryFailure(message: Pick<ChatMessage, 'audience' | 'promptRoute'>): boolean {
+  if (message.audience === 'owner') return true;
+  return !message.promptRoute || message.promptRoute === 'direct';
+}
+
+function deliveryNotice(
+  error: unknown,
+  stage: 'enrich' | 'agent',
+  audience: ChatMessage['audience'] = 'owner',
+): string {
+  if (audience === 'group') {
+    if (hasCode(error, 'MODEL_DOES_NOT_SUPPORT_IMAGES')) {
+      return '暂时无法查看图片，请用文字描述一下。';
+    }
+    if (hasCode(error, 'IMAGE_TYPE_MISMATCH') || hasCode(error, 'INVALID_IMAGE_BASE64')) {
+      return '这张图片暂时无法识别，请换一张重试。';
+    }
+    if (isRecord(error) && error.status === 413) {
+      return '图片体积过大，请压缩后再试。';
+    }
+    if (stage === 'enrich' && failureReason(error) === 'timeout') {
+      return '图片加载超时，请稍后再试。';
+    }
+    return '本次消息处理失败，请稍后重试。';
+  }
   if (hasCode(error, 'MODEL_DOES_NOT_SUPPORT_IMAGES')) {
     return '当前模型不支持图片，请在配置中关闭图片直传或启用本地识图。';
   }
@@ -95,11 +119,13 @@ async function runChat(
   } catch (error) {
     if (signal.aborted) return;
     logFailure('error', 'agent_delivery_failed', stage === 'enrich' ? 'enrich_media' : 'run_turn', error);
-    await output.sendText(message.conversationId, deliveryNotice(error, stage));
+    if (shouldNotifyDeliveryFailure(message)) {
+      await output.sendText(message.conversationId, deliveryNotice(error, stage, message.audience));
+    }
     return;
   } finally {
     ticketUnused = policy.revokeTicket(ticket);
-    const silent = Boolean(result?.reason === 'completed' && !cancelledBeforeSend);
+    const silent = Boolean(ticketUnused && result?.reason === 'completed' && !cancelledBeforeSend);
     proactiveHooks?.onFinished?.(message, {silent});
   }
   if (message.audience === 'group' && result.reason === 'completed' && ticketUnused) {
