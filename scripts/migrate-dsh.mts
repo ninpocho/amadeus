@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import yaml from 'js-yaml';
 import { writeAtomicFile } from '../src/atomic-file.js';
 import { packageRoot, readObject, resolveAppPaths } from '../src/config.js';
+import { dumpCordisPatch, loadCordisPatch } from '../src/cordis-yaml.js';
 import { hasCode, isRecord } from '../src/record.js';
 
 const profile = 'desktop';
@@ -23,8 +23,7 @@ async function readOptional(filename: string): Promise<Buffer | undefined> {
 
 async function migrate(): Promise<void> {
   const originalPatch = await readOptional(patch);
-  const operations: unknown = yaml.load(originalPatch?.toString('utf8') ?? '') ?? [];
-  if (!Array.isArray(operations)) throw new Error('Desktop 的 profile 补丁应为数组');
+  const operations = loadCordisPatch(originalPatch?.toString('utf8') ?? '');
   const legacyConfigPath = path.join(packageRoot, 'config.json');
   const legacyConfig = await readOptional(legacyConfigPath);
   const writes = new Map<string, Buffer>();
@@ -64,7 +63,7 @@ async function migrate(): Promise<void> {
     const backupDir = path.join(dshHome, '_backups', 'amadeus', profile);
     await mkdir(backupDir, {recursive:true});
     await copyFile(patch, path.join(backupDir, randomUUID() + '.yml'));
-    await writeAtomicFile(patch, yaml.dump(updated, {noRefs:true, lineWidth:-1}), {mode: 0o644});
+    await writeAtomicFile(patch, dumpCordisPatch(updated), {mode: 0o644});
   }
   console.log('迁移完成，请从 DSH 插件管理器安装 Amadeus bundle。');
 }

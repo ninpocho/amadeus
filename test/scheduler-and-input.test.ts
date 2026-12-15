@@ -475,6 +475,37 @@ describe('createTurnTracker & sensitive check', () => {
     assert.deepEqual(ended, {text: '重复片段', reason: 'completed'});
   });
 
+  it('deduplicates overlapping assistant/message events by seq across snapshot and live frames', () => {
+    const tracker = createTurnTracker('req-seq');
+    tracker.observe({
+      type: 'session/snapshot',
+      sessionId: 'sess-1',
+      records: [
+        {type: 'turn/start', seq: 1, data: {turn: 3}},
+        {type: 'user/message', seq: 2, data: {turn: 3, source: {kind: 'user', rpcId: 'req-seq'}}},
+        {type: 'assistant/message', seq: 3, data: {turn: 3, message: {content: [{type: 'text', text: '第一段'}]}}},
+      ],
+    });
+    // Live frame replays seq: 3 (overlap with snapshot) -> must be ignored
+    tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {type: 'assistant/message', seq: 3, data: {turn: 3, message: {content: [{type: 'text', text: '第一段'}]}}},
+    });
+    // New live frame seq: 4 -> appended once
+    tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {type: 'assistant/message', seq: 4, data: {turn: 3, message: {content: [{type: 'text', text: '第二段'}]}}},
+    });
+    const ended = tracker.observe({
+      type: 'session/event',
+      sessionId: 'sess-1',
+      event: {type: 'turn/end', seq: 5, data: {turn: 3, reason: {kind: 'completed'}}},
+    });
+    assert.deepEqual(ended, {text: '第一段第二段', reason: 'completed'});
+  });
+
   it('detects known secrets, tokens, tickets, and targeted host paths without blocking generic technical text', () => {
     const sensitivePaths = ['C:\\Users\\Alice', 'D:\\repo\\Amadeus'];
     assert.equal(detectSensitiveCategory('包含 my-secret-token 的文本', {knownSecrets: ['my-secret-token']}), 'known_secret');

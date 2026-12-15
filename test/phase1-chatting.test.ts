@@ -85,6 +85,34 @@ describe('HTTP Embedding client & prototype cache', () => {
     assert.deepEqual(second, first);
     assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
   });
+
+  it('does not serve stale vectors after an embed failure for a new same-length key', async () => {
+    let shouldFail = false;
+    let calls = 0;
+    const cache = new PrototypeVectorCache({
+      async embed(texts) {
+        calls++;
+        if (shouldFail) throw new Error('transient embed failure');
+        return texts.map(t => (t.startsWith('新') ? [0, 1] : [1, 0]));
+      },
+    });
+    const signal = AbortSignal.timeout(3000);
+
+    const oldVecs = await cache.get(['旧A', '旧B'], signal);
+    assert.deepEqual(oldVecs, [[1, 0], [1, 0]]);
+    assert.equal(calls, 1);
+
+    // Same-length new key fails transiently -> must NOT bind oldVecs to the new key
+    shouldFail = true;
+    await assert.rejects(() => cache.get(['新A', '新B'], signal), /transient embed failure/);
+    assert.equal(calls, 2);
+
+    // Subsequent call for the new key must retry embedding and return fresh vectors
+    shouldFail = false;
+    const newVecs = await cache.get(['新A', '新B'], signal);
+    assert.equal(calls, 3);
+    assert.deepEqual(newVecs, [[0, 1], [0, 1]]);
+  });
 });
 
 describe('Passive buffer, zero-cost guards, and batcher', () => {

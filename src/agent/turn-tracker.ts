@@ -6,6 +6,7 @@ export function createTurnTracker(requestId: string) {
   let matchedTurn: string | number | undefined;
   let queued: {target: string; index: number} | undefined;
   let text = '';
+  const seenAssistantSeqs = new Set<number>();
 
   function isRequestMessage(message: unknown): boolean {
     return isRecord(message) && isRecord(message.source) && message.source.kind === 'user' &&
@@ -37,7 +38,10 @@ export function createTurnTracker(requestId: string) {
         openTurn = undefined;
         queued = undefined;
         if (matchedTurn !== undefined && events.some(event => event.data.turn === matchedTurn &&
-            (event.type === 'turn/start' || event.type === 'assistant/message'))) text = '';
+            (event.type === 'turn/start' || event.type === 'assistant/message'))) {
+          text = '';
+          seenAssistantSeqs.clear();
+        }
       }
 
       for (const event of events) {
@@ -53,6 +57,10 @@ export function createTurnTracker(requestId: string) {
         }
         if (turn === undefined || turn !== matchedTurn) continue;
         if (event.type === 'assistant/message' && isRecord(message) && Array.isArray(message.content)) {
+          if (typeof event.seq === 'number') {
+            if (seenAssistantSeqs.has(event.seq)) continue;
+            seenAssistantSeqs.add(event.seq);
+          }
           for (const block of message.content as unknown[]) {
             if (isRecord(block) && block.type === 'text' && typeof block.text === 'string') text += block.text;
           }
