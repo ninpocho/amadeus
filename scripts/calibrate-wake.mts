@@ -1,8 +1,18 @@
 import { readFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { calibrateWakeWeights, parseCalibrationJsonl } from '../src/group/calibration.js';
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isMainModule(): boolean {
+  if (!process.argv[1]) return false;
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  const entryPath = path.resolve(process.argv[1]);
+  return process.platform === 'win32'
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
+}
+
+if (isMainModule()) {
   const inputPath = process.argv[2];
   if (!inputPath) {
     console.error('用法: node dist/scripts/calibrate-wake.mjs <samples.jsonl>');
