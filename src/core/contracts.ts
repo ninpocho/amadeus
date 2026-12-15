@@ -131,6 +131,21 @@ export interface AgentRunInput {
   content: AgentContentPart[];
 }
 
+export type HarnessRecoveryState = 'idle' | 'retrying';
+
+export interface HarnessStatus {
+  connected: boolean;
+  recovery: HarnessRecoveryState;
+}
+
 export interface AgentPort {
-  run(input: AgentRunInput, replyTicket?: string): Promise<AgentResult>;
+  run(input: AgentRunInput, replyTicket?: string, signal?: AbortSignal): Promise<AgentResult>;
+}
+
+export interface AgentHarness extends AgentPort {
+  start(
+    report: (status: HarnessStatus) => void,
+    deliverRecovered: (destination: string, result: AgentResult) => Promise<void>,
+    signal: AbortSignal,
+  ): Promise<void>;
 }

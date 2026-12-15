@@ -22,6 +22,7 @@ export interface EventStreamOptions {
 export class DshEventStream {
   private readonly desired = new Set<string>();
   private subscribe?: (id: string) => void;
+  private unsubscribe?: (id: string) => void;
   private readonly handshakeTimeoutMs: number;
   private readonly reconnectDelayMs: number;
   private readonly createSocket: (url: URL, cookie: string) => WebSocket;
@@ -75,16 +76,17 @@ export class DshEventStream {
   }
 
   follow(id: string): void { this.desired.add(id); this.subscribe?.(id); }
-  forget(id: string): void { this.desired.delete(id); }
+  forget(id: string): void { this.desired.delete(id); this.unsubscribe?.(id); }
 
   private async *events(onOpen: () => void, signal: AbortSignal): AsyncGenerator<DshEvent> {
-    const exchange = this.rpc.authenticate();
+    const exchange = this.rpc.authenticate(signal);
     const cookie = await exchange;
     signal.throwIfAborted();
     const url = new URL('/api/remote.mux', this.base);
     url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
     const socket = this.createSocket(url, cookie);
     const streams = new Map<string, string>();
+    const sessionToStream = new Map<string, string>();
     const subscribed = new Set<string>();
     const inbox: DshEvent[] = [];
     let wake: (() => void) | undefined;
@@ -123,15 +125,34 @@ export class DshEventStream {
       const streamId = randomUUID();
       subscribed.add(sessionId);
       streams.set(streamId, sessionId);
+      sessionToStream.set(sessionId, streamId);
       openStream(streamId, 'session/follow', {request: {address: {kind: 'session', sessionId}, maxMessages: 200}});
+    };
+    const unsubscribe = (sessionId: string) => {
+      const streamId = sessionToStream.get(sessionId);
+      if (!streamId) return;
+      sessionToStream.delete(sessionId);
+      streams.delete(streamId);
+      subscribed.delete(sessionId);
+      if (ended) return;
+      try {
+        socket.send(JSON.stringify({type: 'close', streamId}));
+      } catch {
+        // Ignore send failures on already-closing sockets; disconnect cleanup will follow.
+      }
     };
     const open = () => {
       if (ended) return;
       opened = true;
       clearTimeout(handshakeDeadline);
-      this.subscribe = subscribe;
-      for (const id of this.desired) subscribe(id);
       openStream(eventStreamId, '$events', {});
+      if (ended) return;
+      this.subscribe = subscribe;
+      this.unsubscribe = unsubscribe;
+      for (const id of this.desired) {
+        if (ended) return;
+        subscribe(id);
+      }
       if (!ended) onOpen();
     };
     const disconnected = (event: Event) => {
@@ -156,8 +177,9 @@ export class DshEventStream {
       if (type === 'end' || type === 'error') {
         if (type === 'error' && !global && id && isRecord(error) && error.code === 'session/not-found') {
           streams.delete(streamId);
+          if (sessionToStream.get(id) === streamId) sessionToStream.delete(id);
           subscribed.delete(id);
-          this.forget(id);
+          this.desired.delete(id);
           enqueue({type: 'session/missing', sessionId: id});
           return;
         }
@@ -168,6 +190,7 @@ export class DshEventStream {
         if (global) return close();
         if (!id) return;
         streams.delete(streamId);
+        if (sessionToStream.get(id) === streamId) sessionToStream.delete(id);
         subscribed.delete(id);
         if (this.desired.has(id)) {
           const timer = setTimeout(() => {
@@ -205,6 +228,7 @@ export class DshEventStream {
       close();
       signal.removeEventListener('abort', close);
       this.subscribe = undefined;
+      this.unsubscribe = undefined;
       this.rpc.invalidate(exchange);
       for (const timer of timers) clearTimeout(timer);
       socket.removeEventListener('open', open);

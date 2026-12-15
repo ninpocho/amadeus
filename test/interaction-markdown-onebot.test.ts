@@ -16,8 +16,8 @@ describe('ownerRequest interaction adapter', () => {
       async value => { responses.push(value); },
     );
     assert.equal(await approval.answer('等一下'), 'invalid');
-    assert.equal(await approval.answer('通过'), 'answered');
-    assert.equal(await approval.answer('reject'), 'answered');
+    assert.equal(await approval.answer('  通过 \n'), 'answered');
+    assert.equal(await approval.answer('  reject  '), 'answered');
     assert.deepEqual(responses, ['allowed-once', 'rejected']);
 
     const questionResponses: unknown[] = [];
@@ -227,6 +227,19 @@ describe('DshEventStream WebSocket lifecycle', () => {
 
       await waitUntil(() => events.length >= 3);
       assert.deepEqual(events.map(e => e.type), ['approval/requested', 'session/event', 'session/missing']);
+
+      // Follow another session and then forget it: should send a close frame for that streamId.
+      stream.follow('sess-2');
+      await waitUntil(() => ws.sent.some(m =>
+        m.type === 'open' && m.endpoint === 'session/follow' &&
+        (m.payload as {args?: {request?: {address?: {sessionId?: string}}}} | undefined)?.args?.request?.address?.sessionId === 'sess-2',
+      ));
+      const follow2 = ws.sent.find(m =>
+        m.type === 'open' && m.endpoint === 'session/follow' &&
+        (m.payload as {args?: {request?: {address?: {sessionId?: string}}}} | undefined)?.args?.request?.address?.sessionId === 'sess-2',
+      )!;
+      stream.forget('sess-2');
+      assert.ok(ws.sent.some(m => m.type === 'close' && m.streamId === follow2.streamId));
     } finally {
       controller.abort();
       await listenPromise.catch(() => {});

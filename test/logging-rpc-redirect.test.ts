@@ -103,6 +103,54 @@ describe('DshRpcClient HTTP error code parsing', () => {
       server.closeAllConnections();
     }
   });
+
+  it('aborts authenticate(signal) promptly and invalidates aliased cookie promises on 401', async () => {
+    let authCalls = 0;
+    const server = createServer((req, res) => {
+      if (req.url?.startsWith('/?token=')) {
+        authCalls++;
+        if (authCalls === 1) {
+          // Slow first auth to test caller abort
+          setTimeout(() => {
+            if (!res.writableEnded) res.writeHead(200, {'set-cookie': 'dsh=cookie-1; Path=/'}).end();
+          }, 120);
+          return;
+        }
+        res.writeHead(200, {'set-cookie': `dsh=cookie-${authCalls}; Path=/`}).end();
+        return;
+      }
+      if (req.url === '/api/ping') {
+        if (req.headers.cookie === 'dsh=cookie-1') {
+          res.writeHead(401).end();
+          return;
+        }
+        res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({ok: true}));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const rpc = new DshRpcClient(`http://127.0.0.1:${address.port}`, 'test-token');
+
+    try {
+      const abortController = new AbortController();
+      const pending = rpc.authenticate(abortController.signal);
+      abortController.abort(new Error('shutdown'));
+      await assert.rejects(() => pending, /shutdown/);
+
+      // Subsequent request with a live signal should wait for cookie-1, hit 401, invalidate it, and succeed with cookie-2.
+      const res = await rpc.request('/api/ping', {signal: AbortSignal.timeout(3000)});
+      assert.equal(res.status, 200);
+      assert.equal(authCalls, 2);
+      await res.body?.cancel();
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
 });
 
 describe('OneBotPlatform validated 302 redirect handling', () => {

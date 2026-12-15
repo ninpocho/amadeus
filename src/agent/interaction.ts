@@ -6,8 +6,9 @@ export function ownerRequest(frame: Interaction, respond: (value: unknown) => Pr
   if (frame.type === 'approval/requested') {
     return {id, prompt: '工具 ' + frame.toolName + ' 请求审批。' + (frame.reason ?? '') + '\n回复“通过”或“拒绝”。',
       async answer(text) {
-        if (/^(通过|同意|允许|批准|yes|y|approve|ok)$/i.test(text)) await respond('allowed-once');
-        else if (/^(拒绝|不同意|不允许|驳回|no|n|reject|deny)$/i.test(text)) await respond('rejected');
+        const normalized = text.trim();
+        if (/^(通过|同意|允许|批准|yes|y|approve|ok)$/i.test(normalized)) await respond('allowed-once');
+        else if (/^(拒绝|不同意|不允许|驳回|no|n|reject|deny)$/i.test(normalized)) await respond('rejected');
         else return 'invalid';
         return 'answered';
       }};
