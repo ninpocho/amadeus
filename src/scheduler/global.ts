@@ -42,6 +42,23 @@ export function formatGroupMessageHeader(message: ChatMessage): string {
   return `[${speaker}${owner}${reply}${mention}]`;
 }
 
+function mergeContextBlocks(values: readonly (string | undefined)[]): string | undefined {
+  const nonEmpty = values.map(v => v?.trim()).filter((v): v is string => Boolean(v));
+  if (nonEmpty.length === 0) return undefined;
+  if (nonEmpty.length === 1) return nonEmpty[0];
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const block of nonEmpty) {
+    for (const line of block.split(/\r?\n/u)) {
+      const key = line.trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      lines.push(line);
+    }
+  }
+  return lines.length ? lines.join('\n') : undefined;
+}
+
 export function coalesceGroupMessages(messages: readonly ChatMessage[]): ChatMessage {
   const first = messages[0];
   if (!first) throw new Error('不能合并空消息批次');
@@ -97,6 +114,8 @@ export function coalesceGroupMessages(messages: readonly ChatMessage[]): ChatMes
   const ttls = messages.map(m => m.ttlMs).filter((ttl): ttl is number => ttl !== undefined);
   const ttlMs = ttls.length > 0 ? Math.max(...ttls) : undefined;
   const promptRoute = messages.find(m => m.promptRoute === 'direct')?.promptRoute ?? latest.promptRoute;
+  const memoryContext = mergeContextBlocks(messages.map(m => m.memoryContext));
+  const memberRoster = mergeContextBlocks(messages.map(m => m.memberRoster));
 
   return {
     conversation: latest.conversation,
@@ -118,8 +137,8 @@ export function coalesceGroupMessages(messages: readonly ChatMessage[]): ChatMes
     ...(messages.some(m => m.quoteTargetIsOther) ? {quoteTargetIsOther: true} : {}),
     ...(ttlMs !== undefined ? {ttlMs} : {}),
     ...(promptRoute ? {promptRoute} : {}),
-    ...(latest.memoryContext ? {memoryContext: latest.memoryContext} : {}),
-    ...(latest.memberRoster ? {memberRoster: latest.memberRoster} : {}),
+    ...(memoryContext ? {memoryContext} : {}),
+    ...(memberRoster ? {memberRoster} : {}),
     ...(batchMessageIds.length ? {batchMessageIds} : {}),
     ...(batchPassiveSeqs.length ? {batchPassiveSeqs} : {}),
     ...(softWakeChargeIds.length ? {softWakeChargeIds} : {}),

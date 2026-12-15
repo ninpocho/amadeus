@@ -81,6 +81,7 @@ export function resolveEffectiveMode(
 
 export class GroupOcoController {
   private readonly states = new Map<string, GroupOcoState>();
+  private readonly inflightLoads = new Map<string, Promise<GroupOcoState>>();
   private readonly inflightCharges = new Set<string>();
   private writes = Promise.resolve();
 
@@ -101,28 +102,41 @@ export class GroupOcoController {
       return existing;
     }
 
-    const preset = MODE_PRESETS[mode];
-    const currentNow = this.now();
-    let loaded: GroupOcoState | undefined;
-    try {
-      const raw = await readFile(this.fileFor(groupId), 'utf8');
-      loaded = groupStateSchema.parse(JSON.parse(raw.replace(/^\uFEFF/, '')));
-    } catch (error) {
-      if (!hasCode(error, 'ENOENT')) {
-        logFailure('warn', 'group_oco_state_read_failed', 'load_group_oco_state', error, 'invalid_config');
-      }
+    let pending = this.inflightLoads.get(groupId);
+    if (!pending) {
+      const preset = MODE_PRESETS[mode];
+      const currentNow = this.now();
+      const task = (async (): Promise<GroupOcoState> => {
+        let loaded: GroupOcoState | undefined;
+        try {
+          const raw = await readFile(this.fileFor(groupId), 'utf8');
+          loaded = groupStateSchema.parse(JSON.parse(raw.replace(/^\uFEFF/, '')));
+        } catch (error) {
+          if (!hasCode(error, 'ENOENT')) {
+            logFailure('warn', 'group_oco_state_read_failed', 'load_group_oco_state', error, 'invalid_config');
+          }
+        }
+        const state: GroupOcoState = loaded ?? {
+          version: 1,
+          lambda: preset.lambdaBase,
+          updatedAt: currentNow,
+          closureCooldownUntil: 0,
+          lastBotReplyAt: 0,
+          thresholdBias: 0,
+        };
+        this.states.set(groupId, state);
+        return state;
+      })().finally(() => {
+        if (this.inflightLoads.get(groupId) === task) {
+          this.inflightLoads.delete(groupId);
+        }
+      });
+      this.inflightLoads.set(groupId, task);
+      pending = task;
     }
 
-    const state: GroupOcoState = loaded ?? {
-      version: 1,
-      lambda: preset.lambdaBase,
-      updatedAt: currentNow,
-      closureCooldownUntil: 0,
-      lastBotReplyAt: 0,
-      thresholdBias: 0,
-    };
+    const state = await pending;
     this.calibrateCrossRestart(state, mode);
-    this.states.set(groupId, state);
     return state;
   }
 
