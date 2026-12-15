@@ -50,6 +50,7 @@ const controlResponseSchema = z.object({
   ok: z.boolean(),
   data: z.unknown().optional(),
   error: z.string().optional(),
+  errorKind: z.enum(['validation', 'not_ready', 'internal']).optional(),
 });
 
 export type BridgeControlRequest = z.infer<typeof controlRequestSchema>;

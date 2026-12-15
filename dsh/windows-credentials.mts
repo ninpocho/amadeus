@@ -54,6 +54,9 @@ public static class AmadeusCredentials {
         }
         try {
             Credential credential = (Credential)Marshal.PtrToStructure(handle, typeof(Credential));
+            if (credential.CredentialBlobSize == 0 || credential.CredentialBlob == IntPtr.Zero) {
+                return string.Empty;
+            }
             byte[] bytes = new byte[credential.CredentialBlobSize];
             try {
                 Marshal.Copy(credential.CredentialBlob, bytes, 0, bytes.Length);
@@ -121,7 +124,7 @@ async function credentials(origin: string, operation: Operation): Promise<string
   return new Promise((resolve, reject) => {
     const failure = () => reject(new Error('Windows 凭据管理器操作失败'));
     const child = execFile(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-      {windowsHide: true, timeout: 8_000, maxBuffer: 16_384}, (error, stdout) => {
+      {windowsHide: true, timeout: 20_000, maxBuffer: 16_384}, (error, stdout) => {
         if (error) return failure();
         try {
           const value: unknown = JSON.parse(stdout);

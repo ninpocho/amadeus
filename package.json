@@ -11,7 +11,7 @@
   },
   "exports": {
     ".": "./dist/dsh/plugin.mjs",
-    "./client": "./dsh/settings/client.js",
+    "./client": "./dist/dsh/settings/client.js",
     "./group-guard": "./dsh/group-guard/index.mjs",
     "./mcp": "./dist/src/mcp-snowluma-safe.js"
   },
@@ -21,7 +21,6 @@
     "dsh/cordis.patch.yml",
     "dsh/group-guard",
     "dsh/plugin-detail.md",
-    "dsh/settings/client.js",
     "locale/en.json",
     "config.example.json"
   ],
@@ -40,7 +39,7 @@
     }
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\" && tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\" && tsc -p tsconfig.json && node scripts/build-settings-client.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "tsc -p tsconfig.test.json && node --test build-test/test/*.test.js",
     "start": "node dist/src/bridge.js",

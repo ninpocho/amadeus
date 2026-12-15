@@ -15,6 +15,7 @@ import { hasPersonaConfigError } from '../src/persona/settings.js';
 import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
 import type { PlatformStatus } from '../src/core/contracts.js';
+import { OperationError } from '../src/failure.js';
 import { logEvent, logFailure } from '../src/log.js';
 import type { DshHost } from './host-types.mjs';
 
@@ -161,7 +162,11 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
           clearTimeout(item.timer);
           pendingIpc.delete(ipcResponse.id);
           if (ipcResponse.ok) item.resolve(ipcResponse.data);
-          else item.reject(new Error(ipcResponse.error || 'control_failed'));
+          else if (ipcResponse.errorKind === 'validation') {
+            item.reject(new OperationError('dispatch_bridge_control', 'invalid_config'));
+          } else {
+            item.reject(new Error(ipcResponse.error || 'control_failed'));
+          }
           return;
         }
         const report = parseBridgeStatus(rawReport);
@@ -212,16 +217,19 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
           return {restarted: false, ownerBusy: true};
         }
       }
+      let restarted = false;
       const run = lifecycleChain.then(async () => {
         if (disposed) return;
         const current = child;
         child = undefined;
         await stopChild(current);
+        if (disposed) return;
         await start();
+        if (!disposed) restarted = true;
       });
       lifecycleChain = run.catch(() => {});
       await run;
-      return {restarted: true};
+      return {restarted};
     }
 
     const unregister = registerSettings(ctx, async () => {
