@@ -1,4 +1,11 @@
-import type { AgentInteraction, AgentPort, AgentResult, AgentRunInput } from '../core/contracts.js';
+import type {
+  AgentHarness,
+  AgentInteraction,
+  AgentResult,
+  AgentRunInput,
+  HarnessRecoveryState,
+  HarnessStatus,
+} from '../core/contracts.js';
 import { OperationError } from '../failure.js';
 import { logFailure } from '../log.js';
 import { createActiveTurnStore, resolveRetryContent, type ActiveTurnStore } from './active-turn.js';
@@ -9,12 +16,8 @@ import { ownerRequest } from './interaction.js';
 import type { SessionBinding } from './session-binding.js';
 import { discardTurnRecord, TurnExecution, watchTurn, type TurnBudgets } from './turn-execution.js';
 
-export type RecoveryState = 'idle' | 'retrying';
-
-export interface DshStatus {
-  connected: boolean;
-  recovery: RecoveryState;
-}
+export type RecoveryState = HarnessRecoveryState;
+export type DshStatus = HarnessStatus;
 
 interface ControlEvents {
   offer(request: AgentInteraction): void;
@@ -30,11 +33,12 @@ type AgentClient = Pick<
 type AgentStream = Pick<DshEventStream, 'follow' | 'listen'>;
 type AgentBinding = Pick<SessionBinding, 'bind' | 'ownsPrivateSession'>;
 
-export class DshAgent implements AgentPort {
+export class DshAgent implements AgentHarness {
   private active?: PendingTurn;
   private running = false;
   private interactions = Promise.resolve();
   private interactionConnection = new AbortController();
+  private lifecycleSignal?: AbortSignal;
   private readonly execution: TurnExecution;
 
   constructor(
@@ -48,8 +52,14 @@ export class DshAgent implements AgentPort {
     this.execution = new TurnExecution(client, binding, activeTurns, budgets);
   }
 
-  async start(report: (status: DshStatus) => void,
+  async start(report: (status: HarnessStatus) => void,
     deliverRecovered: (destination: string, result: AgentResult) => Promise<void>, signal: AbortSignal): Promise<void> {
+    this.lifecycleSignal = signal;
+    signal.addEventListener('abort', () => {
+      this.interactionConnection.abort();
+      this.interactionConnection = new AbortController();
+      this.finish();
+    }, {once: true});
     const record = await this.activeTurns.read().catch(error => {
       logFailure('error', 'turn_recovery_read_failed', 'read_active_turn', error);
     });
@@ -69,14 +79,16 @@ export class DshAgent implements AgentPort {
         if (signal.aborted) return;
         let result: AgentResult;
         try {
-          result = await this.execution.retry(retry.turn, retry.content);
+          result = await this.execution.retry(retry.turn, retry.content, signal);
         } finally {
           this.finish();
           recovery = 'idle';
           publish();
         }
         if (!signal.aborted) await deliverRecovered(retry.turn.record.conversationId, result);
-      }).catch(error => logFailure('warn', 'turn_recovery_failed', 'retry_turn', error));
+      }).catch(error => {
+        if (!signal.aborted) logFailure('warn', 'turn_recovery_failed', 'retry_turn', error);
+      });
     }
     publish();
     void this.events.listen(frame => this.handle(frame), isConnected => {
@@ -93,11 +105,15 @@ export class DshAgent implements AgentPort {
     });
   }
 
-  async run(input: AgentRunInput, replyTicket?: string): Promise<AgentResult> {
+  async run(input: AgentRunInput, replyTicket?: string, signal?: AbortSignal): Promise<AgentResult> {
     if (this.running || this.active) throw new OperationError('start_turn', 'invalid_state');
+    const combinedSignal = this.lifecycleSignal && signal
+      ? AbortSignal.any([this.lifecycleSignal, signal])
+      : signal ?? this.lifecycleSignal;
+    combinedSignal?.throwIfAborted();
     this.running = true;
     try {
-      return await this.execution.run(input, replyTicket, turn => { this.active = turn; });
+      return await this.execution.run(input, replyTicket, turn => { this.active = turn; }, combinedSignal);
     } finally {
       this.finish();
       this.running = false;

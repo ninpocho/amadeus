@@ -2,14 +2,7 @@ import { once } from 'node:events';
 import { mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { collectSensitivePaths, loadConfig, presetFor, resolveAppPaths, type AppPaths, type Config } from './config.js';
-import { discoverDshBaseUrl, isLoopbackBaseUrl, probeDshBaseUrl } from './agent/discovery.js';
-import { createActiveTurnStore } from './agent/active-turn.js';
-import { DshClient } from './agent/client.js';
-import { DshAgent, type DshStatus } from './agent/dsh-agent.js';
-import { DshEventStream } from './agent/event-stream.js';
-import { DshRpcClient } from './agent/rpc-client.js';
-import { SessionBinding } from './agent/session-binding.js';
-import { createSessionRegistry } from './agent/session-registry.js';
+import { createDshHarness, resolveDshConnection } from './agent/dsh-harness.js';
 import { createAudiencePolicies, sendOwnerResult, type AudiencePolicy } from './core/audience-policy.js';
 import type { BridgeControlOp, BridgeStatus } from './core/bridge-ipc.js';
 import { GroupAdminService } from './group/admin.js';
@@ -26,9 +19,11 @@ import { enrichMessage, type MediaProviders } from './media/pipeline.js';
 import { GroupAttentionCoordinator } from './group/coordinator.js';
 import type {
   AgentContentPart,
+  AgentHarness,
   AgentPort,
   AgentResult,
   ChatMessage,
+  HarnessStatus,
   PlatformPort,
   PlatformStatus,
 } from './core/contracts.js';
@@ -115,7 +110,7 @@ async function runChat(
       audience: message.audience,
       ...(message.promptRoute ? {promptRoute: message.promptRoute} : {}),
       content,
-    }, ticket);
+    }, ticket, signal);
   } catch (error) {
     if (signal.aborted) return;
     logFailure('error', 'agent_delivery_failed', stage === 'enrich' ? 'enrich_media' : 'run_turn', error);
@@ -141,13 +136,7 @@ async function runChat(
 
 export type { BridgeStatus } from './core/bridge-ipc.js';
 
-export interface ManagedAgent extends AgentPort {
-  start(
-    report: (status: DshStatus) => void,
-    deliverRecovered: (destination: string, result: AgentResult) => Promise<void>,
-    signal: AbortSignal,
-  ): Promise<void>;
-}
+export type ManagedAgent = AgentHarness;
 
 export interface ApplicationOverrides {
   paths?: AppPaths;
@@ -184,19 +173,13 @@ export async function startApplication(
   const paths = overrides.paths ?? resolveAppPaths();
   const readPersona = overrides.readPersona ?? await createPersonaReader(paths);
   const config = overrides.config ?? await loadConfig(paths);
-  const explicitAddress = launchUrl ?? overrides.dshAddress ?? process.env.DSH_WEB_URL;
-  let address = explicitAddress || config.dsh.baseUrl;
-  const addressToken = address ? URL.parse(address)?.searchParams.get('token') : undefined;
-  const token = launchUrl === undefined
-    ? overrides.dshToken ?? (process.env.DSH_LAUNCH_TOKEN || addressToken || config.dsh.authToken)
-    : addressToken;
-  if (!overrides.createAgent) {
-    if (!explicitAddress && (!address || (isLoopbackBaseUrl(address) && !await probeDshBaseUrl(new URL(address).origin)))) {
-      address = await discoverDshBaseUrl() || address;
-    }
-    if (!isLoopbackBaseUrl(address)) throw new OperationError('configure_dsh_address', 'invalid_config');
-    if (!token) throw new OperationError('read_dsh_launch_token', 'not_found');
-  }
+  const {address, token} = await resolveDshConnection({
+    launchUrl,
+    dshAddress: overrides.dshAddress,
+    dshToken: overrides.dshToken,
+    config,
+    requireConnection: !overrides.createAgent,
+  });
   const sensitivePaths = collectSensitivePaths(paths, config.cwd);
   const platform = overrides.platform ?? new OneBotPlatform(config.snow);
   const output = new OutputDispatcher(platform, destination => Boolean(presetFor(destination, config)));
@@ -233,16 +216,18 @@ export async function startApplication(
       config.snowStartup.webUiPassword, config.embedding.apiKey, config.coldPath.apiKey,
     ];
     const agent = overrides.createAgent
-      ? await overrides.createAgent({config, paths, controls, readPersona, secrets, address: address ?? '', token: token ?? ''})
-      : await (async () => {
-        const origin = new URL(address!).origin;
-        const rpc = new DshRpcClient(origin, token!);
-        const client = new DshClient(rpc);
-        const events = new DshEventStream(origin, rpc);
-        const binding = new SessionBinding(client, events, config, await createSessionRegistry(config, paths.stateDir),
-          secrets, readPersona, paths.stateDir, sensitivePaths, overrides.now);
-        return new DshAgent(client, events, binding, controls, createActiveTurnStore(paths.stateDir));
-      })();
+      ? await overrides.createAgent({config, paths, controls, readPersona, secrets, address, token})
+      : await createDshHarness({
+        config,
+        paths,
+        controls,
+        readPersona,
+        secrets,
+        sensitivePaths,
+        address,
+        token,
+        now: overrides.now,
+      });
     const enrich = (message: ChatMessage, turnSignal: AbortSignal) => enrichMessage(message, {
       media: config.media,
       fetchMedia: platform.fetchMedia?.bind(platform),
@@ -305,15 +290,15 @@ export async function startApplication(
       }
       throw new OperationError('dispatch_bridge_control', 'invalid_config');
     });
-    let dsh: DshStatus = {connected: false, recovery: 'idle'};
+    let harness: HarnessStatus = {connected: false, recovery: 'idle'};
     let oneBot: PlatformStatus = {state: 'connecting'};
     const publish = () => {
-      const ready = !signal.aborted && dsh.connected && dsh.recovery === 'idle' && oneBot.state === 'connected';
-      reportStatus({ready, dsh, oneBot});
+      const ready = !signal.aborted && harness.connected && harness.recovery === 'idle' && oneBot.state === 'connected';
+      reportStatus({ready, dsh: harness, oneBot});
     };
     await agent.start(status => {
-      dsh = status;
-      queue.setAvailable(!signal.aborted && dsh.connected && dsh.recovery === 'idle');
+      harness = status;
+      queue.setAvailable(!signal.aborted && harness.connected && harness.recovery === 'idle');
       publish();
     }, (destination, result) => sendOwnerResult(output, destination, result), signal);
     await platform.run({

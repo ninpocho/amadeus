@@ -56,8 +56,28 @@ async function readErrorCode(response: Response): Promise<string | undefined> {
   }
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, {once: true});
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export class DshRpcClient {
   private cookie?: Promise<string>;
+  private readonly cookieAliases = new WeakMap<Promise<string>, Promise<string>>();
 
   constructor(private readonly base: string, private readonly token: string) {
     if (!isLoopbackBaseUrl(base) || new URL(base).origin !== base) throw new Error('DSH 地址必须为本机 origin');
@@ -75,23 +95,28 @@ export class DshRpcClient {
       response.status >= 400 ? httpFailure(response.status) : 'authentication_failed');
     return cookie;
   }
-  authenticate(): Promise<string> {
+  authenticate(signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (!this.cookie) {
       const exchange = this.exchange();
       this.cookie = exchange;
       void exchange.catch(() => { if (this.cookie === exchange) this.cookie = undefined; });
     }
-    return this.cookie;
+    const canonical = this.cookie;
+    const result = raceWithAbort(canonical, signal);
+    if (result !== canonical) this.cookieAliases.set(result, canonical);
+    return result;
   }
   invalidate(exchange: Promise<string>): void {
-    if (this.cookie === exchange) this.cookie = undefined;
+    const canonical = this.cookieAliases.get(exchange) ?? exchange;
+    if (this.cookie === canonical) this.cookie = undefined;
   }
 
   async request(path: string, init: RequestInit = {}, RequestError: RpcError = OperationError): Promise<Response> {
     const headers = new Headers(init.headers);
     for (let attempt = 0; ; attempt++) {
       init.signal?.throwIfAborted();
-      const exchange = this.authenticate();
+      const exchange = this.authenticate(init.signal ?? undefined);
       headers.set('cookie', await exchange);
       init.signal?.throwIfAborted();
       const result = await fetch(new URL(path, this.base), {

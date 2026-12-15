@@ -51,7 +51,7 @@ export class DshClient {
     const request = {sessionId, requestId, mode: 'queue', content};
     const result = promptResult.safeParse(await this.rpc.call('session/prompt', {request}, signal, UncertainSubmission));
     if (!result.success) throw new UncertainSubmission('submit_prompt', 'invalid_response', {cause: result.error});
-    return result.data?.command?.text;
+    return result.data?.command ? (result.data.command.text ?? '') : undefined;
   }
 
   async respond(clientId: string, eventId: string, value: unknown, signal: AbortSignal): Promise<void> {

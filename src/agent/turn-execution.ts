@@ -60,7 +60,12 @@ export class TurnExecution {
     this.historyMs = budgets.historyMs ?? HISTORY_MS;
   }
 
-  async run(input: AgentRunInput, replyTicket: string | undefined, activate: (turn: PendingTurn) => void): Promise<AgentResult> {
+  async run(
+    input: AgentRunInput,
+    replyTicket: string | undefined,
+    activate: (turn: PendingTurn) => void,
+    outerSignal?: AbortSignal,
+  ): Promise<AgentResult> {
     let recordToDiscard: string | undefined;
     const discard = () => {
       if (recordToDiscard) void discardTurnRecord(this.activeTurns, recordToDiscard);
@@ -81,13 +86,13 @@ export class TurnExecution {
         const turn = watchTurn(record);
         activate(turn);
         return {turn, content};
-      }, discard);
+      }, discard, outerSignal);
     } finally {
       discard();
     }
   }
 
-  retry(turn: PendingTurn, content: AgentContentPart[]): Promise<AgentResult> {
+  retry(turn: PendingTurn, content: AgentContentPart[], outerSignal?: AbortSignal): Promise<AgentResult> {
     return this.execute(this.turnBudgets.owner, async (signal, deadline) => {
       const claimed = await this.activeTurns.clear(turn.record.requestId, signal);
       if (!claimed) throw new OperationError('claim_turn_retry', 'invalid_state');
@@ -107,13 +112,14 @@ export class TurnExecution {
 
       logEvent('info', 'dsh_owner_turn_retried', 'retry_turn');
       return {turn, content, skipSubmit: false};
-    }, () => {});
+    }, () => {}, outerSignal);
   }
 
   private async execute(
     budgetMs: number,
     prepare: (signal: AbortSignal, deadline: number) => Promise<PreparedTurn>,
     onAcknowledged: () => void,
+    outerSignal?: AbortSignal,
   ): Promise<AgentResult> {
     const deadline = performance.now() + budgetMs;
     let turn: PendingTurn | undefined;
@@ -134,13 +140,13 @@ export class TurnExecution {
             signal.throwIfAborted();
             if (!(error instanceof UncertainSubmission)) throw error;
             logFailure('warn', 'dsh_submission_uncertain', 'submit_prompt', error);
-            await this.waitForUncertainStart(pending, deadline);
+            await this.waitForUncertainStart(pending, deadline, signal);
             if (pending.started) onAcknowledged();
             if (pending.outcome) return pending.outcome;
           }
         }
         return pending.result;
-      });
+      }, outerSignal);
     } catch (error) {
       if (!(error instanceof TurnDeadlineExceeded)) throw error;
       const pending = turn;
@@ -150,7 +156,7 @@ export class TurnExecution {
         try {
           const result = await withTurnDeadline(reconcileDeadline, signal => Promise.race([
             pending.result, this.reconcile(pending, reconcileDeadline, signal),
-          ]));
+          ]), outerSignal);
           return this.finishTimeout(pending, pending.outcome ?? result);
         } catch (reconciliationError) {
           if (!(reconciliationError instanceof TurnDeadlineExceeded)) throw reconciliationError;
@@ -168,14 +174,14 @@ export class TurnExecution {
    * or completion (`pending.result`). Once start is confirmed, return so the caller continues
    * waiting under the full original turn budget instead of prematurely timing out at 30s.
    */
-  private async waitForUncertainStart(pending: PendingTurn, deadline: number): Promise<void> {
+  private async waitForUncertainStart(pending: PendingTurn, deadline: number, outerSignal?: AbortSignal): Promise<void> {
     if (pending.outcome || pending.started) return;
     const confirmWindowMs = Math.max(1, this.uncertainMs - this.reconciliationMs);
     const confirmDeadline = Math.min(deadline - this.reconciliationMs, performance.now() + confirmWindowMs);
     await withTurnDeadline(confirmDeadline, () => Promise.race([
       pending.result,
       pending.startedPromise,
-    ]));
+    ]), outerSignal);
   }
 
   /**

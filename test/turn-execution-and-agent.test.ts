@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createActiveTurnStore, type ActiveTurn } from '../src/agent/active-turn.js';
-import { UncertainSubmission } from '../src/agent/client.js';
+import { DshClient, UncertainSubmission } from '../src/agent/client.js';
 import { DshAgent } from '../src/agent/dsh-agent.js';
 import type { DshEvent } from '../src/agent/event-stream.js';
 import { SessionBinding } from '../src/agent/session-binding.js';
@@ -56,6 +56,79 @@ describe('TurnExecution state machine', () => {
     );
     assert.deepEqual(result, {reason: 'completed', text: '命令执行完成'});
     await waitUntil(async () => (await activeTurns.read()) === undefined);
+  });
+
+  it('completes immediately when DSH prompt returns an empty-text slash command', async () => {
+    const dir = await makeTempDir();
+    const activeTurns = createActiveTurnStore(dir);
+    const client = new DshClient({
+      async call() {
+        return {command: {}};
+      },
+    } as never);
+    const commandReply = await client.prompt('s1', [{type: 'text', text: '/clear'}], 'req-clear');
+    assert.equal(commandReply, '');
+
+    const execution = new TurnExecution(
+      {
+        async confirmSession() {},
+        async prompt() { return commandReply; },
+        async readSessionEvents() { return {type: 'session/snapshot', sessionId: 's1', records: []}; },
+        async findQueuedItem() { return undefined; },
+        async removeQueuedItem() {},
+      },
+      {async bind() { return {sessionId: 's1'}; }},
+      activeTurns,
+      {ownerMs: 500, groupMs: 500, reconciliationMs: 50, historyMs: 25},
+    );
+
+    const result = await execution.run(
+      {conversationId: 'private:10001', audience: 'owner', content: [{type: 'text', text: '/clear'}]},
+      undefined,
+      () => {},
+    );
+    assert.deepEqual(result, {reason: 'completed', text: ''});
+    await waitUntil(async () => (await activeTurns.read()) === undefined);
+  });
+
+  it('aborts an in-flight DshAgent.run promptly when lifecycle shutdown signal aborts', async () => {
+    const dir = await makeTempDir();
+    const shutdown = new AbortController();
+    const agent = new DshAgent(
+      {
+        async confirmSession() {},
+        async prompt() { return undefined; },
+        async readSessionEvents() { return {type: 'session/snapshot', sessionId: 's1', records: []}; },
+        async findQueuedItem() { return undefined; },
+        async removeQueuedItem() {},
+        async respond() {},
+      },
+      {
+        follow() {},
+        async listen(_handle, report, signal) {
+          report(true);
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), {once: true}));
+        },
+      },
+      {
+        async bind() { return {sessionId: 's1'}; },
+        ownsPrivateSession: () => true,
+      },
+      {offer() {}, clear() {}},
+      createActiveTurnStore(dir),
+      {ownerMs: 10_000, groupMs: 10_000, reconciliationMs: 500, historyMs: 100},
+    );
+
+    await agent.start(() => {}, async () => {}, shutdown.signal);
+    const startedAt = performance.now();
+    const runPromise = agent.run({
+      conversationId: 'private:10001',
+      audience: 'owner',
+      content: [{type: 'text', text: 'hello'}],
+    });
+    setTimeout(() => shutdown.abort(new Error('stopping')), 30);
+    await assert.rejects(() => runPromise, /stopping/);
+    assert.ok(performance.now() - startedAt < 2_000);
   });
 
   it('handles UncertainSubmission and recovers completed turn during timeout reconciliation', async () => {
