@@ -6,7 +6,7 @@ import { makeConversationRef, parseConversationKey } from '../src/core/conversat
 import { acceptMessage, classifyPlatformMessage } from '../src/input/normalize.js';
 import { OwnerInteractions } from '../src/input/owner-interactions.js';
 import { decodeMessage } from '../src/platform/onebot.js';
-import { GlobalScheduler } from '../src/scheduler/global.js';
+import { coalesceGroupMessages, GlobalScheduler } from '../src/scheduler/global.js';
 import { containsSensitiveText, detectSensitiveCategory, sensitiveRejectionMessage } from '../src/sensitive.js';
 import { waitUntil } from './wait.js';
 
@@ -283,6 +283,45 @@ describe('GlobalScheduler', () => {
     await waitUntil(() => executed.length === 5);
     assert.equal(executed[3]?.text, '[群友 @我] 全新升级了');
     assert.equal(executed[4]?.text, '[😅 (主人) @我] 全新升级了');
+  });
+
+  it('preserves and deduplicates earlier memoryContext and memberRoster when coalescing group messages', () => {
+    const gConv = makeConversationRef('group', '20001');
+    const merged = coalesceGroupMessages([
+      {
+        conversation: gConv,
+        conversationId: 'group:20001',
+        audience: 'group',
+        senderName: '阿明',
+        memoryContext: '- 阿明喜欢 TypeScript\n- 群里最近在聊显卡',
+        memberRoster: '- 阿明：前端开发',
+        parts: [{type: 'text', text: '第一条'}],
+        text: '第一条',
+      },
+      {
+        conversation: gConv,
+        conversationId: 'group:20001',
+        audience: 'group',
+        senderName: '小红',
+        memoryContext: '- 群里最近在聊显卡\n- 小红刚买了新键盘',
+        parts: [{type: 'text', text: '第二条'}],
+        text: '第二条',
+      },
+      {
+        conversation: gConv,
+        conversationId: 'group:20001',
+        audience: 'group',
+        senderName: '阿明',
+        parts: [{type: 'text', text: '补充一句'}],
+        text: '补充一句',
+      },
+    ]);
+
+    assert.equal(
+      merged.memoryContext,
+      '- 阿明喜欢 TypeScript\n- 群里最近在聊显卡\n- 小红刚买了新键盘',
+    );
+    assert.equal(merged.memberRoster, '- 阿明：前端开发');
   });
 
   it('prunes expired shorter-TTL soft wakes sitting behind a still-valid direct message and preserves all charge IDs', async () => {

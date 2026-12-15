@@ -579,4 +579,21 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
       await coordinator.dispose();
     }
   });
+
+  it('deduplicates concurrent GroupOcoController.loadGroup calls so state mutations are not overwritten', async () => {
+    const stateDir = await makeTempDir();
+    const oco = new GroupOcoController(stateDir, () => 1_000_000);
+    const [first, second] = await Promise.all([
+      oco.loadGroup('group:20001', 'natural'),
+      oco.loadGroup('group:20001', 'natural'),
+    ]);
+    assert.strictEqual(first, second);
+
+    await Promise.all([
+      oco.applyClosureCooldown('group:20001', 'natural', 60_000),
+      oco.evaluateSoftWake('group:20001', 'natural', 0.99),
+    ]);
+    const snapshot = await oco.getGroupSnapshot('group:20001', 'natural');
+    assert.equal(snapshot.closureCooldownUntil, 1_060_000);
+  });
 });
