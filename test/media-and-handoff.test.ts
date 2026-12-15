@@ -4,7 +4,13 @@ import { createAudiencePolicies } from '../src/core/audience-policy.js';
 import type { ChatMessage } from '../src/core/contracts.js';
 import { makeConversationRef } from '../src/core/conversation.js';
 import { detectImageMediaType, encodeDshImage } from '../src/media/image.js';
-import { canReadLink, isDomainAllowed, isPublicHttpUrl } from '../src/media/link-guard.js';
+import {
+  canReadLink,
+  canReadLinkResolved,
+  isDomainAllowed,
+  isPublicHttpUrl,
+  resolvePublicHttpUrl,
+} from '../src/media/link-guard.js';
 import { ENRICHMENT_HEADER, enrichMessage } from '../src/media/pipeline.js';
 import { attachHandoffContent, summarizeHandoff } from '../src/persona/handoff.js';
 
@@ -40,9 +46,31 @@ describe('SSRF & domain allowlist guard', () => {
     assert.equal(isPublicHttpUrl(new URL('http://192.168.1.10/')), false);
     assert.equal(isPublicHttpUrl(new URL('http://[::1]:8080/')), false);
     assert.equal(isPublicHttpUrl(new URL('http://[::ffff:127.0.0.1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[0:0:0:0:0:ffff:7f00:1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[64:ff9b::127.0.0.1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[64:ff9b:1::1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[2002:7f00:1::1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[::127.0.0.1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[ff02::1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[2001::1]/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://[2606:2800:220:1:248:1893:25c8:1946]/')), true);
+    assert.equal(isPublicHttpUrl(new URL('http://metadata/latest/meta-data')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://intranet:8080/')), false);
+    assert.equal(isPublicHttpUrl(new URL('http://service.internal/')), false);
     assert.equal(isPublicHttpUrl(new URL('file:///C:/Users/secret.txt')), false);
     assert.equal(isPublicHttpUrl(new URL('https://user:pass@example.com/')), false);
     assert.equal(isPublicHttpUrl(new URL('https://github.com/phlzy/Amadeus')), true);
+  });
+
+  it('blocks DNS rebinding to private or mixed IP addresses', async () => {
+    const publicLookup = async () => [{address: '93.184.216.34', family: 4}];
+    const rebindLoopback = async () => [{address: '127.0.0.1', family: 4}];
+    const rebindMixed = async () => [{address: '93.184.216.34', family: 4}, {address: '::1', family: 6}];
+
+    const ok = await resolvePublicHttpUrl(new URL('https://example.com/post'), {lookup: publicLookup});
+    assert.deepEqual(ok?.addresses, ['93.184.216.34']);
+    assert.equal(await resolvePublicHttpUrl(new URL('https://rebind.example/'), {lookup: rebindLoopback}), undefined);
+    assert.equal(await canReadLinkResolved('https://rebind.example/', 'owner', [], {lookup: rebindMixed}), undefined);
   });
 
   it('enforces group allowlist while allowing owner public links', () => {
@@ -106,6 +134,7 @@ describe('media enrichment pipeline', () => {
 
     const withProviders = await enrichMessage(message, {
       media: {imageMode: 'fallback', maxImageBytes: 1024 * 1024, linkAllowlist: []},
+      lookupHost: async () => [{address: '93.184.216.34', family: 4}],
       providers: {
         imageFallback: {async describeImage() { return '一只猫'; }},
         audioTranscriber: {async transcribeAudio() { return '明天十点开会'; }},
@@ -134,6 +163,23 @@ describe('media enrichment pipeline', () => {
       assert.ok(withoutProviders[0].text.includes('[收到一条语音消息，当前暂未启用语音识别]'));
       assert.ok(withoutProviders[0].text.includes('[收到文件: notes.txt (512 B)，当前暂未启用文件读取]'));
     }
+
+    const blockedByDns = await enrichMessage({
+      conversation: makeConversationRef('private', '10001'),
+      conversationId: 'private:10001',
+      audience: 'owner',
+      parts: [{type: 'link', url: 'https://rebind.example/secret'}],
+      text: 'https://rebind.example/secret',
+    }, {
+      media: {imageMode: 'off', maxImageBytes: 1024 * 1024, linkAllowlist: []},
+      lookupHost: async () => [{address: '127.0.0.1', family: 4}],
+      providers: {
+        linkReader: {
+          async readLink() { throw new Error('should not invoke linkReader when DNS resolves to private IP'); },
+        },
+      },
+    }, signal);
+    assert.deepEqual(blockedByDns, [{type: 'text', text: 'https://rebind.example/secret'}]);
   });
 });
 

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { readObject, resolveAppPaths, type AppPaths } from '../config.js';
@@ -7,13 +7,22 @@ import { hasCode, validId } from '../record.js';
 import { emptyProfile, GROUP_MASK, profileSchema } from './profile.js';
 import { writePersonaFile, writePersonaJson } from './storage.js';
 
-const filePath = z.string().trim().min(1).refine(value => !value.includes('\0') && !value.includes('://'));
+export const MAX_PERSONA_FILE_BYTES = 64 * 1024;
+
+const filePath = z.string().trim().min(1).refine(
+  value => !value.includes('\0') && !value.includes('://') && !path.isAbsolute(value) && !/^[a-zA-Z]:/u.test(value),
+);
 const filesSchema = z.object({
   base: filePath.optional(),
   owner: filePath.optional(),
   groups: z.record(z.string().refine(validId), filePath).optional(),
 }).strict();
 const starterBase = 'persona/amadeus.md';
+
+function isPathInside(rootDir: string, candidatePath: string): boolean {
+  const relative = path.relative(rootDir, candidatePath);
+  return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
 
 function readOptional(file: string) {
   return readObject(file).catch((error: unknown) => {
@@ -22,17 +31,41 @@ function readOptional(file: string) {
   });
 }
 
+async function readBoundedUtf8File(file: string, maxBytes: number): Promise<string> {
+  const handle = await open(file, 'r');
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error('人设路径必须是普通文件');
+    if (info.size > maxBytes) throw new Error('人设文件体积超过限制');
+    const bytes = await handle.readFile();
+    if (bytes.byteLength > maxBytes) throw new Error('人设文件体积超过限制');
+    return new TextDecoder('utf-8', {fatal: true}).decode(bytes).trim();
+  } finally {
+    await handle.close();
+  }
+}
+
 async function readPersonaFiles(personaConfigFile: string) {
-  const dataDirectory = path.dirname(personaConfigFile);
+  const dataDirectory = path.resolve(path.dirname(personaConfigFile));
   const raw = await readOptional(personaConfigFile);
   if (!raw) return undefined;
   const files = filesSchema.parse(raw);
+  const realDataDirectory = await realpath(dataDirectory);
   const documents = new Map<string, Promise<string>>();
   function readDocument(file: string) {
     const resolved = path.resolve(dataDirectory, file);
+    if (!isPathInside(dataDirectory, resolved)) {
+      return Promise.reject(new Error('人设文件路径超出数据目录范围'));
+    }
     const existing = documents.get(resolved);
     if (existing) return existing;
-    const text = readFile(resolved).then(bytes => new TextDecoder('utf-8', {fatal: true}).decode(bytes).trim());
+    const text = (async () => {
+      const realTarget = await realpath(resolved);
+      if (!isPathInside(realDataDirectory, realTarget)) {
+        throw new Error('人设文件路径超出数据目录范围');
+      }
+      return readBoundedUtf8File(realTarget, MAX_PERSONA_FILE_BYTES);
+    })();
     documents.set(resolved, text);
     return text;
   }

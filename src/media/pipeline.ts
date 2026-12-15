@@ -6,9 +6,9 @@ import type {
   PlatformPort,
 } from '../core/contracts.js';
 import type { Config } from '../config.js';
-import { logFailure } from '../log.js';
+import { logEvent, logFailure } from '../log.js';
 import { encodeDshImage } from './image.js';
-import { canReadLink } from './link-guard.js';
+import { canReadLink, resolvePublicHttpUrl, type HostLookup } from './link-guard.js';
 
 export const ENRICHMENT_HEADER = '\n\n【附加媒体解析】\n';
 
@@ -27,7 +27,11 @@ export interface AudioTranscriber {
 }
 
 export interface LinkReader {
-  readLink(url: URL, context: {audience: 'owner' | 'group'}, signal: AbortSignal): Promise<string | undefined>;
+  readLink(
+    url: URL,
+    context: {audience: 'owner' | 'group'; resolvedAddresses?: readonly string[]},
+    signal: AbortSignal,
+  ): Promise<string | undefined>;
 }
 
 export interface FileReader {
@@ -49,6 +53,7 @@ export interface MediaPipelineOptions {
   media: Config['media'];
   fetchMedia?: PlatformPort['fetchMedia'];
   providers?: MediaProviders;
+  lookupHost?: HostLookup;
 }
 
 async function resolveBytes(
@@ -93,15 +98,24 @@ export async function enrichMessage(
       const alreadyInText = rawTextParts.some(text => text.includes(part.url));
       const allowedUrl = canReadLink(part.url, message.audience, media.linkAllowlist);
       if (allowedUrl && providers?.linkReader) {
-        try {
-          const summary = await providers.linkReader.readLink(allowedUrl, {audience: message.audience}, signal);
-          if (summary?.trim()) {
-            enrichments.push(`[链接内容 ${part.url}]\n${summary.trim()}`);
-            continue;
+        const resolved = await resolvePublicHttpUrl(allowedUrl, {lookup: options.lookupHost});
+        if (!resolved) {
+          logEvent('warn', 'media_link_blocked_by_dns', 'read_link');
+        } else {
+          try {
+            const summary = await providers.linkReader.readLink(
+              resolved.url,
+              {audience: message.audience, resolvedAddresses: resolved.addresses},
+              signal,
+            );
+            if (summary?.trim()) {
+              enrichments.push(`[链接内容 ${part.url}]\n${summary.trim()}`);
+              continue;
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+            logFailure('warn', 'media_link_read_failed', 'read_link', error);
           }
-        } catch (error) {
-          if (signal.aborted) throw error;
-          logFailure('warn', 'media_link_read_failed', 'read_link', error);
         }
       }
       if (!alreadyInText) content.push({type: 'text', text: part.url});
