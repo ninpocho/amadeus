@@ -4,9 +4,9 @@ import os from 'node:os';
 import { readFile, copyFile, mkdir, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import yaml from 'js-yaml';
 import { writeAtomicFile } from '../src/atomic-file.js';
 import { groupPreset } from '../src/config.js';
+import { dumpCordisPatch, loadCordisPatch } from '../src/cordis-yaml.js';
 
 const profile = process.argv[2];
 if (!profile || !/^[\w-]+$/.test(profile)) throw new Error('用法：npm run setup:dsh -- <profile>');
@@ -42,17 +42,16 @@ if (profile === 'desktop') {
 let original = '';
 try { original = await readFile(file, 'utf8'); }
 catch (error) { if (!hasCode(error, 'ENOENT')) throw error; }
-const operations = yaml.load(original) ?? [];
-if (!Array.isArray(operations)) throw new Error('profile patch 应为数组');
+const operations = loadCordisPatch(original);
 const managedIds = new Set(rows.map(row => row.id));
 if (profile === 'desktop') managedIds.add('amadeus-bridge');
 const keep = [];
-for (const operation of operations as unknown[]) {
+for (const operation of operations) {
   if (!isRecord(operation) || !Array.isArray(operation.insert)) { keep.push(operation); continue; }
   const insert = operation.insert.filter((row: unknown) => !isRecord(row) || typeof row.id !== 'string' || !managedIds.has(row.id));
   if (insert.length || Object.keys(operation).length > 1) keep.push({...operation, insert});
 }
-const content = yaml.dump([...keep, {insert:rows}], {noRefs:true, lineWidth:-1});
+const content = dumpCordisPatch([...keep, {insert:rows}]);
 if (original !== content) {
   if (original) {
     const backups = path.join(home, '_backups', 'amadeus', profile);

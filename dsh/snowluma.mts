@@ -31,6 +31,15 @@ const login = z.object({
   token: z.string().min(1),
   mustChangePassword: z.literal(false),
 });
+const publicUi = z.object({
+  appearance: z.object({
+    customCss: z.string().optional(),
+  }).passthrough(),
+});
+
+export function isSnowLumaPublicUi(payload: unknown): boolean {
+  return publicUi.safeParse(payload).success;
+}
 
 async function request(origin: string, route: string, signal: AbortSignal, init: RequestInit = {}): Promise<Response> {
   return fetch(new URL(route, origin), {
@@ -52,7 +61,10 @@ async function webUiAvailable(origin: string, signal: AbortSignal): Promise<bool
     await response.body?.cancel();
     throw new OperationError('check_snowluma_console', httpFailure(response.status));
   }
-  z.object({appearance: z.object({customCss: z.literal('')})}).parse(await response.json());
+  const parsed = publicUi.safeParse(await response.json());
+  if (!parsed.success) {
+    throw new OperationError('check_snowluma_console', 'invalid_response', {cause: parsed.error});
+  }
   return true;
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -8,9 +8,11 @@ import * as groupGuard from '../dsh/guard.mjs';
 import type { DshRoute, DshSession } from '../dsh/host-types.mjs';
 import * as sessionPlugin from '../dsh/session.mjs';
 import { registerSettings } from '../dsh/settings-api.mjs';
+import { isSnowLumaPublicUi } from '../dsh/snowluma.mjs';
 import { SessionBinding } from '../src/agent/session-binding.js';
 import { createSessionRegistry } from '../src/agent/session-registry.js';
-import { groupPreset, loadConfig, resolveAppPaths } from '../src/config.js';
+import { groupPreset, loadConfig, packageRoot, resolveAppPaths } from '../src/config.js';
+import { CordisJsExpression, dumpCordisPatch, loadCordisPatch } from '../src/cordis-yaml.js';
 import { personaRevision, saveSessionPersona } from '../src/persona/storage.js';
 
 const tempDirs: string[] = [];
@@ -301,5 +303,30 @@ describe('amadeus settings API route', () => {
       server.close();
       server.closeAllConnections();
     }
+  });
+});
+
+describe('SnowLuma public UI validation and Cordis YAML !!js support', () => {
+  it('accepts SnowLuma /api/ui/public responses with empty, non-empty, or omitted customCss', () => {
+    assert.equal(isSnowLumaPublicUi({appearance: {customCss: ''}}), true);
+    assert.equal(isSnowLumaPublicUi({appearance: {customCss: 'body { color: #fff; }', theme: 'dark'}}), true);
+    assert.equal(isSnowLumaPublicUi({appearance: {}}), true);
+    assert.equal(isSnowLumaPublicUi({status: 'ok'}), false);
+    assert.equal(isSnowLumaPublicUi(null), false);
+  });
+
+  it('losslessly round-trips cordis.patch.yml containing !!js expressions', async () => {
+    const raw = await readFile(path.join(packageRoot, 'dsh', 'cordis.patch.yml'), 'utf8');
+    const parsed = loadCordisPatch(raw);
+    assert.ok(Array.isArray(parsed) && parsed.length > 0);
+    const first = parsed[0] as {insert?: Array<{id?: string; disabled?: unknown}>};
+    const desktopRow = first.insert?.find(row => row.id === 'amadeus-desktop');
+    assert.ok(desktopRow?.disabled instanceof CordisJsExpression);
+    assert.equal(desktopRow.disabled.code, "ctx.get('profileContext')?.name !== 'desktop'");
+
+    const dumped = dumpCordisPatch(parsed);
+    assert.ok(dumped.includes('!!js'));
+    const reparsed = loadCordisPatch(dumped);
+    assert.deepEqual(reparsed, parsed);
   });
 });

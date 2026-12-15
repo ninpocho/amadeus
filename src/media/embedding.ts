@@ -175,8 +175,9 @@ export function createEmbeddingClient(config: EmbeddingConfig): EmbeddingClient 
 
 /** Lazy in-memory cache of prototype embeddings keyed by exact prototype text array. */
 export class PrototypeVectorCache {
-  private key = '';
-  private vectors: number[][] = [];
+  private cachedKey = '';
+  private cachedVectors: number[][] = [];
+  private inflightKey = '';
   private inflight: Promise<number[][]> | undefined;
 
   constructor(private readonly client: EmbeddingClient) {}
@@ -185,18 +186,24 @@ export class PrototypeVectorCache {
     const cleaned = texts.map(t => t.trim()).filter(Boolean);
     if (cleaned.length === 0) return [];
     const nextKey = JSON.stringify(cleaned);
-    if (nextKey === this.key && this.vectors.length === cleaned.length) {
-      return this.vectors;
+    if (nextKey === this.cachedKey && this.cachedVectors.length === cleaned.length) {
+      return this.cachedVectors;
     }
-    if (nextKey === this.key && this.inflight) {
+    if (nextKey === this.inflightKey && this.inflight) {
       return this.inflight;
     }
-    this.key = nextKey;
+    this.inflightKey = nextKey;
     const promise = this.client.embed(cleaned, signal).then(vectors => {
-      if (this.key === nextKey) this.vectors = vectors;
+      if (vectors.length === cleaned.length) {
+        this.cachedKey = nextKey;
+        this.cachedVectors = vectors;
+      }
       return vectors;
     }).finally(() => {
-      if (this.inflight === promise) this.inflight = undefined;
+      if (this.inflight === promise) {
+        this.inflight = undefined;
+        this.inflightKey = '';
+      }
     });
     this.inflight = promise;
     return promise;
