@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { ZodError } from 'zod';
 import { startApplication } from './application.js';
 import { resolveAppPaths } from './config.js';
 import {
@@ -26,18 +27,32 @@ async function start(): Promise<void> {
   const onControlMessage = (raw: unknown) => {
     const req = parseBridgeControlRequest(raw);
     if (!req) return;
-    const reply = (ok: boolean, data?: unknown, error?: string) => {
+    const reply = (
+      ok: boolean,
+      data?: unknown,
+      error?: string,
+      errorKind?: 'validation' | 'not_ready' | 'internal',
+    ) => {
       if (process.connected) {
-        process.send?.({kind: 'ipc_response', id: req.id, ok, data, error}, () => {});
+        process.send?.({kind: 'ipc_response', id: req.id, ok, data, error, errorKind}, () => {});
       }
     };
     if (!controlHandler) {
-      reply(false, undefined, 'bridge_not_ready');
+      reply(false, undefined, 'bridge_not_ready', 'not_ready');
       return;
     }
     void controlHandler(req.op, req.payload).then(
       data => reply(true, data),
-      err => reply(false, undefined, err instanceof Error ? err.message : 'control_failed'),
+      err => {
+        const isValidation = err instanceof ZodError ||
+          (err instanceof OperationError && err.reason === 'invalid_config');
+        reply(
+          false,
+          undefined,
+          err instanceof Error ? err.message : 'control_failed',
+          isValidation ? 'validation' : 'internal',
+        );
+      },
     );
   };
   process.on('message', onControlMessage);

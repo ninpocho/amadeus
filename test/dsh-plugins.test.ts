@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { afterEach, describe, it } from 'node:test';
 import * as groupGuard from '../dsh/guard.mjs';
 import type { DshRoute, DshSession } from '../dsh/host-types.mjs';
@@ -12,6 +13,7 @@ import { isSnowLumaPublicUi } from '../dsh/snowluma.mjs';
 import { SessionBinding } from '../src/agent/session-binding.js';
 import { createSessionRegistry } from '../src/agent/session-registry.js';
 import { groupPreset, loadConfig, packageRoot, resolveAppPaths } from '../src/config.js';
+import { parseBridgeControlResponse } from '../src/core/bridge-ipc.js';
 import { CordisJsExpression, dumpCordisPatch, loadCordisPatch } from '../src/cordis-yaml.js';
 import { personaRevision, saveSessionPersona } from '../src/persona/storage.js';
 
@@ -276,11 +278,19 @@ describe('amadeus settings API route', () => {
 
       const postToggle = await fetch(url, {
         method: 'POST',
-        headers: {'content-type': 'application/json', 'x-amadeus-settings': '1'},
+        headers: {'content-type': 'application/json; charset=utf-8', 'x-amadeus-settings': '1'},
         body: JSON.stringify({autoStartSnowLuma: true}),
       });
       assert.equal(postToggle.status, 200);
       assert.deepEqual(await postToggle.json(), {autoStartSnowLuma: true});
+
+      // Oversized body (>2048 bytes) returns 413 cleanly without breaking subsequent requests
+      const oversized = await fetch(url, {
+        method: 'POST',
+        headers: {'content-type': 'application/json', 'x-amadeus-settings': '1'},
+        body: JSON.stringify({snowLumaPassword: 'x'.repeat(4096)}),
+      });
+      assert.equal(oversized.status, 413);
 
       await fetch(url, {
         method: 'POST',
@@ -303,6 +313,38 @@ describe('amadeus settings API route', () => {
       server.close();
       server.closeAllConnections();
     }
+  });
+
+  it('preserves validation errorKind in bridge IPC responses and builds a valid settings client bundle', async () => {
+    const parsed = parseBridgeControlResponse({
+      kind: 'ipc_response',
+      id: 'req-1',
+      ok: false,
+      error: 'invalid_config',
+      errorKind: 'validation',
+    });
+    assert.equal(parsed?.errorKind, 'validation');
+
+    const bundlePath = path.join(packageRoot, 'dist', 'dsh', 'settings', 'client.js');
+    const code = await readFile(bundlePath, 'utf8');
+    let registered: {id: string; factory: (require: (name: string) => unknown) => Record<string, unknown>} | undefined;
+    const context = vm.createContext({
+      window: {
+        __ModuleLoader__: {
+          load(entry: {id: string; factory: (require: (name: string) => unknown) => Record<string, unknown>}) {
+            registered = entry;
+          },
+        },
+      },
+    });
+    new vm.Script(code, {filename: bundlePath}).runInContext(context);
+    assert.equal(registered?.id, 'amadeus-desktop');
+    const mod = registered!.factory(name => {
+      assert.equal(name, 'react');
+      return {createElement: () => null, useCallback: () => {}, useEffect: () => {}, useRef: () => ({}), useState: () => [null, () => {}]};
+    });
+    assert.equal(typeof mod.apply, 'function');
+    assert.deepEqual(Array.from(mod.inject as Iterable<unknown>), ['slots']);
   });
 });
 

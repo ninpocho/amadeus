@@ -24,8 +24,9 @@ function isSettingsOwner(ctx: SettingsHost, request: IncomingMessage): boolean {
 }
 
 function isSettingsWrite(ctx: SettingsHost, request: IncomingMessage): boolean {
+  const mediaType = (request.headers['content-type'] ?? '').split(';', 1)[0]?.trim().toLowerCase();
   return (!request.headers.origin || request.headers.origin === ctx.webServer.getOrigin()) &&
-    request.headers['content-type'] === 'application/json' && request.headers['x-amadeus-settings'] === '1';
+    mediaType === 'application/json' && request.headers['x-amadeus-settings'] === '1';
 }
 
 function settingsReply(response: ServerResponse, code: number, body: object = {}): void {
@@ -35,12 +36,17 @@ function settingsReply(response: ServerResponse, code: number, body: object = {}
 async function readSettingsBody(request: IncomingMessage, limit: number): Promise<{body: unknown} | {status: 400 | 413}> {
   const chunks: Buffer[] = [];
   let length = 0;
+  let exceeded = false;
   for await (const chunk of request.iterator({destroyOnReturn: false})) {
     const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     length += part.length;
-    if (length > limit) return {status: 413};
+    if (length > limit) {
+      exceeded = true;
+      continue;
+    }
     chunks.push(part);
   }
+  if (exceeded) return {status: 413};
   try {
     return {body: JSON.parse(Buffer.concat(chunks).toString('utf8'))};
   } catch (error) {

@@ -86,9 +86,23 @@ export function createSnowLumaStartup() {
         await credentialCheck;
         cancellation?.abort();
         await run;
-        const config = await loadConfig();
+        let config;
+        try {
+          config = await loadConfig();
+        } catch (error) {
+          logFailure('warn', 'snowluma_config_load_failed', 'load_snowluma_config', error);
+          failure = 'configuration';
+          return;
+        }
         const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]);
-        failure = await verifySnowLumaPassword(config.snowStartup, password, signal);
+        try {
+          failure = await verifySnowLumaPassword(config.snowStartup, password, signal);
+        } catch (error) {
+          if (lifetime.signal.aborted) throw error;
+          logFailure('warn', 'snowluma_password_verify_failed', 'verify_snowluma_password', error);
+          failure = 'configuration';
+          return;
+        }
         if (failure) return;
         lifetime.signal.throwIfAborted();
         try {
