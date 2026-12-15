@@ -4,9 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { createActiveTurnStore } from '../src/agent/active-turn.js';
+import { probeDshBaseUrl } from '../src/agent/discovery.js';
 import { createSessionRegistry, readSessions } from '../src/agent/session-registry.js';
 import { loadConfig, removeLegacyWebUiPassword, resolveAppPaths } from '../src/config.js';
-import { createPersonaReader, hasPersonaConfigError } from '../src/persona/settings.js';
+import { createPersonaReader, hasPersonaConfigError, MAX_PERSONA_FILE_BYTES } from '../src/persona/settings.js';
 import { personaRevision, readSessionPersona, saveSessionPersona } from '../src/persona/storage.js';
 
 const tempDirs: string[] = [];
@@ -128,5 +129,68 @@ describe('Persona reader & session persona storage', () => {
     const restored = readSessionPersona('sess-1', 'standard', paths.stateDir);
     assert.equal(restored, text);
     assert.ok(personaRevision(restored));
+  });
+
+  it('blocks persona path traversal, absolute paths, and oversized files', async () => {
+    const home = await makeTempDir();
+    const paths = resolveAppPaths(home, path.join(home, 'pkg'));
+    const readPersona = await createPersonaReader(paths);
+    const initial = await readPersona();
+    assert.ok(initial.base.length > 0);
+
+    const outsideSecret = path.join(home, 'secret.txt');
+    await writeFile(outsideSecret, 'TOP_SECRET_HOST_CONTENT');
+
+    // Relative path traversal outside dataDir
+    await writeFile(paths.personaConfigFile, JSON.stringify({base: '../secret.txt', groups: {}}));
+    assert.equal(await hasPersonaConfigError(paths), true);
+    assert.equal((await readPersona()).base, initial.base);
+
+    // Absolute path outside dataDir
+    await writeFile(paths.personaConfigFile, JSON.stringify({base: outsideSecret, groups: {}}));
+    assert.equal(await hasPersonaConfigError(paths), true);
+    assert.equal((await readPersona()).base, initial.base);
+
+    // Oversized file inside dataDir
+    const bigFile = path.join(paths.dataDir, 'persona', 'huge.md');
+    await writeFile(bigFile, 'a'.repeat(MAX_PERSONA_FILE_BYTES + 16));
+    await writeFile(paths.personaConfigFile, JSON.stringify({base: 'persona/huge.md', groups: {}}));
+    assert.equal(await hasPersonaConfigError(paths), true);
+    assert.equal((await readPersona()).base, initial.base);
+  });
+});
+
+describe('DSH loopback discovery probe', () => {
+  it('rejects generic 401 services and only accepts verified DSH responses', async () => {
+    const generic401Fetch: typeof fetch = async () => new Response(JSON.stringify({error: 'unauthorized'}), {
+      status: 401,
+      headers: {'content-type': 'application/json', server: 'nginx'},
+    });
+    assert.equal(await probeDshBaseUrl('http://127.0.0.1:43210', 1000, generic401Fetch), false);
+
+    const dshHeader401Fetch: typeof fetch = async () => new Response('Unauthorized', {
+      status: 401,
+      headers: {server: 'dsh/1.0'},
+    });
+    assert.equal(await probeDshBaseUrl('http://127.0.0.1:43210', 1000, dshHeader401Fetch), true);
+
+    const dshAuthRealm401Fetch: typeof fetch = async () => new Response('Unauthorized', {
+      status: 401,
+      headers: {'www-authenticate': 'Bearer realm="dsh"'},
+    });
+    assert.equal(await probeDshBaseUrl('http://127.0.0.1:43210', 1000, dshAuthRealm401Fetch), true);
+
+    const dshStatus200Fetch: typeof fetch = async input => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/status') {
+        return new Response(JSON.stringify({sessions: [], latestEventCursor: 0}), {
+          status: 200,
+          headers: {'content-type': 'application/json'},
+        });
+      }
+      return new Response('not found', {status: 404});
+    };
+    assert.equal(await probeDshBaseUrl('http://127.0.0.1:43210', 1000, dshStatus200Fetch), true);
+    assert.equal(await probeDshBaseUrl('http://example.com:43210', 1000, dshStatus200Fetch), false);
   });
 });
