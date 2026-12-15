@@ -21,10 +21,18 @@ export interface AppPaths {
 export const packageRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const groupPreset = 'amadeus-qq-text';
 
-export function resolveAppPaths(envDshHome = process.env.DSH_HOME, pkgRoot = packageRoot): AppPaths {
+export function resolveAppPaths(
+  envDshHome = process.env.DSH_HOME,
+  pkgRoot = packageRoot,
+  envAmadeusHome = process.env.AMADEUS_HOME,
+): AppPaths {
   const dshHome = path.resolve(envDshHome || path.join(os.homedir(), '.dsh'));
-  const installedDataDir = path.join(dshHome, 'amadeus');
-  const dataDir = !existsSync(path.join(installedDataDir, 'config.json')) &&
+  const explicitAmadeusHome = envAmadeusHome?.trim();
+  const installedDataDir = explicitAmadeusHome
+    ? path.resolve(explicitAmadeusHome)
+    : path.join(dshHome, 'amadeus');
+  const dataDir = !explicitAmadeusHome &&
+    !existsSync(path.join(installedDataDir, 'config.json')) &&
     existsSync(path.join(pkgRoot, 'config.json')) ? pkgRoot : installedDataDir;
   return {
     dshHome,
@@ -63,8 +71,8 @@ const mediaSchema = z.object({
 }).optional();
 const managedEmbeddingSchema = z.object({
   enabled: z.boolean().default(false),
-  executablePath: z.string().trim().min(1).default('F:\\llm\\bin\\llama-server.exe'),
-  modelPath: z.string().trim().min(1).default('F:\\llm\\models\\qwen3-embedding-0.6b\\Qwen3-Embedding-0.6B-Q8_0.gguf'),
+  executablePath: z.string().trim().default(''),
+  modelPath: z.string().trim().default(''),
   port: z.number().int().min(1).max(65535).default(8081),
   ctxSize: z.number().int().min(512).max(32768).default(2048),
   gpuLayers: z.number().int().min(0).max(200).default(99),
@@ -92,9 +100,9 @@ const memorySchema = z.object({
 }).optional();
 const managedLlamaSchema = z.object({
   enabled: z.boolean().default(false),
-  executablePath: z.string().trim().min(1).default('F:\\llm\\bin\\llama-server.exe'),
-  modelPath: z.string().trim().min(1).default('F:\\llm\\models\\qwen3-vl-8b\\Qwen3VL-8B-Instruct-Q4_K_M.gguf'),
-  mmprojPath: z.string().trim().default('F:\\llm\\models\\qwen3-vl-8b\\mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf'),
+  executablePath: z.string().trim().default(''),
+  modelPath: z.string().trim().default(''),
+  mmprojPath: z.string().trim().default(''),
   port: z.number().int().min(1).max(65535).default(8080),
   ctxSize: z.number().int().min(1024).max(32768).default(4096),
   gpuLayers: z.number().int().min(0).max(200).default(99),
@@ -195,12 +203,22 @@ export function validateRawConfig(data: unknown): z.infer<typeof configSchema> {
     if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol)) {
       throw new OperationError('validate_embedding_url', 'invalid_config');
     }
+    if (cfg.embedding.managedProcess?.enabled) {
+      if (!cfg.embedding.managedProcess.executablePath || !cfg.embedding.managedProcess.modelPath) {
+        throw new OperationError('validate_managed_embedding_paths', 'invalid_config');
+      }
+    }
   }
   const coldPathUrl = cfg.coldPath?.baseUrl ?? 'http://127.0.0.1:8080/v1';
   if (cfg.coldPath?.enabled) {
     const parsedColdUrl = URL.parse(coldPathUrl);
     if (!parsedColdUrl || !['http:', 'https:'].includes(parsedColdUrl.protocol)) {
       throw new OperationError('validate_cold_path_url', 'invalid_config');
+    }
+    if (cfg.coldPath.managedProcess?.enabled) {
+      if (!cfg.coldPath.managedProcess.executablePath || !cfg.coldPath.managedProcess.modelPath) {
+        throw new OperationError('validate_managed_cold_path_paths', 'invalid_config');
+      }
     }
   }
   return cfg;
@@ -255,8 +273,8 @@ export async function loadConfig(paths: Pick<AppPaths, 'configFile' | 'dataDir'>
       timeoutMs: cfg.embedding?.timeoutMs ?? 3_000,
       managedProcess: {
         enabled: cfg.embedding?.managedProcess?.enabled ?? false,
-        executablePath: cfg.embedding?.managedProcess?.executablePath ?? 'F:\\llm\\bin\\llama-server.exe',
-        modelPath: cfg.embedding?.managedProcess?.modelPath ?? 'F:\\llm\\models\\qwen3-embedding-0.6b\\Qwen3-Embedding-0.6B-Q8_0.gguf',
+        executablePath: cfg.embedding?.managedProcess?.executablePath ?? '',
+        modelPath: cfg.embedding?.managedProcess?.modelPath ?? '',
         port: cfg.embedding?.managedProcess?.port ?? 8081,
         ctxSize: cfg.embedding?.managedProcess?.ctxSize ?? 2048,
         gpuLayers: cfg.embedding?.managedProcess?.gpuLayers ?? 99,
@@ -286,9 +304,9 @@ export async function loadConfig(paths: Pick<AppPaths, 'configFile' | 'dataDir'>
       flushIntervalMs: cfg.coldPath?.flushIntervalMs ?? 900_000,
       managedProcess: {
         enabled: cfg.coldPath?.managedProcess?.enabled ?? false,
-        executablePath: cfg.coldPath?.managedProcess?.executablePath ?? 'F:\\llm\\bin\\llama-server.exe',
-        modelPath: cfg.coldPath?.managedProcess?.modelPath ?? 'F:\\llm\\models\\qwen3-vl-8b\\Qwen3VL-8B-Instruct-Q4_K_M.gguf',
-        mmprojPath: cfg.coldPath?.managedProcess?.mmprojPath ?? 'F:\\llm\\models\\qwen3-vl-8b\\mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf',
+        executablePath: cfg.coldPath?.managedProcess?.executablePath ?? '',
+        modelPath: cfg.coldPath?.managedProcess?.modelPath ?? '',
+        mmprojPath: cfg.coldPath?.managedProcess?.mmprojPath ?? '',
         port: cfg.coldPath?.managedProcess?.port ?? 8080,
         ctxSize: cfg.coldPath?.managedProcess?.ctxSize ?? 4096,
         gpuLayers: cfg.coldPath?.managedProcess?.gpuLayers ?? 99,

@@ -41,7 +41,7 @@
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('dist', {recursive: true, force: true})\" && tsc -p tsconfig.json && node scripts/build-settings-client.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test build-test/test/*.test.js",
+    "test": "tsc -p test/tsconfig.json && node --test build-test/test/*.test.js",
     "start": "node dist/src/bridge.js",
     "setup:dsh": "node dist/scripts/setup-dsh.mjs",
     "migrate:dsh": "node dist/scripts/migrate-dsh.mjs",

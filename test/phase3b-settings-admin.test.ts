@@ -43,7 +43,12 @@ describe('Phase 3B strategy settings & diagnostics/memory admin', () => {
         baseUrl: 'http://127.0.0.1:8081/v1',
         apiKey: 'emb-secret-keep',
         model: 'qwen3-emb',
-        managedProcess: {enabled: true, port: 8081},
+        managedProcess: {
+          enabled: true,
+          executablePath: 'llama-server.exe',
+          modelPath: 'qwen3-emb.gguf',
+          port: 8081,
+        },
       },
       coldPath: {
         enabled: false,

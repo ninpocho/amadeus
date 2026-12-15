@@ -33,8 +33,8 @@
     "timeoutMs": 3000,
     "managedProcess": {
       "enabled": false,
-      "executablePath": "F:\\llm\\bin\\llama-server.exe",
-      "modelPath": "F:\\llm\\models\\qwen3-embedding-0.6b\\Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "executablePath": "",
+      "modelPath": "",
       "port": 8081,
       "ctxSize": 2048,
       "gpuLayers": 99,
@@ -64,9 +64,9 @@
     "flushIntervalMs": 900000,
     "managedProcess": {
       "enabled": false,
-      "executablePath": "F:\\llm\\bin\\llama-server.exe",
-      "modelPath": "F:\\llm\\models\\qwen3-vl-8b\\Qwen3VL-8B-Instruct-Q4_K_M.gguf",
-      "mmprojPath": "F:\\llm\\models\\qwen3-vl-8b\\mmproj-Qwen3VL-8B-Instruct-Q8_0.gguf",
+      "executablePath": "",
+      "modelPath": "",
+      "mmprojPath": "",
       "port": 8080,
       "ctxSize": 4096,
       "gpuLayers": 99,

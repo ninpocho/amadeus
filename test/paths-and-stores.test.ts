@@ -66,6 +66,24 @@ describe('resolveAppPaths & loadConfig', () => {
 
     await writeFile(paths.configFile, JSON.stringify({ownerQQ: '10001', snowluma: {botQQ: '10001'}}));
     await assert.rejects(() => loadConfig(paths));
+
+    // AMADEUS_HOME overrides DSH_HOME/amadeus
+    const amadeusHome = await makeTempDir();
+    const standalonePaths = resolveAppPaths(home, path.join(home, 'pkg'), amadeusHome);
+    assert.equal(standalonePaths.dataDir, path.resolve(amadeusHome));
+    assert.equal(standalonePaths.configFile, path.join(path.resolve(amadeusHome), 'config.json'));
+
+    // Default managedProcess paths are empty (no hardcoded personal paths) and validated only when enabled
+    await writeFile(standalonePaths.configFile, JSON.stringify({ownerQQ: '10001'}));
+    const defaults = await loadConfig(standalonePaths);
+    assert.equal(defaults.embedding.managedProcess.executablePath, '');
+    assert.equal(defaults.coldPath.managedProcess.executablePath, '');
+
+    await writeFile(standalonePaths.configFile, JSON.stringify({
+      ownerQQ: '10001',
+      embedding: {enabled: true, managedProcess: {enabled: true}},
+    }));
+    await assert.rejects(() => loadConfig(standalonePaths));
   });
 });
 
