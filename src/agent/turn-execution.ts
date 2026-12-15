@@ -4,12 +4,13 @@ import type { AgentContentPart, AgentResult, AgentRunInput } from '../core/contr
 import { OperationError } from '../failure.js';
 import { logEvent, logFailure } from '../log.js';
 import { hasCode } from '../record.js';
-import { createActiveTurnStore, type ActiveTurn, type ActiveTurnStore } from './active-turn.js';
+import { createActiveTurnStore, type ActiveTurnStore } from './active-turn.js';
 import { UncertainSubmission, type DshClient } from './client.js';
 import { TurnDeadlineExceeded, withTurnDeadline } from './deadline.js';
-import type { SessionFrame } from './events.js';
 import type { SessionBinding } from './session-binding.js';
-import { createTurnTracker } from './turn-tracker.js';
+import { watchTurn, type PendingTurn } from './turn-watch.js';
+
+export { watchTurn, type PendingTurn } from './turn-watch.js';
 
 export interface TurnBudgets {
   ownerMs?: number;
@@ -25,38 +26,14 @@ const UNCERTAIN_BUDGET_MS = 30_000;
 const RECONCILIATION_MS = 5_000;
 const HISTORY_MS = 2_000;
 
-export function watchTurn(record: ActiveTurn) {
-  const result = Promise.withResolvers<AgentResult>();
-  const lifetime = new AbortController();
-  const tracker = createTurnTracker(record.requestId);
-  let outcome: AgentResult | undefined;
-
-  function settle(value: AgentResult): void {
-    if (outcome) return;
-    outcome = value;
-    lifetime.abort();
-    result.resolve(value);
-  }
-
-  return {
-    record, result: result.promise, signal: lifetime.signal,
-    get started() { return tracker.started; },
-    get outcome() { return outcome; },
-    settle,
-    observe(frame: SessionFrame) {
-      if (outcome || frame.sessionId !== record.sessionId) return;
-      const ended = tracker.observe(frame);
-      if (ended) {
-        const reason = ended.reason === 'completed' ? 'completed' : ended.reason === 'error' ? 'error' : 'cancelled';
-        settle({reason, text: ended.text});
-      }
-    },
-    dispose() { lifetime.abort(); },
-  };
-}
-
-type PendingTurn = ReturnType<typeof watchTurn>;
 type TurnClient = Pick<DshClient, 'confirmSession' | 'prompt' | 'readSessionEvents' | 'findQueuedItem' | 'removeQueuedItem'>;
+type ExistingTurnState = 'completed' | 'in_flight' | 'not_found';
+
+interface PreparedTurn {
+  turn: PendingTurn;
+  content: AgentContentPart[];
+  skipSubmit?: boolean;
+}
 
 export function discardTurnRecord(activeTurns: Pick<ActiveTurnStore, 'clear'>, requestId: string): Promise<boolean | void> {
   return activeTurns.clear(requestId).catch(error => logFailure('error', 'turn_record_cleanup_failed', 'clear_active_turn', error));
@@ -111,38 +88,56 @@ export class TurnExecution {
   }
 
   retry(turn: PendingTurn, content: AgentContentPart[]): Promise<AgentResult> {
-    return this.execute(this.uncertainMs, async signal => {
+    return this.execute(this.turnBudgets.owner, async (signal, deadline) => {
       const claimed = await this.activeTurns.clear(turn.record.requestId, signal);
       if (!claimed) throw new OperationError('claim_turn_retry', 'invalid_state');
-      if (!turn.outcome) await this.client.confirmSession(turn.record.sessionId, signal);
+      if (turn.outcome) return {turn, content, skipSubmit: true};
+
+      await this.client.confirmSession(turn.record.sessionId, signal);
       signal.throwIfAborted();
-      if (!turn.outcome) logEvent('info', 'dsh_owner_turn_retried', 'retry_turn');
-      return {turn, content};
+      if (turn.outcome) return {turn, content, skipSubmit: true};
+
+      const existing = await this.probeExistingTurn(turn, deadline, signal);
+      signal.throwIfAborted();
+      if (existing === 'completed') return {turn, content, skipSubmit: true};
+      if (existing === 'in_flight') {
+        logEvent('info', 'dsh_owner_turn_reattached', 'retry_turn');
+        return {turn, content, skipSubmit: true};
+      }
+
+      logEvent('info', 'dsh_owner_turn_retried', 'retry_turn');
+      return {turn, content, skipSubmit: false};
     }, () => {});
   }
 
-  private async execute(budgetMs: number, prepare: (signal: AbortSignal) => Promise<{turn: PendingTurn; content: AgentContentPart[]}>,
-    onAcknowledged: () => void): Promise<AgentResult> {
-    let deadline = performance.now() + budgetMs;
+  private async execute(
+    budgetMs: number,
+    prepare: (signal: AbortSignal, deadline: number) => Promise<PreparedTurn>,
+    onAcknowledged: () => void,
+  ): Promise<AgentResult> {
+    const deadline = performance.now() + budgetMs;
     let turn: PendingTurn | undefined;
     try {
       return await withTurnDeadline(deadline - this.reconciliationMs, async signal => {
-        const prepared = await prepare(signal);
+        const prepared = await prepare(signal, deadline);
         signal.throwIfAborted();
         const pending = turn = prepared.turn;
         if (pending.outcome) return pending.outcome;
-        const {sessionId, requestId} = pending.record;
-        try {
-          const command = await this.client.prompt(sessionId, prepared.content, requestId, signal);
-          signal.throwIfAborted();
-          onAcknowledged();
-          if (command !== undefined) pending.settle({reason: 'completed', text: command});
-        } catch (error) {
-          signal.throwIfAborted();
-          if (!(error instanceof UncertainSubmission)) throw error;
-          logFailure('warn', 'dsh_submission_uncertain', 'submit_prompt', error);
-          deadline = Math.min(deadline, performance.now() + this.uncertainMs);
-          return withTurnDeadline(deadline - this.reconciliationMs, () => pending.result);
+        if (!prepared.skipSubmit) {
+          const {sessionId, requestId} = pending.record;
+          try {
+            const command = await this.client.prompt(sessionId, prepared.content, requestId, signal);
+            signal.throwIfAborted();
+            onAcknowledged();
+            if (command !== undefined) pending.settle({reason: 'completed', text: command});
+          } catch (error) {
+            signal.throwIfAborted();
+            if (!(error instanceof UncertainSubmission)) throw error;
+            logFailure('warn', 'dsh_submission_uncertain', 'submit_prompt', error);
+            await this.waitForUncertainStart(pending, deadline);
+            if (pending.started) onAcknowledged();
+            if (pending.outcome) return pending.outcome;
+          }
         }
         return pending.result;
       });
@@ -151,9 +146,10 @@ export class TurnExecution {
       const pending = turn;
       if (pending) {
         if (pending.outcome) return pending.outcome;
+        const reconcileDeadline = Math.min(deadline, performance.now() + this.reconciliationMs);
         try {
-          const result = await withTurnDeadline(deadline, signal => Promise.race([
-            pending.result, this.reconcile(pending, deadline, signal),
+          const result = await withTurnDeadline(reconcileDeadline, signal => Promise.race([
+            pending.result, this.reconcile(pending, reconcileDeadline, signal),
           ]));
           return this.finishTimeout(pending, pending.outcome ?? result);
         } catch (reconciliationError) {
@@ -164,6 +160,59 @@ export class TurnExecution {
         reason: 'timed_out', queue: pending ? 'unknown' : 'not_submitted',
       });
     }
+  }
+
+  /**
+   * Two-phase wait after `UncertainSubmission`:
+   * Wait at most `uncertainMs - reconciliationMs` for DSH to confirm turn start (`pending.started`)
+   * or completion (`pending.result`). Once start is confirmed, return so the caller continues
+   * waiting under the full original turn budget instead of prematurely timing out at 30s.
+   */
+  private async waitForUncertainStart(pending: PendingTurn, deadline: number): Promise<void> {
+    if (pending.outcome || pending.started) return;
+    const confirmWindowMs = Math.max(1, this.uncertainMs - this.reconciliationMs);
+    const confirmDeadline = Math.min(deadline - this.reconciliationMs, performance.now() + confirmWindowMs);
+    await withTurnDeadline(confirmDeadline, () => Promise.race([
+      pending.result,
+      pending.startedPromise,
+    ]));
+  }
+
+  /**
+   * Actively probe DSH session history and queue before re-submitting a recovered owner turn
+   * so recovery does not race against the asynchronous WebSocket `session/snapshot`.
+   */
+  private async probeExistingTurn(
+    turn: PendingTurn,
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<ExistingTurnState> {
+    const {sessionId, requestId} = turn.record;
+    if (turn.outcome) return 'completed';
+    if (turn.started) return 'in_flight';
+
+    try {
+      const snapshot = await withTurnDeadline(Math.min(deadline, performance.now() + this.historyMs),
+        historySignal => this.client.readSessionEvents(sessionId, AbortSignal.any([historySignal, signal])));
+      if (!signal.aborted) turn.observe(snapshot);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      logFailure('warn', 'turn_history_check_failed', 'read_session_events', error);
+    }
+    signal.throwIfAborted();
+    if (turn.outcome) return 'completed';
+    if (turn.started) return 'in_flight';
+
+    try {
+      const item = await this.client.findQueuedItem(sessionId, requestId, signal);
+      signal.throwIfAborted();
+      if (turn.outcome) return 'completed';
+      if (turn.started || item) return 'in_flight';
+    } catch (error) {
+      if (signal.aborted) throw error;
+      logFailure('warn', 'turn_queue_check_failed', 'find_queued_item', error);
+    }
+    return 'not_found';
   }
 
   private async reconcile(turn: PendingTurn, deadline: number, signal: AbortSignal): Promise<AgentResult> {

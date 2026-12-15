@@ -19,6 +19,7 @@ export interface ManagedLlamaDeps {
   exists?: (targetPath: string) => boolean;
   now?: () => number;
   pollIntervalMs?: number;
+  stopTimeoutMs?: number;
 }
 
 export interface LlamaSupervisorConfig {
@@ -35,6 +36,15 @@ export interface LlamaSupervisorConfig {
   pooling?: 'last' | 'mean' | 'cls' | 'none';
 }
 
+interface ManagedChildHandle {
+  readonly proc: ManagedProcessLike;
+  readonly exited: Promise<void>;
+  readonly waitAbort: AbortController;
+  getSpawnError(): Error | undefined;
+}
+
+const DEFAULT_STOP_TIMEOUT_MS = 5_000;
+
 async function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) throw signal.reason ?? new Error('Aborted');
   await new Promise<void>((resolve, reject) => {
@@ -50,6 +60,34 @@ async function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason ?? new Error('Aborted'));
+    signal.addEventListener('abort', onAbort, {once: true});
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>(resolve => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    await Promise.race([promise, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
  * Shared lifecycle supervisor for local `llama-server.exe` instances (embedding or VLM).
  * Reuses an already-healthy server on `127.0.0.1:<port>`, spawns lazily or on `warmup()`,
@@ -61,8 +99,9 @@ export class LlamaServerSupervisor {
   private readonly exists: (targetPath: string) => boolean;
   private readonly now: () => number;
   private readonly pollIntervalMs: number;
+  private readonly stopTimeoutMs: number;
   private readonly lifetime = new AbortController();
-  private child: ManagedProcessLike | undefined;
+  private activeChild: ManagedChildHandle | undefined;
   private startup: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private inFlight = 0;
@@ -80,6 +119,7 @@ export class LlamaServerSupervisor {
     this.exists = deps.exists ?? existsSync;
     this.now = deps.now ?? (() => Date.now());
     this.pollIntervalMs = deps.pollIntervalMs ?? 500;
+    this.stopTimeoutMs = deps.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
   }
 
   private get healthUrl(): string {
@@ -113,27 +153,66 @@ export class LlamaServerSupervisor {
 
   private scheduleIdleShutdown(): void {
     this.clearIdleTimer();
-    if (this.disposed || !this.child || this.inFlight > 0 || this.cfg.idleTimeoutMs <= 0) return;
+    if (this.disposed || !this.activeChild || this.inFlight > 0 || this.cfg.idleTimeoutMs <= 0) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
-      if (this.inFlight === 0 && this.child) {
-        this.stopManagedChild('idle_timeout');
+      if (this.inFlight === 0 && this.activeChild) {
+        void this.stopManagedChild('idle_timeout');
       }
     }, this.cfg.idleTimeoutMs);
     this.idleTimer.unref?.();
   }
 
-  private stopManagedChild(reason: 'idle_timeout' | 'dispose'): void {
+  private spawnManagedChild(): ManagedChildHandle {
+    const proc = this.spawnProcess(this.cfg.executablePath, this.buildArgs(), path.dirname(this.cfg.executablePath));
+    const waitAbort = new AbortController();
+    const exitDeferred = Promise.withResolvers<void>();
+    let spawnError: Error | undefined;
+
+    const handle: ManagedChildHandle = {
+      proc,
+      exited: exitDeferred.promise,
+      waitAbort,
+      getSpawnError: () => spawnError,
+    };
+    const markExited = () => {
+      if (this.activeChild === handle) {
+        this.activeChild = undefined;
+        this.clearIdleTimer();
+      }
+      waitAbort.abort();
+      exitDeferred.resolve();
+    };
+    proc.once('error', error => {
+      spawnError = error;
+      markExited();
+    });
+    proc.once('exit', () => {
+      markExited();
+    });
+    this.activeChild = handle;
+    logEvent('info', 'managed_llama_started', 'start_managed_llama');
+    return handle;
+  }
+
+  private async stopManagedChild(reason: 'idle_timeout' | 'dispose'): Promise<void> {
     this.clearIdleTimer();
-    const proc = this.child;
-    this.child = undefined;
-    if (!proc || proc.killed || proc.exitCode !== null) return;
+    const handle = this.activeChild;
+    this.activeChild = undefined;
+    if (!handle) return;
+    const {proc, exited} = handle;
+    if (proc.killed || proc.exitCode !== null) {
+      await waitWithTimeout(exited, this.stopTimeoutMs);
+      return;
+    }
     try {
       proc.kill();
       logEvent('info', reason === 'idle_timeout' ? 'managed_llama_idle_stopped' : 'managed_llama_disposed', 'stop_managed_llama');
     } catch (error) {
       logFailure('warn', 'managed_llama_stop_failed', 'stop_managed_llama', error);
+      return;
     }
+    await waitWithTimeout(exited, this.stopTimeoutMs);
   }
 
   private buildArgs(): string[] {
@@ -154,73 +233,79 @@ export class LlamaServerSupervisor {
     ];
   }
 
-  async ensureRunning(signal: AbortSignal): Promise<void> {
-    if (this.disposed) throw new OperationError('start_managed_llama', 'cancelled');
-    if (await this.isHealthy(signal)) return;
-    if (this.startup) {
-      await this.startup;
-      return;
+  /**
+   * Single-flight startup bound strictly to the supervisor's own `lifetime.signal`.
+   * Individual caller aborts cancel only their own wait without leaking or killing a shared startup.
+   */
+  private async startManagedStartup(): Promise<void> {
+    const supervisorSignal = this.lifetime.signal;
+    if (this.disposed || supervisorSignal.aborted) {
+      throw new OperationError('start_managed_llama', 'cancelled');
+    }
+    if (await this.isHealthy(supervisorSignal)) return;
+    if (this.disposed || supervisorSignal.aborted) {
+      throw new OperationError('start_managed_llama', 'cancelled');
+    }
+    if (!this.exists(this.cfg.executablePath) || !this.exists(this.cfg.modelPath)) {
+      throw new OperationError('start_managed_llama', 'not_found');
     }
 
-    const startTask = (async () => {
-      if (!this.exists(this.cfg.executablePath) || !this.exists(this.cfg.modelPath)) {
-        throw new OperationError('start_managed_llama', 'not_found');
+    const handle = this.spawnManagedChild();
+    const checkChildFailed = () => {
+      const spawnError = handle.getSpawnError();
+      if (spawnError) {
+        logFailure('warn', 'managed_llama_spawn_failed', 'start_managed_llama', spawnError);
+        throw new OperationError('start_managed_llama', failureReason(spawnError, 'host_error'), {cause: spawnError});
       }
-      const proc = this.spawnProcess(this.cfg.executablePath, this.buildArgs(), path.dirname(this.cfg.executablePath));
-      this.child = proc;
-      const waitAbort = new AbortController();
-      let spawnError: Error | undefined;
-      proc.once('error', error => {
-        spawnError = error;
-        if (this.child === proc) {
-          this.child = undefined;
-          this.clearIdleTimer();
-        }
-        waitAbort.abort();
-      });
-      proc.once('exit', () => {
-        if (this.child === proc) {
-          this.child = undefined;
-          this.clearIdleTimer();
-        }
-        waitAbort.abort();
-      });
-      logEvent('info', 'managed_llama_started', 'start_managed_llama');
+      if (handle.proc.exitCode !== null) {
+        throw new OperationError('start_managed_llama', 'host_error');
+      }
+    };
 
-      const checkChildFailed = () => {
-        if (spawnError) {
-          logFailure('warn', 'managed_llama_spawn_failed', 'start_managed_llama', spawnError);
-          throw new OperationError('start_managed_llama', failureReason(spawnError, 'host_error'), {cause: spawnError});
-        }
-        if (proc.exitCode !== null) {
-          throw new OperationError('start_managed_llama', 'host_error');
-        }
-      };
-
+    try {
       const deadline = this.now() + this.cfg.startupTimeoutMs;
       while (true) {
-        signal.throwIfAborted();
+        if (this.disposed || supervisorSignal.aborted) {
+          throw new OperationError('start_managed_llama', 'cancelled');
+        }
         checkChildFailed();
-        if (this.now() >= deadline) break;
-        if (await this.isHealthy(signal)) {
+        if (this.now() >= deadline) {
+          throw new OperationError('start_managed_llama', 'timeout');
+        }
+        if (await this.isHealthy(supervisorSignal)) {
+          this.scheduleIdleShutdown();
           return;
         }
+        if (this.disposed || supervisorSignal.aborted) {
+          throw new OperationError('start_managed_llama', 'cancelled');
+        }
+        checkChildFailed();
         try {
-          await delayWithAbort(this.pollIntervalMs, AbortSignal.any([signal, waitAbort.signal]));
-        } catch (error) {
-          if (signal.aborted) throw error;
+          await delayWithAbort(this.pollIntervalMs, AbortSignal.any([supervisorSignal, handle.waitAbort.signal]));
+        } catch {
+          if (this.disposed || supervisorSignal.aborted) {
+            throw new OperationError('start_managed_llama', 'cancelled');
+          }
         }
       }
-      this.stopManagedChild('dispose');
-      throw new OperationError('start_managed_llama', 'timeout');
-    })();
-
-    this.startup = startTask;
-    try {
-      await startTask;
-    } finally {
-      if (this.startup === startTask) this.startup = undefined;
+    } catch (error) {
+      await this.stopManagedChild('dispose');
+      throw error;
     }
+  }
+
+  async ensureRunning(signal: AbortSignal): Promise<void> {
+    if (this.disposed) throw new OperationError('start_managed_llama', 'cancelled');
+    signal.throwIfAborted();
+    if (!this.startup) {
+      const startTask = this.startManagedStartup().finally(() => {
+        if (this.startup === startTask) this.startup = undefined;
+      });
+      // Prevent unhandled rejection if the initiating caller aborts before startTask finishes.
+      void startTask.catch(() => {});
+      this.startup = startTask;
+    }
+    await raceWithAbort(this.startup, signal);
   }
 
   /** Trigger background server startup idempotently so first hot-path requests hit a warm server. */
@@ -245,10 +330,14 @@ export class LlamaServerSupervisor {
     }
   }
 
-  dispose(): Promise<void> {
+  async dispose(): Promise<void> {
     this.disposed = true;
+    this.clearIdleTimer();
     this.lifetime.abort();
-    this.stopManagedChild('dispose');
-    return Promise.resolve();
+    await this.stopManagedChild('dispose');
+    if (this.startup) {
+      await this.startup.catch(() => {});
+    }
+    await this.stopManagedChild('dispose');
   }
 }
