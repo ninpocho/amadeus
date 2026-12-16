@@ -21,7 +21,14 @@ export class DshClient {
   constructor(private readonly rpc: DshRpcClient) {}
 
   async confirmSession(id: string, signal?: AbortSignal): Promise<void> {
-    const response = await this.rpc.request('/amadeus/session', {method: 'POST', signal, headers: {'x-amadeus-session': id}});
+    let response = await this.rpc.request('/api/amadeus/session', {method: 'POST', signal, headers: {'x-amadeus-session': id}});
+    if (response.status === 404) {
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        await response.body?.cancel();
+        response = await this.rpc.request('/amadeus/session', {method: 'POST', signal, headers: {'x-amadeus-session': id}});
+      }
+    }
     if (!response.ok) {
       if (response.status === 404) {
         const failure: unknown = await response.json().catch((cause: unknown) => {
