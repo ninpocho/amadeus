@@ -65,7 +65,9 @@ export function apply(ctx: Host, options: SessionOptions = {}): void {
     kind: 'exact', path: '/amadeus/session',
     async handler(req, res) {
       try {
-        const denied = ctx.connection.requestRejection(req);
+        const admission = ctx.connection.admit(req);
+        const denied = 'rejection' in admission || admission.peer.principal.kind !== 'owner' ||
+          (typeof ctx.connection.requestRejection === 'function' && Boolean(ctx.connection.requestRejection(req)));
         if (denied || req.method !== 'POST' || req.headers.origin ||
             !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')) {
           res.writeHead(403).end();

@@ -22,7 +22,7 @@ import type { DshHost } from './host-types.mjs';
 export const name = 'amadeus-bridge';
 export const inject = ['webServer', 'connection'];
 
-type Host = Pick<DshHost, 'webServer' | 'connection' | 'get' | 'effect'>;
+type Host = Pick<DshHost, 'webServer' | 'connection' | 'get' | 'effect' | 'emit'>;
 
 const entry = fileURLToPath(new URL('../src/bridge.js', import.meta.url));
 const IPC_REQUEST_TIMEOUT_MS = 6_000;
@@ -152,12 +152,19 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
         logEvent('error', 'host_bridge_invalid_origin', 'launch_bridge', 'invalid_config');
         throw new OperationError('validate_web_origin', 'invalid_config');
       }
-      let launchUrl: string;
+      let launchUrl: string | undefined;
       try {
-        if (typeof ctx.connection?.authenticatedUrl !== 'function') {
+        if (typeof ctx.connection?.authenticatedUrl === 'function') {
+          launchUrl = ctx.connection.authenticatedUrl(origin);
+        } else if (typeof ctx.emit === 'function') {
+          const entries: Array<{label?: string; url: string; open?: boolean}> = [];
+          ctx.emit('webserver/entry-url', origin, entries);
+          launchUrl = entries.find(item => typeof item?.url === 'string' && URL.parse(item.url)?.searchParams.has('token'))?.url
+            ?? entries.find(item => typeof item?.url === 'string' && item.url.length > 0)?.url;
+        }
+        if (!launchUrl) {
           throw new OperationError('get_authenticated_url', 'not_found');
         }
-        launchUrl = ctx.connection.authenticatedUrl(origin);
       } catch (cause) {
         if (cause instanceof OperationError) throw cause;
         throw new OperationError('get_authenticated_url', 'host_error', {cause});

@@ -18,6 +18,12 @@ export interface DshConnectionFetchRoute {
   fetch: (request: Request) => Promise<Response>;
 }
 
+export interface DshWebEntryUrl {
+  label?: string;
+  url: string;
+  open?: boolean;
+}
+
 export interface DshHost {
   webServer: {
     getOrigin(): string;
@@ -25,12 +31,13 @@ export interface DshHost {
   };
   connection: {
     admit(request: IncomingMessage): {peer: {principal: {kind: string}}} | {rejection: number};
-    requestRejection(request: IncomingMessage): unknown;
-    authenticatedUrl(origin: string): string;
+    requestRejection?(request: IncomingMessage): unknown;
+    authenticatedUrl?(origin: string): string;
     fetch?: {
       register?(route: DshConnectionFetchRoute): (() => void) | void;
     };
   };
+  emit?(event: 'webserver/entry-url', baseUrl: string, entries: DshWebEntryUrl[]): void;
   sessions: {
     get(id: string): DshSession | undefined;
   };
