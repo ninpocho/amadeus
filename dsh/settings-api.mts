@@ -105,22 +105,27 @@ function mountSettingsRoute(
   const unregisters: Array<() => void> = [];
 
   // DSH 0.3.0+ authenticated connection carrier (used by Electron dsh-app:// renderer)
-  const disposeFetch = ctx.connection.fetch?.register?.({
-    path: apiPath,
-    methods,
-    requestBody: 'buffered',
-    async fetch(request: Request): Promise<Response> {
-      const normalized: NormalizedRequest = {
-        method: request.method.toUpperCase(),
-        url: request.url,
-        getHeader: name => request.headers.get(name) ?? undefined,
-        readJson: limit => readFetchBody(request, limit),
-      };
-      const out = await handle(normalized);
-      return fetchReply(out.status, out.body);
-    },
-  });
-  if (typeof disposeFetch === 'function') unregisters.push(disposeFetch);
+  if (typeof ctx.connection.fetch?.register === 'function') {
+    const disposeFetch = ctx.connection.fetch.register({
+      path: apiPath,
+      methods,
+      requestBody: 'buffered',
+      async fetch(request: Request): Promise<Response> {
+        const normalized: NormalizedRequest = {
+          method: request.method.toUpperCase(),
+          url: request.url,
+          getHeader: name => request.headers.get(name) ?? undefined,
+          readJson: limit => readFetchBody(request, limit),
+        };
+        const out = await handle(normalized);
+        return fetchReply(out.status, out.body);
+      },
+    });
+    if (typeof disposeFetch === 'function') unregisters.push(disposeFetch);
+    return () => {
+      for (const unregister of unregisters) unregister();
+    };
+  }
 
   // DSH 0.2.x & direct loopback HTTP carrier
   const registerNodePath = (path: string) => {

@@ -16,7 +16,7 @@ import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
 import type { PlatformStatus } from '../src/core/contracts.js';
 import { OperationError } from '../src/failure.js';
-import { logEvent, logFailure } from '../src/log.js';
+import { enableFileLogging, logEvent, logFailure } from '../src/log.js';
 import type { DshHost } from './host-types.mjs';
 
 export const name = 'amadeus-bridge';
@@ -34,6 +34,10 @@ interface PendingIpc {
 }
 
 export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => void} = {}): void {
+  const hostLogger = enableFileLogging(resolveAppPaths().stateDir, 'host.log');
+  logEvent('info', 'host_plugin_applied', 'apply_bridge_plugin', undefined, {
+    code: typeof ctx.connection.fetch?.register === 'function' ? 'connection_fetch' : 'web_server',
+  });
   ctx.effect(() => {
     let disposed = false;
     let child: ChildProcess | undefined;
@@ -135,8 +139,12 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       if (disposed) return;
 
       const origin = ctx.webServer.getOrigin();
-      if (!isLoopbackBaseUrl(origin)) throw new Error('DSH 宿主必须监听回环地址');
+      if (!isLoopbackBaseUrl(origin)) {
+        logEvent('error', 'host_bridge_invalid_origin', 'launch_bridge', 'invalid_config');
+        throw new Error('DSH 宿主必须监听回环地址');
+      }
       const launchUrl = ctx.connection.authenticatedUrl(origin);
+      logEvent('info', 'host_bridge_forking', 'launch_bridge');
       config.onBridgeStart?.();
       bridgeState = 'starting';
       bridgeReady = false;
@@ -273,6 +281,7 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       const current = child;
       child = undefined;
       await stopChild(current);
+      await hostLogger.flush();
     };
   });
 }
