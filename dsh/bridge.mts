@@ -138,12 +138,30 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       await ready;
       if (disposed) return;
 
-      const origin = ctx.webServer.getOrigin();
+      let origin: string;
+      try {
+        if (typeof ctx.webServer?.getOrigin !== 'function') {
+          throw new OperationError('get_web_origin', 'not_found');
+        }
+        origin = ctx.webServer.getOrigin();
+      } catch (cause) {
+        if (cause instanceof OperationError) throw cause;
+        throw new OperationError('get_web_origin', 'host_error', {cause});
+      }
       if (!isLoopbackBaseUrl(origin)) {
         logEvent('error', 'host_bridge_invalid_origin', 'launch_bridge', 'invalid_config');
-        throw new Error('DSH 宿主必须监听回环地址');
+        throw new OperationError('validate_web_origin', 'invalid_config');
       }
-      const launchUrl = ctx.connection.authenticatedUrl(origin);
+      let launchUrl: string;
+      try {
+        if (typeof ctx.connection?.authenticatedUrl !== 'function') {
+          throw new OperationError('get_authenticated_url', 'not_found');
+        }
+        launchUrl = ctx.connection.authenticatedUrl(origin);
+      } catch (cause) {
+        if (cause instanceof OperationError) throw cause;
+        throw new OperationError('get_authenticated_url', 'host_error', {cause});
+      }
       logEvent('info', 'host_bridge_forking', 'launch_bridge');
       config.onBridgeStart?.();
       bridgeState = 'starting';
