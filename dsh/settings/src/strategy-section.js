@@ -3,20 +3,28 @@ function StrategySettingsSection({onAllowGroupsLoaded}) {
   const [aliasesText, setAliasesText] = useState('');
   const [prototypesText, setPrototypesText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [statusMsg, setStatusMsg] = useState(null);
   const [needsForceRestart, setNeedsForceRestart] = useState(false);
 
   const loadConfigState = useCallback(async signal => {
+    setLoading(true);
+    setLoadError('');
     try {
       const data = await apiJson(chattingEndpoint, undefined, signal);
       setForm(data);
       setAliasesText((data.chatting?.aliases || []).join(', '));
       setPrototypesText((data.chatting?.interestPrototypes || []).join('\n'));
       onAllowGroupsLoaded?.(data.allowGroups || []);
-    } catch {
+    } catch (err) {
       if (!signal?.aborted) {
-        setStatusMsg({error: true, text: '无法读取策略配置。'});
+        const msg = err?.message || '无法读取策略配置。';
+        setLoadError(msg);
+        setStatusMsg({error: true, text: '无法读取策略配置：' + msg});
       }
+    } finally {
+      if (!signal?.aborted) setLoading(false);
     }
   }, [onAllowGroupsLoaded]);
 
@@ -96,6 +104,14 @@ function StrategySettingsSection({onAllowGroupsLoaded}) {
   }
 
   if (!form) {
+    if (loadError) {
+      return h('div', {style: cardStyle},
+        h('p', {role: 'alert', style: {margin: 0}}, '无法读取群聊与模型配置：', loadError, '（若刚安装或更新插件，请先重启 DSH Desktop）'),
+        h('div', {style: rowStyle},
+          h('button', {type: 'button', disabled: loading, onClick: () => void loadConfigState()}, loading ? '重试中…' : '重试加载'),
+        ),
+      );
+    }
     return h('div', {style: cardStyle}, h('p', {role: 'status'}, '正在加载群聊与模型配置…'));
   }
 
