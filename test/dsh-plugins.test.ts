@@ -346,6 +346,60 @@ describe('amadeus settings API route', () => {
     assert.equal(typeof mod.apply, 'function');
     assert.deepEqual(Array.from(mod.inject as Iterable<unknown>), ['slots']);
   });
+
+  it('mounts /api/amadeus/* routes on DSH 0.3.0 connection.fetch.register carrier', async () => {
+    const fetchRoutes = new Map<string, (req: Request) => Promise<Response>>();
+    let autoStart = false;
+    registerSettings(
+      {
+        webServer: {
+          getOrigin: () => 'http://127.0.0.1:3080',
+          register: () => () => {},
+        },
+        connection: {
+          admit: () => ({peer: {principal: {kind: 'owner'}}}),
+          requestRejection: () => undefined,
+          authenticatedUrl: u => u,
+          fetch: {
+            register(route) {
+              fetchRoutes.set(route.path, route.fetch);
+              return () => { fetchRoutes.delete(route.path); };
+            },
+          },
+        },
+      },
+      async () => ({autoStartSnowLuma: autoStart}),
+      async enabled => { autoStart = enabled; },
+      async () => {},
+      async () => undefined,
+    );
+
+    const handler = fetchRoutes.get('/api/amadeus/desktop-startup');
+    assert.ok(handler);
+
+    const getRes = await handler(new Request('dsh-app://app/api/amadeus/desktop-startup', {method: 'GET'}));
+    assert.equal(getRes.status, 200);
+    assert.deepEqual(await getRes.json(), {autoStartSnowLuma: false});
+
+    const postOk = await handler(new Request('dsh-app://app/api/amadeus/desktop-startup', {
+      method: 'POST',
+      headers: {
+        origin: 'dsh-app://app',
+        'content-type': 'application/json',
+        'x-amadeus-settings': '1',
+      },
+      body: JSON.stringify({autoStartSnowLuma: true}),
+    }));
+    assert.equal(postOk.status, 200);
+    assert.deepEqual(await postOk.json(), {autoStartSnowLuma: true});
+
+    const postNoCsrf = await handler(new Request('dsh-app://app/api/amadeus/desktop-startup', {
+      method: 'POST',
+      headers: {origin: 'dsh-app://app', 'content-type': 'application/json'},
+      body: JSON.stringify({autoStartSnowLuma: false}),
+    }));
+    assert.equal(postNoCsrf.status, 403);
+  });
 });
 
 describe('SnowLuma public UI validation and Cordis YAML !!js support', () => {

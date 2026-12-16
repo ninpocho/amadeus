@@ -147,6 +147,7 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       const bridge = fork(entry, ['--dsh-managed'], {
         execPath: config.node ?? process.execPath,
         execArgv: [],
+        env: {...process.env, ELECTRON_RUN_AS_NODE: '1'},
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       });
       child = bridge;
