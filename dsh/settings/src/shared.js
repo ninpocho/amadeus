@@ -1,9 +1,9 @@
 const {createElement: h, useCallback, useEffect, useRef, useState} = require('react');
 const WORKBENCH_ID = 'amadeus';
-const startupEndpoint = '/amadeus/desktop-startup';
-const chattingEndpoint = '/amadeus/chatting-config';
-const diagnosticsEndpoint = '/amadeus/diagnostics';
-const memoryEndpoint = '/amadeus/memory';
+const startupEndpoint = '/api/amadeus/desktop-startup';
+const chattingEndpoint = '/api/amadeus/chatting-config';
+const diagnosticsEndpoint = '/api/amadeus/diagnostics';
+const memoryEndpoint = '/api/amadeus/memory';
 
 let openAmadeusWorkbench = null;
 const workbenchListeners = new Set();
@@ -109,7 +109,7 @@ async function apiJson(url, body, cancellation, timeoutMs = 10_000) {
   } : {};
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
-  const response = await fetch(url, {...options, cache: 'no-store', signal});
+  const response = await fetch(url, {...options, credentials: 'same-origin', cache: 'no-store', signal});
   if (!response.ok) {
     const errBody = await response.json().catch(() => null);
     throw new Error(errBody?.error || ('请求失败 (' + response.status + ')'));

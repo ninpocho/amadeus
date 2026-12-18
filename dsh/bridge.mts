@@ -16,13 +16,13 @@ import { createSnowLumaStartup } from './startup.mjs';
 import type { RecoveryState } from '../src/agent/dsh-agent.js';
 import type { PlatformStatus } from '../src/core/contracts.js';
 import { OperationError } from '../src/failure.js';
-import { logEvent, logFailure } from '../src/log.js';
+import { enableFileLogging, logEvent, logFailure } from '../src/log.js';
 import type { DshHost } from './host-types.mjs';
 
 export const name = 'amadeus-bridge';
 export const inject = ['webServer', 'connection'];
 
-type Host = Pick<DshHost, 'webServer' | 'connection' | 'get' | 'effect'>;
+type Host = Pick<DshHost, 'webServer' | 'connection' | 'get' | 'effect' | 'emit'>;
 
 const entry = fileURLToPath(new URL('../src/bridge.js', import.meta.url));
 const IPC_REQUEST_TIMEOUT_MS = 6_000;
@@ -34,6 +34,10 @@ interface PendingIpc {
 }
 
 export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => void} = {}): void {
+  const hostLogger = enableFileLogging(resolveAppPaths().stateDir, 'host.log');
+  logEvent('info', 'host_plugin_applied', 'apply_bridge_plugin', undefined, {
+    code: typeof ctx.connection.fetch?.register === 'function' ? 'connection_fetch' : 'web_server',
+  });
   ctx.effect(() => {
     let disposed = false;
     let child: ChildProcess | undefined;
@@ -134,9 +138,38 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       await ready;
       if (disposed) return;
 
-      const origin = ctx.webServer.getOrigin();
-      if (!isLoopbackBaseUrl(origin)) throw new Error('DSH 宿主必须监听回环地址');
-      const launchUrl = ctx.connection.authenticatedUrl(origin);
+      let origin: string;
+      try {
+        if (typeof ctx.webServer?.getOrigin !== 'function') {
+          throw new OperationError('get_web_origin', 'not_found');
+        }
+        origin = ctx.webServer.getOrigin();
+      } catch (cause) {
+        if (cause instanceof OperationError) throw cause;
+        throw new OperationError('get_web_origin', 'host_error', {cause});
+      }
+      if (!isLoopbackBaseUrl(origin)) {
+        logEvent('error', 'host_bridge_invalid_origin', 'launch_bridge', 'invalid_config');
+        throw new OperationError('validate_web_origin', 'invalid_config');
+      }
+      let launchUrl: string | undefined;
+      try {
+        if (typeof ctx.connection?.authenticatedUrl === 'function') {
+          launchUrl = ctx.connection.authenticatedUrl(origin);
+        } else if (typeof ctx.emit === 'function') {
+          const entries: Array<{label?: string; url: string; open?: boolean}> = [];
+          ctx.emit('webserver/entry-url', origin, entries);
+          launchUrl = entries.find(item => typeof item?.url === 'string' && URL.parse(item.url)?.searchParams.has('token'))?.url
+            ?? entries.find(item => typeof item?.url === 'string' && item.url.length > 0)?.url;
+        }
+        if (!launchUrl) {
+          throw new OperationError('get_authenticated_url', 'not_found');
+        }
+      } catch (cause) {
+        if (cause instanceof OperationError) throw cause;
+        throw new OperationError('get_authenticated_url', 'host_error', {cause});
+      }
+      logEvent('info', 'host_bridge_forking', 'launch_bridge');
       config.onBridgeStart?.();
       bridgeState = 'starting';
       bridgeReady = false;
@@ -147,6 +180,7 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       const bridge = fork(entry, ['--dsh-managed'], {
         execPath: config.node ?? process.execPath,
         execArgv: [],
+        env: {...process.env, ELECTRON_RUN_AS_NODE: '1'},
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
       });
       child = bridge;
@@ -272,6 +306,7 @@ export function apply(ctx: Host, config: {node?: string; onBridgeStart?: () => v
       const current = child;
       child = undefined;
       await stopChild(current);
+      await hostLogger.flush();
     };
   });
 }
