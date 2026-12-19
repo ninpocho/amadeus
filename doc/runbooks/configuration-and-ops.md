@@ -18,8 +18,8 @@
 | `ownerPrivateSandbox` / `ownerPrivatePreset` | 主人私聊沙箱权限（`read-only` / `workspace-write` / `danger-full-access`，默认 `danger-full-access`）及预设名（默认 `standard`）。 |
 | `dsh.baseUrl` / `dsh.authToken` | 仅手工入口需要；Desktop 插件模式下由宿主自动通过 IPC 下发回环启动地址。 |
 | `snowluma.*` | OneBot 网关地址（`wsUrl`、`httpUrl`、`accessToken`、`wsToken`）及随 Desktop 启动配置（`botQQ`、`installDir`、`webUiUrl`）。 |
-| `media.imageMode` / `maxImageBytes` / `linkAllowlist` | 图片处理模式（`multimodal` / `fallback` / `off`）、单图上限（默认 5 MiB，最大 20 MiB）与群聊共用链接白名单。所有链接读取均启用 SSRF（含 IPv6 保留段与单标签主机名）与 DNS 解析校验。 |
-| `chatting.*` | 群聊策略：`mode`（`mentionOnly` / `restrained` / `natural` / `lively`）、`passiveListen`、`groupModes` 按群覆盖、`aliases` 点名触发词、`interestPrototypes` 兴趣示例句、`quietHours` 静音时段、`proactive` 主动话题发起。 |
+| `media.imageMode` / `maxImageBytes` / `linkAllowlist` | 图片处理模式（`multimodal` / `fallback` / `off`）、单图上限（默认 5 MiB，最大 20 MiB）与群聊共用链接白名单。非 `off` 模式下，L1 被动缓冲会自动保留近期轻量图片引用以支持“先发图再 `@`”与“引用回复图片”。所有链接读取均启用 SSRF（含 IPv6 保留段与单标签主机名）与 DNS 解析校验。 |
+| `chatting.*` | 群聊策略：`mode`（`mentionOnly` / `restrained` / `natural` / `lively`）、`passiveListen`、`markOwnerInGroup`、`groupModes` 按群覆盖、`aliases` 点名触发词、`interestPrototypes` 兴趣示例句、`quietHours` 静音时段、`directWindowMs`/`softWindowMs` 防抖窗口、`groupTtlMs`/`softTtlMs` 队列过期时间及 `proactive` 主动话题发起。详见[群聊策略与记忆指南](group-chatting.md)。 |
 | `embedding.*` | 热路径 Embedding 服务地址、模型与可选 `managedProcess` 本地托管拉起配置（启用托管时须填写有效的 `executablePath` 与 `modelPath`）。 |
 | `memory.*` | 长期情景记忆（L2）与群友印象卡（L3）参数（开关、向量维度、每群上限、检索 `topK` / `minScore`、名册人数上限等）。 |
 | `coldPath.*` | 冷路径本地模型配置（批量提炼记忆、成员画像与主动话题 Hook）及可选 `managedProcess` 按需拉起/空闲回收配置。 |
@@ -72,4 +72,4 @@
 ## 5. 验收与回滚
 
 - **最小验收清单**：使用临时 `AMADEUS_HOME` / `DSH_HOME` 和合成账号，分别验证主人私聊收发与图文输入、主人审批/提问回答、两个授权群分别 `@` 回复、未授权群消息丢弃、重启用回既有会话；验证群工具只接受一次性凭据且出站文本不会泄露运行时密钥或本机敏感路径前缀。
-- **历史版本回退**：回退到上一个精简版可使用 `38d310e` 重新构建；恢复旧 bundle 可使用 `4edabd6` 及对应 profile 备份。
+- **故障回退**：配置与运行状态独立存放在 `$AMADEUS_HOME`（或 `$DSH_HOME/amadeus/`），可在 DSH Desktop 插件管理器中卸载并重新安装先前构建的 `.tgz` 包而不丢失本机数据；如执行过旧版迁移，可在 `~/.dsh/_backups/amadeus/desktop/` 找回备份。
