@@ -5,7 +5,6 @@ import { looksUnfinished } from './guards.js';
 export interface BatchCandidate {
   message: ChatMessage;
   direct: boolean;
-  calledName: boolean;
   softEligible: boolean;
   arrivedAt?: number;
 }
@@ -15,7 +14,6 @@ export interface FlushedBatch {
   messages: ChatMessage[];
   merged: ChatMessage;
   hasDirect: boolean;
-  calledName: boolean;
   hasSoftEligible: boolean;
   openedAt: number;
   closedAt: number;
@@ -133,7 +131,6 @@ export class GroupBatcher {
 
     const messages = bucket.items.map(item => item.message);
     const hasDirect = bucket.items.some(item => item.direct);
-    const calledName = bucket.items.some(item => item.calledName);
     const hasSoftEligible = bucket.items.some(item => item.softEligible);
 
     const mergedRaw = coalesceGroupMessages(messages);
@@ -149,7 +146,6 @@ export class GroupBatcher {
       messages,
       merged,
       hasDirect,
-      calledName,
       hasSoftEligible,
       openedAt: bucket.openedAt,
       closedAt,

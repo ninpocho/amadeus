@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { createTurnTracker } from '../src/agent/turn-tracker.js';
 import type { ChatMessage } from '../src/core/contracts.js';
 import { makeConversationRef, parseConversationKey } from '../src/core/conversation.js';
-import { acceptMessage, classifyPlatformMessage } from '../src/input/normalize.js';
+import { classifyPlatformMessage } from '../src/input/normalize.js';
 import { OwnerInteractions } from '../src/input/owner-interactions.js';
 import { decodeMessage } from '../src/platform/onebot.js';
 import { coalesceGroupMessages, GlobalScheduler } from '../src/scheduler/global.js';
@@ -19,7 +19,7 @@ describe('ConversationRef helpers', () => {
   });
 });
 
-describe('decodeMessage & acceptMessage', () => {
+describe('decodeMessage & classifyPlatformMessage', () => {
   it('decodes string CQ codes, rich media segments, links, mentions, replies, and sender metadata', () => {
     const cqMsg = decodeMessage({
       post_type: 'message',
@@ -87,69 +87,91 @@ describe('decodeMessage & acceptMessage', () => {
     const blockedConv = makeConversationRef('private', '40001');
     const groupConv = makeConversationRef('group', '20001');
 
-    assert.equal(acceptMessage({
+    assert.equal(classifyPlatformMessage({
       conversation: ownerConv, conversationId: 'private:10001', senderId: '10002', selfId: '10002',
       mentioned: false, parts: [{type: 'text', text: 'self'}], text: 'self',
     }, policy), undefined);
 
-    assert.equal(acceptMessage({
+    assert.equal(classifyPlatformMessage({
       conversation: blockedConv, conversationId: 'private:40001', senderId: '40001', selfId: '10002',
       mentioned: false, parts: [{type: 'text', text: 'blocked'}], text: 'blocked',
     }, policy), undefined);
 
-    // Owner image-only message should be accepted
-    const ownerImage = acceptMessage({
+    // Owner image-only message should be accepted without leaking group-only fields
+    const ownerImage = classifyPlatformMessage({
       conversation: ownerConv, conversationId: 'private:10001', senderId: '10001', selfId: '10002',
-      mentioned: false, parts: [{type: 'image', source: {file: 'x.png'}}], text: '',
+      mentioned: true, atOther: true, parts: [{type: 'image', source: {file: 'x.png'}}], text: '',
     }, policy);
-    assert.equal(ownerImage?.audience, 'owner');
-    assert.equal(ownerImage?.parts[0]?.type, 'image');
+    assert.equal(ownerImage?.kind, 'owner');
+    assert.equal(ownerImage?.message.audience, 'owner');
+    assert.equal(ownerImage?.message.parts[0]?.type, 'image');
+    assert.equal(ownerImage?.message.mentioned, undefined);
+    assert.equal(ownerImage?.message.atOther, undefined);
 
-    assert.equal(acceptMessage({
+    const normalGroup = classifyPlatformMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
       mentioned: false, parts: [{type: 'text', text: '普通群消息'}], text: '普通群消息',
-    }, policy), undefined);
+    }, policy);
+    assert.equal(normalGroup?.kind, 'group');
+    assert.equal(normalGroup?.kind === 'group' ? normalGroup.direct : undefined, false);
 
-    // @someone-else or quoting someone else without @self should NOT wake
-    assert.equal(acceptMessage({
+    // @someone-else or quoting someone else without @self should NOT mark direct
+    const otherTarget = classifyPlatformMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
       mentioned: false, atOther: true,
       replyTo: {messageId: '9000', senderId: '30002', isSelf: false},
       parts: [{type: 'text', text: '你觉得呢'}], text: '你觉得呢',
-    }, policy), undefined);
+    }, policy);
+    assert.equal(otherTarget?.kind, 'group');
+    assert.equal(otherTarget?.kind === 'group' ? otherTarget.direct : undefined, false);
 
-    // Quoting bot's own message without @ should wake and carry reply metadata
-    const quotedBot = acceptMessage({
+    // Quoting bot's own message without @ should wake as direct and carry reply metadata
+    const quotedBotResult = classifyPlatformMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', senderName: '阿明', selfId: '10002',
       mentioned: false,
       mentionedIds: ['10002', '99999'], mentionAll: true,
       replyTo: {messageId: '9001', senderId: '10002', excerpt: '我之前说过', isSelf: true},
       parts: [], text: '',
     }, policy);
+    assert.equal(quotedBotResult?.kind, 'group');
+    assert.equal(quotedBotResult?.kind === 'group' ? quotedBotResult.direct : undefined, true);
+    const quotedBot = quotedBotResult?.message;
     assert.equal(quotedBot?.senderName, '阿明');
     assert.equal(quotedBot?.replyTo?.isSelf, true);
     assert.deepEqual(quotedBot?.mentionedIds, ['10002', '99999']);
     assert.equal(quotedBot?.mentionAll, true);
     assert.equal(quotedBot?.replyTo?.messageId, '9001');
     assert.deepEqual(quotedBot?.parts, [{type: 'text', text: '（群友回复了你）'}]);
+    assert.equal(quotedBot?.text, '（群友回复了你）');
+
+    // Image-only @mention keeps image parts and does not inject fallback text into message.text
+    const imageMention = classifyPlatformMessage({
+      conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
+      mentioned: true, parts: [{type: 'image', source: {file: 'cat.png'}}], text: '',
+    }, policy);
+    assert.equal(imageMention?.kind, 'group');
+    assert.equal(imageMention?.kind === 'group' ? imageMention.direct : undefined, true);
+    assert.deepEqual(imageMention?.message.parts, [{type: 'image', source: {file: 'cat.png'}}]);
+    assert.equal(imageMention?.message.text, '');
 
     // Quoting a blocked user while @bot strips blocked user's senderName and excerpt
-    const quotedBlocked = acceptMessage({
+    const quotedBlocked = classifyPlatformMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', senderName: '阿明', selfId: '10002',
       mentioned: true,
       replyTo: {messageId: '8888', senderId: '40001', senderName: '黑名单人员', excerpt: '不该透出的原话', isSelf: false},
       parts: [{type: 'text', text: '看看这个'}], text: '看看这个',
-    }, policy);
+    }, policy)?.message;
     assert.equal(quotedBlocked?.replyTo?.messageId, '8888');
     assert.equal(quotedBlocked?.replyTo?.senderName, undefined);
     assert.equal(quotedBlocked?.replyTo?.excerpt, undefined);
     assert.equal(quotedBlocked?.replyTo?.isSelf, false);
 
-    const groupPingOnly = acceptMessage({
+    const groupPingOnly = classifyPlatformMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
       mentioned: true, parts: [], text: '',
-    }, policy);
+    }, policy)?.message;
     assert.deepEqual(groupPingOnly?.parts, [{type: 'text', text: '（群友 @ 了你）'}]);
+    assert.equal(groupPingOnly?.text, '（群友 @ 了你）');
 
     const ownerMsgDefault = classifyPlatformMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '10001', senderName: '😅', selfId: '10002',

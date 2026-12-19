@@ -182,7 +182,7 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
         senderId: '30001', senderName: '阿明', messageId: 'm1',
         parts: [{type: 'text', text: '那个，'}], text: '那个，',
       },
-      direct: false, calledName: false, softEligible: true, arrivedAt: clock,
+      direct: false, softEligible: true, arrivedAt: clock,
     }), undefined);
 
     // Unfinished soft line uses 5000 + 3000 = 8000ms
@@ -196,7 +196,7 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
         senderId: '30001', senderName: '阿明', messageId: 'm2', mentioned: true,
         parts: [{type: 'text', text: '帮我看看这个'}], text: '帮我看看这个',
       },
-      direct: true, calledName: false, softEligible: false, arrivedAt: clock,
+      direct: true, softEligible: false, arrivedAt: clock,
     });
     assert.equal(batcher.nextDeadline(), 13_000);
 

@@ -134,7 +134,7 @@ export class GroupAttentionCoordinator {
       return;
     }
 
-    const {message, direct, calledName} = classified;
+    const {message, direct} = classified;
     const msgTimestamp = message.timestamp ?? this.now();
     if (!this.deps.config.chatting.passiveListen) {
       this.proactive?.onGroupActivity(message.conversationId, msgTimestamp, direct);
@@ -184,7 +184,6 @@ export class GroupAttentionCoordinator {
     const immediate = this.batcher.push({
       message: taggedMessage,
       direct,
-      calledName,
       softEligible: !direct && !blockedOutcome,
       arrivedAt: this.now(),
     });
