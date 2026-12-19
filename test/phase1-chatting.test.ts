@@ -139,11 +139,10 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
     assert.equal(isQuietHours(day, {start: '23:30', end: '08:30'}), false);
 
     const buffer = new PassiveGroupBuffer({now: () => 1_000_000});
-    const conv = makeConversationRef('group', '20001');
     for (const sender of ['50001', '50002', '50003']) {
       for (let i = 0; i < 3; i++) {
         buffer.recordMessage({
-          conversation: conv, conversationId: 'group:20001', audience: 'group',
+          conversationId: 'group:20001', audience: 'group',
           senderId: sender, senderName: `bot-${sender}`, messageId: `${sender}-${i}`,
           parts: [{type: 'text', text: '签到成功'}], text: '签到成功', timestamp: 1_000_000,
         });
@@ -155,7 +154,7 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
     const highTraffic = new PassiveGroupBuffer({maxEntriesPerGroup: 40, now: () => 2_000_000});
     for (let i = 0; i < 65; i++) {
       highTraffic.recordMessage({
-        conversation: conv, conversationId: 'group:20001', audience: 'group',
+        conversationId: 'group:20001', audience: 'group',
         senderId: '30001', senderName: '刷屏人', messageId: `f-${i}`,
         parts: [{type: 'text', text: `消息${i}`}], text: `消息${i}`, timestamp: 1_900_000 + i * 1000,
       });
@@ -166,7 +165,7 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
 
     const ctxBuf = new PassiveGroupBuffer({now: () => 3_000_000});
     ctxBuf.recordMessage({
-      conversation: conv, conversationId: 'group:20001', audience: 'group',
+      conversationId: 'group:20001', audience: 'group',
       senderId: '30001', senderName: '😅', messageId: 'mention-1', mentioned: true,
       parts: [{type: 'text', text: '全新升级了'}], text: '全新升级了', timestamp: 2_999_000,
     });
@@ -176,15 +175,14 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
   it('batches rapid bursts with OR-union wakeup signals and extends soft wait for unfinished lines', () => {
     let clock = 10_000;
     const batcher = new GroupBatcher({directWindowMs: 2000, softWindowMs: 5000, now: () => clock});
-    const conv = makeConversationRef('group', '20001');
 
     assert.equal(batcher.push({
       message: {
-        conversation: conv, conversationId: 'group:20001', audience: 'group',
+        conversationId: 'group:20001', audience: 'group',
         senderId: '30001', senderName: '阿明', messageId: 'm1',
         parts: [{type: 'text', text: '那个，'}], text: '那个，',
       },
-      direct: false, calledName: false, softEligible: true, arrivedAt: clock,
+      direct: false, softEligible: true, arrivedAt: clock,
     }), undefined);
 
     // Unfinished soft line uses 5000 + 3000 = 8000ms
@@ -194,11 +192,11 @@ describe('Passive buffer, zero-cost guards, and batcher', () => {
     clock = 11_000;
     batcher.push({
       message: {
-        conversation: conv, conversationId: 'group:20001', audience: 'group',
+        conversationId: 'group:20001', audience: 'group',
         senderId: '30001', senderName: '阿明', messageId: 'm2', mentioned: true,
         parts: [{type: 'text', text: '帮我看看这个'}], text: '帮我看看这个',
       },
-      direct: true, calledName: false, softEligible: false, arrivedAt: clock,
+      direct: true, softEligible: false, arrivedAt: clock,
     });
     assert.equal(batcher.nextDeadline(), 13_000);
 
@@ -219,9 +217,8 @@ describe('9-dim WakeFeatures & OCO frequency controller', () => {
     assert.ok(sweet > slow && sweet > spam);
 
     const buffer = new PassiveGroupBuffer({now: () => 100_000});
-    const conv = makeConversationRef('group', '20001');
     buffer.recordMessage({
-      conversation: conv, conversationId: 'group:20001', audience: 'group',
+      conversationId: 'group:20001', audience: 'group',
       senderId: '30001', senderName: '阿明', messageId: 'a1',
       parts: [{type: 'text', text: '刚才说Docker代理'}], text: '刚才说Docker代理', timestamp: 90_000,
     });
@@ -365,7 +362,7 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
 
       // 4. Handoff cleanly strips 【最近群聊前情】 and 【回复语气参考】 headers
       const routedSample = applyGroupRoutingContext({
-        conversation: gConv, conversationId: 'group:20001', audience: 'group',
+        conversationId: 'group:20001', audience: 'group',
         parts: [{type: 'text', text: '[小红] 拉面不错'}], text: '[小红] 拉面不错',
       }, {recentContext: '- 阿明：今天天气一般', route: 'interest'});
       const wrappedText =
@@ -430,7 +427,6 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
     });
 
     const gConv = makeConversationRef('group', '20001');
-    const oConv = makeConversationRef('private', '10001');
     const makeGroupPlatform = (text: string, overrides: Partial<PlatformMessage> = {}): PlatformMessage => ({
       conversation: gConv, conversationId: 'group:20001', senderId: '30001', senderName: '阿明', selfId: '10002',
       mentioned: false, parts: [{type: 'text', text}], text, ...overrides,
@@ -438,7 +434,7 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
 
     try {
       // Block scheduler with one active group turn
-      scheduler.enqueue({conversation: gConv, conversationId: 'group:20001', audience: 'group', parts: [{type: 'text', text: 'first'}], text: 'first'});
+      scheduler.enqueue({conversationId: 'group:20001', audience: 'group', parts: [{type: 'text', text: 'first'}], text: 'first'});
 
       // Enqueue two soft wakes -> coalesce into 1 turn -> only 1 lambda debit remains (0.05 + 0.10 = 0.15)
       coordinator.handlePlatformMessage(makeGroupPlatform('拉面太香了', {messageId: 's1'}));
@@ -471,7 +467,7 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
         now: () => 1_000_000,
       });
       try {
-        scheduler2.enqueue({conversation: oConv, conversationId: 'private:10001', audience: 'owner', parts: [{type: 'text', text: 'o1'}], text: 'o1'});
+        scheduler2.enqueue({conversationId: 'private:10001', audience: 'owner', parts: [{type: 'text', text: 'o1'}], text: 'o1'});
         coord2.handlePlatformMessage(makeGroupPlatform('拉面好吃', {messageId: 's3'}));
         await coord2.flushPending();
         coord2.handlePlatformMessage(makeGroupPlatform('直接问一下', {messageId: 'd1', mentioned: true}));

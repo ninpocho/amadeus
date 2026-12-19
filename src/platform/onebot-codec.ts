@@ -209,7 +209,7 @@ export function decodeMessage(event: unknown): PlatformMessage | undefined {
     ...(decoded.mentionedIds.length ? {mentionedIds: decoded.mentionedIds} : {}),
     ...(decoded.mentionAll ? {mentionAll: true} : {}),
     ...(decoded.atOther ? {atOther: true} : {}),
-    ...(decoded.replyToId ? {replyToId: decoded.replyToId} : {}),
+    ...(decoded.replyToId ? {replyTo: {messageId: decoded.replyToId}} : {}),
     parts: decoded.parts,
     text: decoded.text,
   };

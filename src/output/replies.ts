@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Config } from '../config.js';
 import { parseConversationKey } from '../core/conversation.js';
-import type { PromptRoute } from '../group/features.js';
+import type { PromptRoute } from '../core/contracts.js';
 import { isRecord } from '../record.js';
 import { detectSensitiveCategory, sensitiveRejectionMessage } from '../sensitive.js';
 import { logEvent, logFailure } from '../log.js';

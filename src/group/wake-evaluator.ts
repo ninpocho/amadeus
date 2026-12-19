@@ -122,10 +122,10 @@ export class SoftWakeEvaluator {
     }
   }
 
-  checkIngressSoftBlock(message: Pick<ChatMessage, 'atOther' | 'quoteTargetIsOther' | 'text'>, effectiveMode: ChattingMode): WakeDecisionOutcome | undefined {
+  checkIngressSoftBlock(message: Pick<ChatMessage, 'atOther' | 'replyTo' | 'text'>, effectiveMode: ChattingMode): WakeDecisionOutcome | undefined {
     if (effectiveMode === 'mentionOnly') return 'mention_only';
     if (message.atOther) return 'at_other';
-    if (message.quoteTargetIsOther) return 'quote_other';
+    if (message.replyTo?.isSelf === false) return 'quote_other';
     if (isQuietHours(this.deps.now(), this.deps.chatting.quietHours)) return 'quiet_hours';
     if (isJunkMessage(message.text)) return 'junk';
     if (isSpamOrCommand(message.text)) return 'spam';
