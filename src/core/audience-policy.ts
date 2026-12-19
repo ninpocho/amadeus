@@ -1,5 +1,4 @@
-import type { AgentContentPart, AgentResult, ChatMessage } from './contracts.js';
-import type { PromptRoute } from '../group/features.js';
+import type { AgentContentPart, AgentResult, ChatMessage, PromptRoute } from './contracts.js';
 import type { OutputDispatcher } from '../output/dispatcher.js';
 import type { GroupReplyService, IssueTicketOptions } from '../output/replies.js';
 import { attachHandoffContent } from '../persona/handoff.js';

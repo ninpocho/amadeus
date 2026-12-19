@@ -21,6 +21,8 @@ export type AgentContentPart =
   | {type: 'text'; text: string}
   | {type: 'image'; mediaType: SupportedImageMediaType; data: string; name?: string};
 
+export type PromptRoute = 'direct' | 'chorus' | 'question' | 'continuity' | 'interest' | 'proactive';
+
 export interface ReplyTarget {
   messageId: string;
   senderId?: string;
@@ -29,56 +31,30 @@ export interface ReplyTarget {
   isSelf?: boolean;
 }
 
-export interface PlatformMessage {
-  conversation: ConversationRef;
+export interface MessageBase {
   conversationId: string;
-  senderId: string;
   senderName?: string;
-  selfId: string;
   messageId?: string;
   timestamp?: number;
-  mentioned: boolean;
   mentionedIds?: string[];
   mentionAll?: boolean;
   atOther?: boolean;
-  replyToId?: string;
   replyTo?: ReplyTarget;
-  quoteTargetIsSelf?: boolean;
-  quoteTargetIsOther?: boolean;
-  ttlMs?: number;
-  formattedGroupContext?: boolean;
-  promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest' | 'proactive';
-  proactiveHookId?: string;
-  proactiveSnapshotAt?: number;
-  memoryContext?: string;
-  memberRoster?: string;
-  batchMessageIds?: string[];
-  batchPassiveSeqs?: number[];
-  softWakeChargeIds?: string[];
   parts: MessagePart[];
   text: string;
 }
 
-export interface ChatMessage {
+export interface PlatformMessage extends MessageBase {
   conversation: ConversationRef;
-  conversationId: string;
-  audience: 'owner' | 'group';
-  senderId?: string;
-  senderName?: string;
-  senderIsOwner?: boolean;
-  messageId?: string;
-  timestamp?: number;
-  mentioned?: boolean;
-  mentionedIds?: string[];
-  mentionAll?: boolean;
-  atOther?: boolean;
-  replyToId?: string;
-  replyTo?: ReplyTarget;
-  quoteTargetIsSelf?: boolean;
-  quoteTargetIsOther?: boolean;
+  senderId: string;
+  selfId: string;
+  mentioned: boolean;
+}
+
+export interface GroupRunMeta {
   ttlMs?: number;
   formattedGroupContext?: boolean;
-  promptRoute?: 'direct' | 'chorus' | 'question' | 'continuity' | 'interest' | 'proactive';
+  promptRoute?: PromptRoute;
   proactiveHookId?: string;
   proactiveSnapshotAt?: number;
   memoryContext?: string;
@@ -86,8 +62,14 @@ export interface ChatMessage {
   batchMessageIds?: string[];
   batchPassiveSeqs?: number[];
   softWakeChargeIds?: string[];
-  parts: MessagePart[];
-  text: string;
+}
+
+export interface ChatMessage extends MessageBase {
+  audience: 'owner' | 'group';
+  senderId?: string;
+  senderIsOwner?: boolean;
+  mentioned?: boolean;
+  groupMeta?: GroupRunMeta;
 }
 
 export interface DownloadedMedia {
@@ -127,7 +109,7 @@ export interface AgentInteraction {
 export interface AgentRunInput {
   conversationId: string;
   audience: 'owner' | 'group';
-  promptRoute?: ChatMessage['promptRoute'];
+  promptRoute?: PromptRoute;
   content: AgentContentPart[];
 }
 

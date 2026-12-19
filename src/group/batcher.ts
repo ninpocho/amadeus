@@ -140,9 +140,8 @@ export class GroupBatcher {
     const merged: ChatMessage = {
       ...mergedRaw,
       ...(messages.some(m => m.mentioned) ? {mentioned: true} : {}),
-      ...(messages.some(m => m.quoteTargetIsSelf) ? {quoteTargetIsSelf: true} : {}),
       // Only treat the merged burst as directed at others if nobody triggered a direct wake.
-      ...(hasDirect ? {atOther: false, quoteTargetIsOther: false} : {}),
+      ...(hasDirect ? {atOther: false} : {}),
     };
 
     return {

@@ -152,7 +152,7 @@ export class OneBotPlatform implements PlatformPort {
         this.rememberMessage(message);
         const {conversationId} = message;
         const previous = pendingByConversation.get(conversationId);
-        if (!previous && !message.replyToId) {
+        if (!previous && !message.replyTo?.messageId) {
           try {
             if (!ended && !signal.aborted) receive(message);
           } catch (error) {
@@ -295,7 +295,7 @@ export class OneBotPlatform implements PlatformPort {
   }
 
   private async enrichReplyTarget(message: PlatformMessage, signal: AbortSignal): Promise<PlatformMessage> {
-    const replyToId = message.replyToId;
+    const replyToId = message.replyTo?.messageId;
     if (!replyToId) return message;
 
     const cacheKey = `${message.conversationId}:${replyToId}`;
@@ -308,7 +308,7 @@ export class OneBotPlatform implements PlatformPort {
         ...(cached?.excerpt ? {excerpt: cached.excerpt} : {}),
         isSelf: true,
       };
-      return {...message, replyTo, quoteTargetIsSelf: true, quoteTargetIsOther: false};
+      return {...message, replyTo};
     }
     if (cached) {
       const replyTo: ReplyTarget = {
@@ -318,12 +318,7 @@ export class OneBotPlatform implements PlatformPort {
         ...(cached.excerpt ? {excerpt: cached.excerpt} : {}),
         isSelf: cached.isSelf,
       };
-      return {
-        ...message,
-        replyTo,
-        quoteTargetIsSelf: cached.isSelf,
-        quoteTargetIsOther: !cached.isSelf,
-      };
+      return {...message, replyTo};
     }
 
     try {
@@ -347,11 +342,7 @@ export class OneBotPlatform implements PlatformPort {
         ...(excerpt ? {excerpt} : {}),
         ...(isSelf !== undefined ? {isSelf} : {}),
       };
-      return {
-        ...message,
-        replyTo,
-        ...(isSelf !== undefined ? {quoteTargetIsSelf: isSelf, quoteTargetIsOther: !isSelf} : {}),
-      };
+      return {...message, replyTo};
     } catch (error) {
       if (signal.aborted) throw error;
       return message;

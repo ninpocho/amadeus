@@ -1,5 +1,8 @@
+import type { PromptRoute } from '../core/contracts.js';
 import { cosineSimilarity } from '../media/embedding.js';
 import type { PassiveEntry } from './passive-buffer.js';
+
+export type { PromptRoute };
 
 export interface WakeFeatures {
   s_interest: number;
@@ -14,7 +17,6 @@ export interface WakeFeatures {
 }
 
 export type FeatureName = keyof WakeFeatures;
-export type PromptRoute = 'direct' | 'chorus' | 'question' | 'continuity' | 'interest' | 'proactive';
 
 export const FEATURE_NAMES: readonly FeatureName[] = [
   's_interest',

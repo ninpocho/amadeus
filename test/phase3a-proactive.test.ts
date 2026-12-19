@@ -165,7 +165,7 @@ describe('Phase 3A proactive hook initiator', () => {
       assert.equal(await coordinator.proactive!.tryInitiateGroup('20001'), true);
       assert.equal(enqueued.length, 1);
       const opener = enqueued[0]!;
-      assert.equal(opener.promptRoute, 'proactive');
+      assert.equal(opener.groupMeta?.promptRoute, 'proactive');
       assert.ok(opener.text.includes('【主动发起话题参考】'));
       assert.ok(opener.text.includes('问问阿明周末路由器刷机折腾得怎么样了'));
       assert.ok(opener.text.includes('【相关群聊记忆】'));
@@ -341,7 +341,6 @@ describe('Phase 3A proactive hook initiator', () => {
       clock += 120_000;
       // Block scheduler with owner turn, then enqueue proactive turn
       scheduler.enqueue({
-        conversation: makeConversationRef('private', '10001'),
         conversationId: 'private:10001',
         audience: 'owner',
         parts: [{type: 'text', text: 'owner-blocking'}],
@@ -361,16 +360,17 @@ describe('Phase 3A proactive hook initiator', () => {
       await waitUntil(() => executed.length === 2);
 
       // Only owner turn and the fresh @mention executed; stale proactive turn was cancelled & inflight released!
-      assert.equal(executed[1]?.promptRoute, 'direct');
+      assert.equal(executed[1]?.groupMeta?.promptRoute, 'direct');
 
       // Part 2: Pre-send GroupReplyService guard cancels if group activity arrives DURING active generation
       clock += 120_000;
       const queuedMsg: ChatMessage = {
-        conversation: conv,
         conversationId: 'group:20001',
         audience: 'group',
-        promptRoute: 'proactive',
-        proactiveSnapshotAt: clock - 120_000,
+        groupMeta: {
+          promptRoute: 'proactive',
+          proactiveSnapshotAt: clock - 120_000,
+        },
         parts: [{type: 'text', text: 'opener'}],
         text: 'opener',
       };

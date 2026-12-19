@@ -159,7 +159,7 @@ describe('Phase 3B strategy settings & diagnostics/memory admin', () => {
       });
       await coordinator.flushPending();
       await coordinator.memoryService!.observeMessage({
-        conversation: conv, conversationId: 'group:20001', audience: 'group',
+        conversationId: 'group:20001', audience: 'group',
         senderId: '30001', senderName: '阿明', parts: [{type: 'text', text: 'ping'}], text: 'ping',
       }, true);
       await coordinator.memoryService!.memberStore.applyColdUpdates('20001', [

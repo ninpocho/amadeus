@@ -1,6 +1,5 @@
 import type { ChattingMode, Config } from '../config.js';
 import type { ChatMessage } from '../core/contracts.js';
-import { makeConversationRef } from '../core/conversation.js';
 import { logEvent, logFailure } from '../log.js';
 import type { EmbeddingClient } from '../media/embedding.js';
 import { localDayKey } from '../agent/session-binding.js';
@@ -93,10 +92,11 @@ export class ProactiveInitiator {
   }
 
   isStale(message: ChatMessage): boolean {
-    if (message.promptRoute !== 'proactive' || message.proactiveSnapshotAt === undefined) return false;
+    const meta = message.groupMeta;
+    if (meta?.promptRoute !== 'proactive' || meta.proactiveSnapshotAt === undefined) return false;
     const gid = extractGroupId(message.conversationId);
     const liveAt = this.liveActivityAt.get(gid) ?? 0;
-    return liveAt > message.proactiveSnapshotAt;
+    return liveAt > meta.proactiveSnapshotAt;
   }
 
   releaseInflight(conversationId: string): void {
@@ -266,16 +266,17 @@ export class ProactiveInitiator {
 
     logEvent('info', 'group_proactive_triggered', 'initiate_proactive_hook');
     this.deps.enqueue({
-      conversation: makeConversationRef('group', gid),
       conversationId: `group:${gid}`,
       audience: 'group',
-      ttlMs: proactiveCfg.ttlMs,
-      formattedGroupContext: true,
-      promptRoute: 'proactive',
-      ...(chosen.hookId ? {proactiveHookId: chosen.hookId} : {}),
-      proactiveSnapshotAt: liveAt,
-      ...(memoryContext ? {memoryContext} : {}),
-      ...(memberRoster ? {memberRoster} : {}),
+      groupMeta: {
+        ttlMs: proactiveCfg.ttlMs,
+        formattedGroupContext: true,
+        promptRoute: 'proactive',
+        ...(chosen.hookId ? {proactiveHookId: chosen.hookId} : {}),
+        proactiveSnapshotAt: liveAt,
+        ...(memoryContext ? {memoryContext} : {}),
+        ...(memberRoster ? {memberRoster} : {}),
+      },
       parts: [{type: 'text', text: bodyText}],
       text: bodyText,
     });

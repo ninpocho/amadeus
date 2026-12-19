@@ -91,7 +91,6 @@ describe('media enrichment pipeline', () => {
 
   it('attaches multimodal image block and skips un-allowlisted group link enrichment without duplicating URL', async () => {
     const message: ChatMessage = {
-      conversation: makeConversationRef('group', '20001'),
       conversationId: 'group:20001',
       audience: 'group',
       parts: [
@@ -119,7 +118,6 @@ describe('media enrichment pipeline', () => {
 
   it('uses fallback/audio/link/file providers when configured and degrades gracefully when omitted', async () => {
     const message: ChatMessage = {
-      conversation: makeConversationRef('private', '10001'),
       conversationId: 'private:10001',
       audience: 'owner',
       parts: [
@@ -165,7 +163,6 @@ describe('media enrichment pipeline', () => {
     }
 
     const blockedByDns = await enrichMessage({
-      conversation: makeConversationRef('private', '10001'),
       conversationId: 'private:10001',
       audience: 'owner',
       parts: [{type: 'link', url: 'https://rebind.example/secret'}],

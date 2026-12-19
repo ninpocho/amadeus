@@ -353,16 +353,13 @@ describe('OneBotPlatform reply attribution cache & get_msg fallback', () => {
       await waitUntil(() => received.length === 3);
       assert.equal(getMsgCalls, 1);
 
-      assert.equal(received[0]?.quoteTargetIsSelf, true);
-      assert.equal(received[0]?.quoteTargetIsOther, false);
+      assert.equal(received[0]?.replyTo?.isSelf, true);
       assert.equal(received[0]?.replyTo?.excerpt, '我之前的回复');
 
-      assert.equal(received[1]?.quoteTargetIsSelf, false);
-      assert.equal(received[1]?.quoteTargetIsOther, true);
+      assert.equal(received[1]?.replyTo?.isSelf, false);
       assert.equal(received[1]?.replyTo?.senderName, '阿明');
 
-      assert.equal(received[2]?.quoteTargetIsSelf, false);
-      assert.equal(received[2]?.quoteTargetIsOther, true);
+      assert.equal(received[2]?.replyTo?.isSelf, false);
       assert.equal(received[2]?.replyTo?.senderName, '老王');
       assert.equal(received[2]?.replyTo?.excerpt, '历史消息内容');
     } finally {

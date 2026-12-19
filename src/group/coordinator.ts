@@ -142,8 +142,11 @@ export class GroupAttentionCoordinator {
         void this.memoryService?.observeMessage(message, direct);
         this.deps.enqueue({
           ...message,
-          ttlMs: this.deps.config.chatting.groupTtlMs,
-          promptRoute: 'direct',
+          groupMeta: {
+            ...message.groupMeta,
+            ttlMs: this.deps.config.chatting.groupTtlMs,
+            promptRoute: 'direct',
+          },
         });
       }
       return;
@@ -152,7 +155,9 @@ export class GroupAttentionCoordinator {
     void this.memoryService?.observeMessage(message, direct);
 
     const recorded = this.passiveBuffer.recordMessage(message);
-    const taggedMessage = recorded ? {...message, batchPassiveSeqs: [recorded.seq]} : message;
+    const taggedMessage: ChatMessage = recorded
+      ? {...message, groupMeta: {...message.groupMeta, batchPassiveSeqs: [recorded.seq]}}
+      : message;
     const effectiveMode = this.effectiveModeFor(message.conversationId);
 
     if (direct) {
@@ -189,15 +194,16 @@ export class GroupAttentionCoordinator {
 
   prepareForRun(message: ChatMessage): ChatMessage {
     if (message.audience !== 'group') return message;
-    if (message.softWakeChargeIds?.length) {
-      const charges = message.softWakeChargeIds
+    const meta = message.groupMeta;
+    if (meta?.softWakeChargeIds?.length) {
+      const charges = meta.softWakeChargeIds
         .map(id => {
           const charge = this.pendingCharges.get(id);
           if (charge) this.pendingCharges.delete(id);
           return charge;
         })
         .filter((charge): charge is WakeChargeToken => Boolean(charge));
-      if (message.promptRoute === 'direct') {
+      if (meta.promptRoute === 'direct') {
         for (const charge of charges) void this.oco.rollbackWake(charge);
       } else if (charges.length > 0) {
         this.oco.confirmChargeUsed(charges[charges.length - 1]);
@@ -206,14 +212,14 @@ export class GroupAttentionCoordinator {
     }
     if (!this.deps.config.chatting.passiveListen) return message;
     const recentContext = this.passiveBuffer.formatContext(message.conversationId, {
-      excludeMessageIds: message.batchMessageIds ? new Set(message.batchMessageIds) : undefined,
-      excludeSeqs: message.batchPassiveSeqs ? new Set(message.batchPassiveSeqs) : undefined,
+      excludeMessageIds: meta?.batchMessageIds ? new Set(meta.batchMessageIds) : undefined,
+      excludeSeqs: meta?.batchPassiveSeqs ? new Set(meta.batchPassiveSeqs) : undefined,
     });
     return applyGroupRoutingContext(message, {
       recentContext,
-      memoryContext: message.memoryContext,
-      memberRoster: message.memberRoster,
-      route: message.promptRoute,
+      memoryContext: meta?.memoryContext,
+      memberRoster: meta?.memberRoster,
+      route: meta?.promptRoute,
     });
   }
 
@@ -222,7 +228,7 @@ export class GroupAttentionCoordinator {
   }
 
   onProactiveTurnFinished(message: ChatMessage, options?: {silent?: boolean}): void {
-    if (message.promptRoute !== 'proactive') return;
+    if (message.groupMeta?.promptRoute !== 'proactive') return;
     if (options?.silent && !this.isProactiveStale(message)) {
       void this.proactive?.confirmSilent(message.conversationId);
       return;
@@ -231,10 +237,10 @@ export class GroupAttentionCoordinator {
   }
 
   onGroupExpired(message: ChatMessage): void {
-    if (message.promptRoute === 'proactive') {
+    if (message.groupMeta?.promptRoute === 'proactive') {
       this.proactive?.releaseInflight(message.conversationId);
     }
-    for (const id of message.softWakeChargeIds ?? []) {
+    for (const id of message.groupMeta?.softWakeChargeIds ?? []) {
       const charge = this.pendingCharges.get(id);
       if (!charge) continue;
       this.pendingCharges.delete(id);
@@ -411,12 +417,15 @@ export class GroupAttentionCoordinator {
       });
       this.deps.enqueue({
         ...batch.merged,
-        ttlMs: this.deps.config.chatting.groupTtlMs,
-        formattedGroupContext: true,
-        promptRoute: 'direct',
-        ...(memCtx?.memoryContext ? {memoryContext: memCtx.memoryContext} : {}),
-        ...(memCtx?.memberRoster ? {memberRoster: memCtx.memberRoster} : {}),
-        ...(batchMessageIds.length ? {batchMessageIds} : {}),
+        groupMeta: {
+          ...batch.merged.groupMeta,
+          ttlMs: this.deps.config.chatting.groupTtlMs,
+          formattedGroupContext: true,
+          promptRoute: 'direct',
+          ...(memCtx?.memoryContext ? {memoryContext: memCtx.memoryContext} : {}),
+          ...(memCtx?.memberRoster ? {memberRoster: memCtx.memberRoster} : {}),
+          ...(batchMessageIds.length ? {batchMessageIds} : {}),
+        },
       });
       return;
     }
@@ -440,13 +449,16 @@ export class GroupAttentionCoordinator {
     }
     this.deps.enqueue({
       ...batch.merged,
-      ttlMs: this.deps.config.chatting.softTtlMs,
-      formattedGroupContext: true,
-      promptRoute: result.driver,
-      ...(result.memCtx?.memoryContext ? {memoryContext: result.memCtx.memoryContext} : {}),
-      ...(result.memCtx?.memberRoster ? {memberRoster: result.memCtx.memberRoster} : {}),
-      ...(batchMessageIds.length ? {batchMessageIds} : {}),
-      ...(result.charge ? {softWakeChargeIds: [result.charge.id]} : {}),
+      groupMeta: {
+        ...batch.merged.groupMeta,
+        ttlMs: this.deps.config.chatting.softTtlMs,
+        formattedGroupContext: true,
+        promptRoute: result.driver,
+        ...(result.memCtx?.memoryContext ? {memoryContext: result.memCtx.memoryContext} : {}),
+        ...(result.memCtx?.memberRoster ? {memberRoster: result.memCtx.memberRoster} : {}),
+        ...(batchMessageIds.length ? {batchMessageIds} : {}),
+        ...(result.charge ? {softWakeChargeIds: [result.charge.id]} : {}),
+      },
     });
   }
 }

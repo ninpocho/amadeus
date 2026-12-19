@@ -35,9 +35,10 @@ import { hasCode, isRecord } from './record.js';
 
 const ENRICH_TIMEOUT_MS = 30_000;
 
-function shouldNotifyDeliveryFailure(message: Pick<ChatMessage, 'audience' | 'promptRoute'>): boolean {
+function shouldNotifyDeliveryFailure(message: Pick<ChatMessage, 'audience' | 'groupMeta'>): boolean {
   if (message.audience === 'owner') return true;
-  return !message.promptRoute || message.promptRoute === 'direct';
+  const route = message.groupMeta?.promptRoute;
+  return !route || route === 'direct';
 }
 
 function deliveryNotice(
@@ -88,8 +89,9 @@ async function runChat(
   },
 ): Promise<void> {
   let cancelledBeforeSend = false;
+  const promptRoute = message.groupMeta?.promptRoute;
   const ticket = policy.issueTicket(message.conversationId, {
-    route: message.promptRoute,
+    route: promptRoute,
     beforeSend: proactiveHooks?.beforeSend
       ? () => {
         const reason = proactiveHooks.beforeSend!(message);
@@ -108,7 +110,7 @@ async function runChat(
     result = await agent.run({
       conversationId: message.conversationId,
       audience: message.audience,
-      ...(message.promptRoute ? {promptRoute: message.promptRoute} : {}),
+      ...(promptRoute ? {promptRoute} : {}),
       content,
     }, ticket, signal);
   } catch (error) {

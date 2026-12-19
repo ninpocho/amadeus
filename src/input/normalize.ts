@@ -29,10 +29,7 @@ function commonMeta(input: PlatformMessage, blockedUsers: ReadonlySet<string>) {
     ...(input.mentionedIds?.length ? {mentionedIds: [...input.mentionedIds]} : {}),
     ...(input.mentionAll ? {mentionAll: true} : {}),
     ...(input.atOther ? {atOther: true} : {}),
-    ...(input.replyToId ? {replyToId: input.replyToId} : {}),
     ...(replyTo ? {replyTo} : {}),
-    ...(input.quoteTargetIsSelf !== undefined ? {quoteTargetIsSelf: input.quoteTargetIsSelf} : {}),
-    ...(input.quoteTargetIsOther !== undefined ? {quoteTargetIsOther: input.quoteTargetIsOther} : {}),
   };
 }
 
@@ -61,7 +58,6 @@ export function classifyPlatformMessage(
     return {
       kind: 'owner',
       message: {
-        conversation: input.conversation,
         conversationId: input.conversationId,
         audience: 'owner',
         ...meta,
@@ -73,10 +69,11 @@ export function classifyPlatformMessage(
   if (!policy.groupAllowed(input.conversation.peerId)) return undefined;
   const senderIsOwner = markOwnerInGroup && policy.ownerAllowed && input.senderId === policy.owner;
   const calledName = matchesAlias(input.text, aliases);
-  const direct = input.mentioned || input.quoteTargetIsSelf === true || calledName;
+  const quoteTargetIsSelf = input.replyTo?.isSelf === true;
+  const direct = input.mentioned || quoteTargetIsSelf || calledName;
   const fallbackText = input.mentioned
     ? '（群友 @ 了你）'
-    : input.quoteTargetIsSelf === true
+    : quoteTargetIsSelf
       ? '（群友回复了你）'
       : '';
   const groupParts = parts.length > 0 ? parts : (fallbackText ? [{type: 'text', text: fallbackText} satisfies MessagePart] : []);
@@ -86,7 +83,6 @@ export function classifyPlatformMessage(
     direct,
     calledName,
     message: {
-      conversation: input.conversation,
       conversationId: input.conversationId,
       audience: 'group',
       ...meta,

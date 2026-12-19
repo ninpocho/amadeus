@@ -42,7 +42,7 @@ describe('decodeMessage & acceptMessage', () => {
       timestamp: 1733400000_000,
       mentioned: true,
       mentionedIds: ['10002'],
-      replyToId: '6655',
+      replyTo: {messageId: '6655'},
       parts: [
         {type: 'text', text: '看下这个 https://github.com/phlzy/Amadeus'},
         {type: 'link', url: 'https://github.com/phlzy/Amadeus'},
@@ -71,7 +71,7 @@ describe('decodeMessage & acceptMessage', () => {
     assert.equal(segMsg?.mentioned, false);
     assert.equal(segMsg?.atOther, true);
     assert.equal(segMsg?.mentionAll, true);
-    assert.equal(segMsg?.replyToId, '9988');
+    assert.equal(segMsg?.replyTo?.messageId, '9988');
     assert.deepEqual(segMsg?.mentionedIds, ['99999']);
     assert.deepEqual(segMsg?.parts.map(p => p.type), ['audio', 'file', 'text']);
   });
@@ -113,36 +113,37 @@ describe('decodeMessage & acceptMessage', () => {
     // @someone-else or quoting someone else without @self should NOT wake
     assert.equal(acceptMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
-      mentioned: false, atOther: true, quoteTargetIsOther: true,
+      mentioned: false, atOther: true,
+      replyTo: {messageId: '9000', senderId: '30002', isSelf: false},
       parts: [{type: 'text', text: '你觉得呢'}], text: '你觉得呢',
     }, policy), undefined);
 
     // Quoting bot's own message without @ should wake and carry reply metadata
     const quotedBot = acceptMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', senderName: '阿明', selfId: '10002',
-      mentioned: false, quoteTargetIsSelf: true,
-      mentionedIds: ['10002', '99999'], mentionAll: true, replyToId: '9001',
+      mentioned: false,
+      mentionedIds: ['10002', '99999'], mentionAll: true,
       replyTo: {messageId: '9001', senderId: '10002', excerpt: '我之前说过', isSelf: true},
       parts: [], text: '',
     }, policy);
     assert.equal(quotedBot?.senderName, '阿明');
-    assert.equal(quotedBot?.quoteTargetIsSelf, true);
+    assert.equal(quotedBot?.replyTo?.isSelf, true);
     assert.deepEqual(quotedBot?.mentionedIds, ['10002', '99999']);
     assert.equal(quotedBot?.mentionAll, true);
-    assert.equal(quotedBot?.replyToId, '9001');
+    assert.equal(quotedBot?.replyTo?.messageId, '9001');
     assert.deepEqual(quotedBot?.parts, [{type: 'text', text: '（群友回复了你）'}]);
 
     // Quoting a blocked user while @bot strips blocked user's senderName and excerpt
     const quotedBlocked = acceptMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', senderName: '阿明', selfId: '10002',
-      mentioned: true, replyToId: '8888', quoteTargetIsSelf: false, quoteTargetIsOther: true,
+      mentioned: true,
       replyTo: {messageId: '8888', senderId: '40001', senderName: '黑名单人员', excerpt: '不该透出的原话', isSelf: false},
       parts: [{type: 'text', text: '看看这个'}], text: '看看这个',
     }, policy);
-    assert.equal(quotedBlocked?.replyToId, '8888');
+    assert.equal(quotedBlocked?.replyTo?.messageId, '8888');
     assert.equal(quotedBlocked?.replyTo?.senderName, undefined);
     assert.equal(quotedBlocked?.replyTo?.excerpt, undefined);
-    assert.equal(quotedBlocked?.quoteTargetIsOther, true);
+    assert.equal(quotedBlocked?.replyTo?.isSelf, false);
 
     const groupPingOnly = acceptMessage({
       conversation: groupConv, conversationId: 'group:20001', senderId: '30001', selfId: '10002',
@@ -180,13 +181,11 @@ describe('GlobalScheduler', () => {
     );
     scheduler.setAvailable(true);
 
-    const gConv = makeConversationRef('group', '20001');
-    const oConv = makeConversationRef('private', '10001');
     const makeGroup = (text: string): ChatMessage => ({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group', parts: [{type: 'text', text}], text,
+      conversationId: 'group:20001', audience: 'group', parts: [{type: 'text', text}], text,
     });
     const makeOwner = (text: string): ChatMessage => ({
-      conversation: oConv, conversationId: 'private:10001', audience: 'owner', parts: [{type: 'text', text}], text,
+      conversationId: 'private:10001', audience: 'owner', parts: [{type: 'text', text}], text,
     });
 
     scheduler.enqueue(makeGroup('g1'));
@@ -222,37 +221,35 @@ describe('GlobalScheduler', () => {
     );
     scheduler.setAvailable(true);
 
-    const gConv = makeConversationRef('group', '20001');
-    const oConv = makeConversationRef('private', '10001');
-
     // Start one active owner turn to block the single worker
     scheduler.enqueue({
-      conversation: oConv, conversationId: 'private:10001', audience: 'owner',
+      conversationId: 'private:10001', audience: 'owner',
       parts: [{type: 'text', text: 'first-owner'}], text: 'first-owner',
     });
 
     // Old group message at t=1_000_000 (will expire when clock advances +200s)
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      conversationId: 'group:20001', audience: 'group',
       senderName: '路人', parts: [{type: 'text', text: 'stale-msg'}], text: 'stale-msg',
     });
 
     // Owner message at t=1_000_000 must NOT expire even after +200s
     scheduler.enqueue({
-      conversation: oConv, conversationId: 'private:10001', audience: 'owner',
+      conversationId: 'private:10001', audience: 'owner',
       parts: [{type: 'text', text: 'second-owner'}], text: 'second-owner',
     });
 
     clock += 190_000; // Now stale-msg is 190s old (> 180s TTL)
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
-      senderName: '阿明', mentionedIds: ['10002'], replyToId: '9001',
+      conversationId: 'group:20001', audience: 'group',
+      senderName: '阿明', mentionedIds: ['10002'],
       replyTo: {messageId: '9001', senderId: '10002', excerpt: '我刚才的回复', isSelf: true},
       parts: [{type: 'text', text: 'fresh-1'}], text: 'fresh-1',
     });
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
-      senderName: '小红', mentionedIds: ['30001'], mentionAll: true, replyToId: '9002',
+      conversationId: 'group:20001', audience: 'group',
+      senderName: '小红', mentionedIds: ['30001'], mentionAll: true,
+      replyTo: {messageId: '9002'},
       parts: [{type: 'image', source: {file: 'pic.png'}, name: 'pic.png'}], text: '',
     });
 
@@ -267,16 +264,16 @@ describe('GlobalScheduler', () => {
     assert.ok(mergedGroup.text.includes('[小红]'));
     assert.deepEqual(mergedGroup.mentionedIds, ['10002', '30001']);
     assert.equal(mergedGroup.mentionAll, true);
-    assert.equal(mergedGroup.replyToId, '9002');
+    assert.equal(mergedGroup.replyTo?.messageId, '9002');
     assert.equal(mergedGroup.parts.some(p => p.type === 'image'), true);
 
     // Single @mention message without senderName still preserves @我 marker in header
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      conversationId: 'group:20001', audience: 'group',
       mentioned: true, parts: [{type: 'text', text: '全新升级了'}], text: '全新升级了',
     });
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
+      conversationId: 'group:20001', audience: 'group',
       senderName: '😅', senderIsOwner: true, mentioned: true,
       parts: [{type: 'text', text: '全新升级了'}], text: '全新升级了',
     });
@@ -286,29 +283,29 @@ describe('GlobalScheduler', () => {
   });
 
   it('preserves and deduplicates earlier memoryContext and memberRoster when coalescing group messages', () => {
-    const gConv = makeConversationRef('group', '20001');
     const merged = coalesceGroupMessages([
       {
-        conversation: gConv,
         conversationId: 'group:20001',
         audience: 'group',
         senderName: '阿明',
-        memoryContext: '- 阿明喜欢 TypeScript\n- 群里最近在聊显卡',
-        memberRoster: '- 阿明：前端开发',
+        groupMeta: {
+          memoryContext: '- 阿明喜欢 TypeScript\n- 群里最近在聊显卡',
+          memberRoster: '- 阿明：前端开发',
+        },
         parts: [{type: 'text', text: '第一条'}],
         text: '第一条',
       },
       {
-        conversation: gConv,
         conversationId: 'group:20001',
         audience: 'group',
         senderName: '小红',
-        memoryContext: '- 群里最近在聊显卡\n- 小红刚买了新键盘',
+        groupMeta: {
+          memoryContext: '- 群里最近在聊显卡\n- 小红刚买了新键盘',
+        },
         parts: [{type: 'text', text: '第二条'}],
         text: '第二条',
       },
       {
-        conversation: gConv,
         conversationId: 'group:20001',
         audience: 'group',
         senderName: '阿明',
@@ -318,10 +315,10 @@ describe('GlobalScheduler', () => {
     ]);
 
     assert.equal(
-      merged.memoryContext,
+      merged.groupMeta?.memoryContext,
       '- 阿明喜欢 TypeScript\n- 群里最近在聊显卡\n- 小红刚买了新键盘',
     );
-    assert.equal(merged.memberRoster, '- 阿明：前端开发');
+    assert.equal(merged.groupMeta?.memberRoster, '- 阿明：前端开发');
   });
 
   it('prunes expired shorter-TTL soft wakes sitting behind a still-valid direct message and preserves all charge IDs', async () => {
@@ -346,28 +343,26 @@ describe('GlobalScheduler', () => {
     );
     scheduler.setAvailable(true);
 
-    const gConv = makeConversationRef('group', '20001');
-    const oConv = makeConversationRef('private', '10001');
     scheduler.enqueue({
-      conversation: oConv, conversationId: 'private:10001', audience: 'owner',
+      conversationId: 'private:10001', audience: 'owner',
       parts: [{type: 'text', text: 'owner-block'}], text: 'owner-block',
     });
 
     // Direct message (180s TTL) at head, followed by soft message (55s TTL)
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
-      ttlMs: 180_000, promptRoute: 'direct', parts: [{type: 'text', text: 'direct-180s'}], text: 'direct-180s',
+      conversationId: 'group:20001', audience: 'group',
+      groupMeta: {ttlMs: 180_000, promptRoute: 'direct'}, parts: [{type: 'text', text: 'direct-180s'}], text: 'direct-180s',
     });
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
-      ttlMs: 55_000, promptRoute: 'interest', softWakeChargeIds: ['chg-expired'],
+      conversationId: 'group:20001', audience: 'group',
+      groupMeta: {ttlMs: 55_000, promptRoute: 'interest', softWakeChargeIds: ['chg-expired']},
       parts: [{type: 'text', text: 'soft-55s'}], text: 'soft-55s',
     });
     // Fresh soft message enqueued at +60s will still be valid at +70s
     clock += 60_000;
     scheduler.enqueue({
-      conversation: gConv, conversationId: 'group:20001', audience: 'group',
-      ttlMs: 55_000, promptRoute: 'interest', softWakeChargeIds: ['chg-fresh'],
+      conversationId: 'group:20001', audience: 'group',
+      groupMeta: {ttlMs: 55_000, promptRoute: 'interest', softWakeChargeIds: ['chg-fresh']},
       parts: [{type: 'text', text: 'soft-fresh'}], text: 'soft-fresh',
     });
 
@@ -376,11 +371,11 @@ describe('GlobalScheduler', () => {
     await waitUntil(() => executed.length === 2);
 
     assert.deepEqual(expired.map(m => m.text), ['soft-55s']);
-    assert.deepEqual(expired[0]?.softWakeChargeIds, ['chg-expired']);
+    assert.deepEqual(expired[0]?.groupMeta?.softWakeChargeIds, ['chg-expired']);
     assert.ok(executed[1]?.text.includes('direct-180s'));
     assert.ok(executed[1]?.text.includes('soft-fresh'));
     assert.equal(executed[1]?.text.includes('soft-55s'), false);
-    assert.deepEqual(executed[1]?.softWakeChargeIds, ['chg-fresh']);
+    assert.deepEqual(executed[1]?.groupMeta?.softWakeChargeIds, ['chg-fresh']);
   });
 });
 
