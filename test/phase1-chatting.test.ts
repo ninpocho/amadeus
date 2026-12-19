@@ -592,4 +592,154 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
     const snapshot = await oco.getGroupSnapshot('group:20001', 'natural');
     assert.equal(snapshot.closureCooldownUntil, 1_060_000);
   });
+
+  it('retains lightweight image refs in PassiveGroupBuffer and recalls up to 9 images by reply or sender follow-up', () => {
+    let clock = 1_000_000;
+    const buffer = new PassiveGroupBuffer({now: () => clock});
+
+    // 1. Old image from Alice (> 90s ago) with inline bytes that must be stripped
+    const oldEntry = buffer.recordMessage({
+      conversationId: 'group:20001', audience: 'group',
+      senderId: '30001', senderName: '阿明', messageId: 'img-old',
+      parts: [{type: 'image', source: {url: 'https://img.example/old.png', data: new Uint8Array([1, 2, 3])}, name: 'old.png'}],
+      text: '', timestamp: clock,
+    });
+    assert.equal(oldEntry?.mediaParts?.length, 1);
+    assert.equal(oldEntry?.mediaParts?.[0]?.source.data, undefined);
+    assert.equal(oldEntry?.mediaParts?.[0]?.source.url, 'https://img.example/old.png');
+
+    // Advance 3 minutes so img-old is outside the 90s sender window
+    clock += 180_000;
+
+    // 2. Bob posts 11 consecutive images within 90s window
+    for (let i = 1; i <= 11; i++) {
+      buffer.recordMessage({
+        conversationId: 'group:20001', audience: 'group',
+        senderId: '30002', senderName: '小红', messageId: `bob-${i}`,
+        parts: [{type: 'image', source: {url: `https://img.example/bob-${i}.png`}, name: `bob-${i}.png`}],
+        text: '', timestamp: clock + i * 1000,
+      });
+    }
+    clock += 12_000;
+
+    // Rule 2: Bob follows up with text -> recalls newest 9 images in chronological order (bob-3 .. bob-11)
+    const bobRecalled = buffer.recallRecentImages('group:20001', {
+      senderId: '30002',
+      includeSenderRecent: true,
+    });
+    assert.equal(bobRecalled.length, 9);
+    assert.deepEqual(
+      bobRecalled.map(item => item.part.name),
+      ['bob-3.png', 'bob-4.png', 'bob-5.png', 'bob-6.png', 'bob-7.png', 'bob-8.png', 'bob-9.png', 'bob-10.png', 'bob-11.png'],
+    );
+    assert.ok(bobRecalled.every(item => item.reason === 'sender_recent'));
+
+    // Rule 1: Charlie explicitly replies to Alice's old image (outside 90s window) -> still recalled
+    const replyRecalled = buffer.recallRecentImages('group:20001', {
+      replyToMessageId: 'img-old',
+      senderId: '30003',
+      includeSenderRecent: true,
+    });
+    assert.equal(replyRecalled.length, 1);
+    assert.equal(replyRecalled[0]?.reason, 'reply');
+    assert.equal(replyRecalled[0]?.part.name, 'old.png');
+
+    // Sender follow-up disabled when current message already carries its own image
+    const ownImageSkipped = buffer.recallRecentImages('group:20001', {
+      senderId: '30002',
+      includeSenderRecent: false,
+    });
+    assert.equal(ownImageSkipped.length, 0);
+  });
+
+  it('attaches recalled passive images in GroupAttentionCoordinator and strips the header in handoff summaries', async () => {
+    const home = await makeTempDir();
+    const paths = resolveAppPaths(home, path.join(home, 'pkg'));
+    const {mkdir, writeFile} = await import('node:fs/promises');
+    await mkdir(paths.dataDir, {recursive: true});
+    await writeFile(paths.configFile, JSON.stringify({
+      ownerQQ: '10001',
+      allow: {groups: ['20001']},
+      snowluma: {botQQ: '10002'},
+      media: {imageMode: 'multimodal'},
+      chatting: {
+        passiveListen: true,
+        mode: 'natural',
+        directWindowMs: 0,
+        softWindowMs: 0,
+      },
+    }));
+    const config: Config = await loadConfig(paths);
+    let clock = 1_000_000;
+    const delivered: ChatMessage[] = [];
+    const conv = makeConversationRef('group', '20001');
+
+    const coordinator = new GroupAttentionCoordinator({
+      config,
+      stateDir: paths.stateDir,
+      enqueue: msg => { delivered.push(coordinator.prepareForRun(msg)); },
+      hasPendingOwner: () => false,
+      now: () => clock,
+    });
+
+    try {
+      // Alice posts an image without @mention (blocked from soft wake as empty text, stored in L1 with image ref)
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '30001', senderName: '阿明', selfId: '10002', messageId: 'm-img-1', timestamp: clock,
+        mentioned: false,
+        parts: [{type: 'image', source: {url: 'https://img.example/err.png'}, name: 'err.png'}],
+        text: '',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 0);
+
+      // 5s later, Alice follows up with @bot -> image ref is attached automatically
+      clock += 5_000;
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '30001', senderName: '阿明', selfId: '10002', messageId: 'm-ask-1', timestamp: clock,
+        mentioned: true,
+        parts: [{type: 'text', text: '帮我看下这个报错'}],
+        text: '帮我看下这个报错',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 1);
+      assert.ok(delivered[0]?.text.includes('【附带近期群聊图片】'));
+      assert.ok(delivered[0]?.text.includes('图1：阿明（刚刚发送的图片）'));
+      const attached1 = delivered[0]!.parts.filter((p): p is Extract<ChatMessage['parts'][number], {type: 'image'}> => p.type === 'image');
+      assert.equal(attached1.length, 1);
+      assert.equal(attached1[0]?.source.url, 'https://img.example/err.png');
+
+      // Handoff strips 【附带近期群聊图片】 cleanly
+      const wrappedText =
+        `如需向群内回复，请调用 qq_send_message（凭据为 ama_${'b'.repeat(48)}）；若当前无需回应，请不要调用工具。\n群消息：` +
+        delivered[0]!.text;
+      const summary = summarizeHandoff({
+        type: 'session/snapshot',
+        sessionId: 'sess-img',
+        records: [{type: 'user/message', data: {source: {kind: 'user'}, content: [{type: 'text', text: wrappedText}]}}],
+      }, true, []);
+      assert.equal(summary, JSON.stringify(['用户：[阿明 @我] 帮我看下这个报错']));
+
+      // 3 minutes later, Bob replies directly to Alice's image and @bot -> Rule 1 still attaches it
+      clock += 180_000;
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '30002', senderName: '小红', selfId: '10002', messageId: 'm-reply-img', timestamp: clock,
+        mentioned: true,
+        replyTo: {messageId: 'm-img-1', senderId: '30001', senderName: '阿明', excerpt: '[图片]', isSelf: false},
+        parts: [{type: 'text', text: '我也遇到一样的'}],
+        text: '我也遇到一样的',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 2);
+      assert.ok(delivered[1]?.text.includes('图1：阿明（引用回复的图片）'));
+      const attached2 = delivered[1]!.parts.filter((p): p is Extract<ChatMessage['parts'][number], {type: 'image'}> => p.type === 'image');
+      assert.equal(attached2.length, 1);
+      assert.equal(attached2[0]?.source.url, 'https://img.example/err.png');
+    } finally {
+      await coordinator.dispose();
+    }
+  });
 });

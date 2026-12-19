@@ -1,4 +1,6 @@
-import type { ChatMessage, MessagePart, ReplyTarget } from '../core/contracts.js';
+import type { ChatMessage, MediaSource, MessagePart, ReplyTarget } from '../core/contracts.js';
+
+export type PassiveImagePart = Extract<MessagePart, {type: 'image'}>;
 
 export interface PassiveEntry {
   seq: number;
@@ -12,6 +14,7 @@ export interface PassiveEntry {
   mentionSummary?: string;
   text: string;
   hasMedia: boolean;
+  mediaParts?: readonly PassiveImagePart[];
   timestamp: number;
 }
 
@@ -28,13 +31,62 @@ export interface ContextFormatOptions {
   excludeSeqs?: ReadonlySet<number>;
 }
 
+export interface RecentImageRecallOptions {
+  replyToMessageId?: string;
+  senderId?: string;
+  includeSenderRecent?: boolean;
+  maxImages?: number;
+  senderWindowMs?: number;
+  maxSenderGapEntries?: number;
+  excludeMessageIds?: ReadonlySet<string>;
+  excludeSeqs?: ReadonlySet<number>;
+}
+
+export interface RecalledGroupImage {
+  entrySeq: number;
+  messageId?: string;
+  displayName: string;
+  reason: 'reply' | 'sender_recent';
+  part: PassiveImagePart;
+}
+
 const DEFAULT_MAX_ENTRIES = 40;
 const DEFAULT_RETENTION_MS = 20 * 60_000;
 const DEFAULT_ACTIVITY_RETENTION_MS = 20 * 60_000;
 const MAX_ACTIVITY_TIMESTAMPS = 2_000;
+const MAX_IMAGE_REFS_PER_ENTRY = 9;
+export const DEFAULT_MAX_RECALLED_IMAGES = 9;
+export const DEFAULT_SENDER_IMAGE_WINDOW_MS = 90_000;
+export const DEFAULT_MAX_SENDER_IMAGE_GAP = 10;
 
 function sanitizeDisplay(value: string): string {
   return value.replace(/[\r\n]+/gu, ' ').trim();
+}
+
+function toLightImageSource(source: MediaSource): MediaSource | undefined {
+  if (!source.url && !source.file && !source.fileId) return undefined;
+  return {
+    ...(source.url ? {url: source.url} : {}),
+    ...(source.file ? {file: source.file} : {}),
+    ...(source.fileId ? {fileId: source.fileId} : {}),
+    ...(source.mediaType ? {mediaType: source.mediaType} : {}),
+  };
+}
+
+function extractImageRefs(parts: readonly MessagePart[]): PassiveImagePart[] {
+  const refs: PassiveImagePart[] = [];
+  for (const part of parts) {
+    if (part.type !== 'image') continue;
+    const source = toLightImageSource(part.source);
+    if (!source) continue;
+    refs.push({
+      type: 'image',
+      source,
+      ...(part.name ? {name: part.name} : {}),
+    });
+    if (refs.length >= MAX_IMAGE_REFS_PER_ENTRY) break;
+  }
+  return refs;
 }
 
 function summarizeMedia(parts: readonly MessagePart[]): string {
@@ -83,6 +135,7 @@ export class PassiveGroupBuffer {
     const combined = [body, mediaText].filter(Boolean).join(' ').trim();
     if (!combined) return undefined;
 
+    const mediaParts = extractImageRefs(message.parts);
     const entry: PassiveEntry = {
       seq: ++this.nextSeq,
       conversationId: message.conversationId,
@@ -95,6 +148,7 @@ export class PassiveGroupBuffer {
       ...(message.mentioned ? {mentionSummary: ' @我'} : {}),
       text: combined,
       hasMedia: mediaText.length > 0,
+      ...(mediaParts.length > 0 ? {mediaParts} : {}),
       timestamp,
     };
     this.push(entry);
@@ -151,6 +205,81 @@ export class PassiveGroupBuffer {
       used += line.length + 1;
     }
     return picked.join('\n');
+  }
+
+  recallRecentImages(conversationId: string, options: RecentImageRecallOptions = {}): RecalledGroupImage[] {
+    const entries = this.prune(conversationId);
+    if (!entries.length) return [];
+    const maxImages = Math.max(0, options.maxImages ?? DEFAULT_MAX_RECALLED_IMAGES);
+    if (maxImages === 0) return [];
+
+    const excluded = options.excludeMessageIds;
+    const excludedSeqs = options.excludeSeqs;
+    const isExcluded = (entry: PassiveEntry): boolean =>
+      Boolean(excludedSeqs?.has(entry.seq) || (entry.messageId && excluded?.has(entry.messageId)));
+
+    const recalled: RecalledGroupImage[] = [];
+    const pickedSeqs = new Set<number>();
+
+    // Rule 1 (strong): explicitly replying to a recent message that carried image(s).
+    if (options.replyToMessageId) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i]!;
+        if (entry.messageId !== options.replyToMessageId) continue;
+        if (isExcluded(entry) || !entry.mediaParts?.length) break;
+        pickedSeqs.add(entry.seq);
+        for (const part of entry.mediaParts) {
+          if (recalled.length >= maxImages) break;
+          recalled.push({
+            entrySeq: entry.seq,
+            ...(entry.messageId ? {messageId: entry.messageId} : {}),
+            displayName: entry.displayName,
+            reason: 'reply',
+            part,
+          });
+        }
+        break;
+      }
+    }
+
+    // Rule 2 (medium): same sender posted image(s) shortly before following up with text.
+    const remaining = maxImages - recalled.length;
+    if (options.includeSenderRecent !== false && options.senderId && remaining > 0) {
+      const cutoff = this.now() - (options.senderWindowMs ?? DEFAULT_SENDER_IMAGE_WINDOW_MS);
+      const maxGap = options.maxSenderGapEntries ?? DEFAULT_MAX_SENDER_IMAGE_GAP;
+      const senderPicked: RecalledGroupImage[] = [];
+      let gap = 0;
+
+      for (let i = entries.length - 1; i >= 0 && senderPicked.length < remaining; i--) {
+        const entry = entries[i]!;
+        if (isExcluded(entry)) continue;
+        if (entry.timestamp < cutoff) break;
+        if (entry.senderId !== options.senderId) {
+          gap++;
+          if (gap > maxGap) break;
+          continue;
+        }
+        if (pickedSeqs.has(entry.seq) || !entry.mediaParts?.length) continue;
+        pickedSeqs.add(entry.seq);
+        // Take newest images first when hitting the cap, then restore chronological order.
+        const takeCount = Math.min(entry.mediaParts.length, remaining - senderPicked.length);
+        const startIdx = entry.mediaParts.length - takeCount;
+        for (let j = entry.mediaParts.length - 1; j >= startIdx; j--) {
+          senderPicked.push({
+            entrySeq: entry.seq,
+            ...(entry.messageId ? {messageId: entry.messageId} : {}),
+            displayName: entry.displayName,
+            reason: 'sender_recent',
+            part: entry.mediaParts[j]!,
+          });
+        }
+      }
+
+      senderPicked.reverse();
+      recalled.push(...senderPicked);
+    }
+
+    return recalled;
   }
 
   private recordActivity(conversationId: string, timestamp: number): void {
