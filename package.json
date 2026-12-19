@@ -27,7 +27,7 @@
   "dsh": {
     "bundle": {
       "patch": "./dsh/cordis.patch.yml",
-      "platforms": ["win32"]
+      "platforms": ["win32", "darwin", "linux"]
     },
     "client": {
       "platform": "web",

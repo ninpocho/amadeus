@@ -4,6 +4,7 @@ import {
   GROUP_CONTEXT_HEADER,
   MEMBER_ROSTER_HEADER,
   MEMORY_CONTEXT_HEADER,
+  RECENT_MEDIA_HEADER,
   ROUTE_HINT_HEADER,
 } from '../group/prompt-routing.js';
 import { PROACTIVE_HOOK_HEADER } from '../group/proactive-initiator.js';
@@ -25,6 +26,7 @@ function stripRoutingHeader(text: string): string {
   let body = text.trimStart();
   while (true) {
     if (body.startsWith(GROUP_CONTEXT_HEADER.trimEnd()) ||
+        body.startsWith(RECENT_MEDIA_HEADER.trimEnd()) ||
         body.startsWith(MEMORY_CONTEXT_HEADER.trimEnd()) ||
         body.startsWith(MEMBER_ROSTER_HEADER.trimEnd()) ||
         body.startsWith(PROACTIVE_HOOK_HEADER.trimEnd())) {

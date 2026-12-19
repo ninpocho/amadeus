@@ -41,3 +41,7 @@
     - 审批：`{ "type": "waterfall", "event": "approval/request", "eventId": "<id>", "agentId": "<sessionId>", "request": { "toolName": "...", "reason": "..." } }`
     - 提问：`{ "type": "waterfall", "event": "user-questions/request", "eventId": "<id>", "agentId": "<sessionId>", "request": { "questions": [...] } }`
   - 其中 `agentId` 与对应会话 `sessionId` 相等；由 [src/agent/events.ts](../../src/agent/events.ts) 的 `waterfall()` 转换为内部 `approval/requested` / `question/requested`，再通过 `$events/result`（带 `clientId` 与 `eventId`）提交答案。
+
+## 3. DSH 0.3.0 宿主插件路由兼容
+
+- DSH `0.3.0` 将插件 HTTP 路由注册迁移到了 `connection.fetch.register` carrier；[dsh/settings-api.mts](../../dsh/settings-api.mts) 与 [dsh/session.mts](../../dsh/session.mts) 同时兼容 `0.2.2-rc.5+` 与 `0.3.0` 的路由挂载方式，确保 `/api/amadeus/*` 与 `/amadeus/session` 在两个大版本上均可正常工作。

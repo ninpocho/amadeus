@@ -1,7 +1,8 @@
-import type { ChatMessage, MessagePart } from '../core/contracts.js';
-import type { PromptRoute } from './features.js';
+import type { ChatMessage, MessagePart, PromptRoute } from '../core/contracts.js';
+import type { RecalledGroupImage } from './passive-buffer.js';
 
 export const GROUP_CONTEXT_HEADER = '【最近群聊前情】\n';
+export const RECENT_MEDIA_HEADER = '【附带近期群聊图片】\n';
 export const MEMORY_CONTEXT_HEADER = '【相关群聊记忆】\n';
 export const MEMBER_ROSTER_HEADER = '【在场群友印象】\n';
 export const ROUTE_HINT_HEADER = '【回复语气参考】';
@@ -21,12 +22,24 @@ export function routeHintFor(route: PromptRoute): string | undefined {
 
 export function applyGroupRoutingContext(
   message: ChatMessage,
-  options: {recentContext?: string; memoryContext?: string; memberRoster?: string; route?: PromptRoute} = {},
+  options: {
+    recentContext?: string;
+    recentImages?: readonly RecalledGroupImage[];
+    memoryContext?: string;
+    memberRoster?: string;
+    route?: PromptRoute;
+  } = {},
 ): ChatMessage {
   if (message.audience !== 'group') return message;
   const sections: string[] = [];
   if (options.recentContext?.trim()) {
     sections.push(`${GROUP_CONTEXT_HEADER}${options.recentContext.trim()}`);
+  }
+  if (options.recentImages?.length) {
+    const mediaLines = options.recentImages.map((item, index) =>
+      `- 图${index + 1}：${item.displayName}（${item.reason === 'reply' ? '引用回复的图片' : '刚刚发送的图片'}）`,
+    );
+    sections.push(`${RECENT_MEDIA_HEADER}${mediaLines.join('\n')}`);
   }
   if (options.memoryContext?.trim()) {
     sections.push(`${MEMORY_CONTEXT_HEADER}${options.memoryContext.trim()}`);
@@ -48,6 +61,9 @@ export function applyGroupRoutingContext(
     parts[firstTextIndex] = {type: 'text', text: prefix + first.text};
   } else {
     parts.unshift({type: 'text', text: prefix.trimEnd()});
+  }
+  if (options.recentImages?.length) {
+    parts.push(...options.recentImages.map(item => item.part));
   }
   return {
     ...message,

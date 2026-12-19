@@ -27,7 +27,9 @@ import {
 export type { WakeDecisionOutcome, WakeDecisionTrace } from './wake-evaluator.js';
 
 export interface CoordinatorDeps {
-  config: Pick<Config, 'owner' | 'ownerAllowed' | 'blockedUsers' | 'groupAllowed' | 'chatting' | 'embedding' | 'memory' | 'coldPath'>;
+  config: Pick<Config, 'owner' | 'ownerAllowed' | 'blockedUsers' | 'groupAllowed' | 'chatting' | 'embedding' | 'memory' | 'coldPath'> & {
+    media?: Pick<Config['media'], 'imageMode'>;
+  };
   stateDir: string;
   enqueue: (message: ChatMessage) => void;
   hasPendingOwner: () => boolean;
@@ -210,12 +212,24 @@ export class GroupAttentionCoordinator {
       }
     }
     if (!this.deps.config.chatting.passiveListen) return message;
+    const excludeMessageIds = meta?.batchMessageIds ? new Set(meta.batchMessageIds) : undefined;
+    const excludeSeqs = meta?.batchPassiveSeqs ? new Set(meta.batchPassiveSeqs) : undefined;
     const recentContext = this.passiveBuffer.formatContext(message.conversationId, {
-      excludeMessageIds: meta?.batchMessageIds ? new Set(meta.batchMessageIds) : undefined,
-      excludeSeqs: meta?.batchPassiveSeqs ? new Set(meta.batchPassiveSeqs) : undefined,
+      excludeMessageIds,
+      excludeSeqs,
     });
+    const recentImages = this.deps.config.media?.imageMode !== 'off' && meta?.promptRoute !== 'proactive'
+      ? this.passiveBuffer.recallRecentImages(message.conversationId, {
+        replyToMessageId: message.replyTo?.messageId,
+        senderId: message.senderId,
+        includeSenderRecent: !message.parts.some(part => part.type === 'image'),
+        excludeMessageIds,
+        excludeSeqs,
+      })
+      : undefined;
     return applyGroupRoutingContext(message, {
       recentContext,
+      recentImages,
       memoryContext: meta?.memoryContext,
       memberRoster: meta?.memberRoster,
       route: meta?.promptRoute,

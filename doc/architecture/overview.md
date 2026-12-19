@@ -57,8 +57,8 @@ flowchart TD
     HostSession -.-> HostTypes
 ```
 
-- **核心解耦与 Harness 边界**：[src/core/contracts.ts](../../src/core/contracts.ts) 定义 `PlatformPort`、`AgentPort` 与 `AgentHarness` / `HarnessStatus` 契约，保持零运行时外部依赖。`application.ts` 仅面向 `AgentHarness` 编排，DSH 专属的发现、认证、RPC、WS 与会话绑定均收口在 [src/agent/dsh-harness.ts](../../src/agent/dsh-harness.ts)，便于未来接入其他 Harness（如 AGY、Codex 等）。
-- **群聊注意力与记忆子系统**：[src/group/coordinator.ts](../../src/group/coordinator.ts) 编排被动缓冲、批次合并、OCO 计费回滚与记忆/主动开场生命周期；软唤醒评估、Embedding 原型缓存、群话题 EMA 与诊断轨迹由 [src/group/wake-evaluator.ts](../../src/group/wake-evaluator.ts) 独立负责；[src/group/memory-service.ts](../../src/group/memory-service.ts) 与 `cold-path.ts`、`memory-store.ts`、`member-store.ts`、`proactive-store.ts` 负责 L2 情景记忆、L3 群友印象卡与 L4 主动话题 Hook。
+- **核心解耦与 Harness 边界**：[src/core/contracts.ts](../../src/core/contracts.ts) 定义 `MessageBase`、`PlatformMessage`、`GroupRunMeta`、`ChatMessage`、`PromptRoute`、`PlatformPort`、`AgentPort` 与 `AgentHarness` / `HarnessStatus` 契约，保持零运行时外部依赖并避免 `core -> group` 反向依赖。`application.ts` 仅面向 `AgentHarness` 编排，DSH 专属的发现、认证、RPC、WS 与会话绑定均收口在 [src/agent/dsh-harness.ts](../../src/agent/dsh-harness.ts)，便于未来接入其他 Harness（如 AGY、Codex 等）。
+- **群聊注意力与记忆子系统**：[src/group/coordinator.ts](../../src/group/coordinator.ts) 编排 L1 被动缓冲（[passive-buffer.ts](../../src/group/passive-buffer.ts)，含近期轻量图片引用保留与召回）、防抖批处理（[batcher.ts](../../src/group/batcher.ts)）、提示词路由（[prompt-routing.ts](../../src/group/prompt-routing.ts)）、OCO 计费回滚与记忆/主动开场生命周期；软唤醒评估、Embedding 原型缓存、群话题 EMA 与诊断轨迹由 [src/group/wake-evaluator.ts](../../src/group/wake-evaluator.ts) 独立负责；[src/group/memory-service.ts](../../src/group/memory-service.ts) 与 `cold-path.ts`、`memory-store.ts`、`member-store.ts`、`proactive-store.ts` 负责 L2 情景记忆、L3 群友印象卡与 L4 主动话题 Hook。
 - **控制面与设置页**：[src/bridge.ts](../../src/bridge.ts) 与 [dsh/bridge.mts](../../dsh/bridge.mts) 通过类型化 IPC 契约（[src/core/bridge-ipc.ts](../../src/core/bridge-ipc.ts)）同步状态并代理 `diagnostics.snapshot` / `memory.inspect` / `memory.mutate`（透传校验错误类型）；设置页源码拆分为 `dsh/settings/src/` 下 6 个模块，经 `scripts/build-settings-client.mjs` 组装为 `dist/dsh/settings/client.js`。
 - **数据目录与配置**：[src/config.ts](../../src/config.ts) 优先支持 `AMADEUS_HOME`，未设置时回退到 `DSH_HOME/amadeus/`。`record.ts` 与 `atomic-file.ts` 作为底层共享基础设施。
 
@@ -83,8 +83,8 @@ flowchart LR
     Output --> Send["SnowLuma OneBot HTTP"]
 ```
 
-- **调度与合并**：主人对当前提问或审批的回答经 `OwnerInteractions` 直接交回后端，绕过聊天队列。调度器按会话 FIFO 执行，优先处理等待中的主人私聊；同群等待中的多条消息自动按 TTL 裁剪并合并，保留前序消息的 `memoryContext` 与 `memberRoster` 并按行去重。 [调度](../../src/scheduler/global.ts)
-- **媒体与安全守卫**：图片通过魔数校验编码为纯 Base64（或走本地识图回调）；链接读取同时执行语法层 SSRF 拦截（含 IPv4/IPv6 全保留段与单标签主机名）与异步 DNS 解析校验（防 DNS Rebinding）。群回复凭据一次性签发并回收，回复端点拦截密钥、凭据、高置信度令牌与敏感路径前缀。 [媒体管线](../../src/media/pipeline.ts) · [链接守卫](../../src/media/link-guard.ts) · [群回复端点](../../src/output/replies.ts)
+- **调度与合并**：主人对当前提问或审批的回答经 `OwnerInteractions` 直接交回后端，绕过聊天队列。调度器按会话 FIFO 执行，优先处理等待中的主人私聊；同群等待中的多条消息自动按 TTL 裁剪并合并，通过 `mergeGroupMeta()` 统一收口 `groupMeta`（`ttlMs`、`promptRoute`、`memoryContext`、`memberRoster`、`batchMessageIds`、`batchPassiveSeqs`、`softWakeChargeIds` 等）并按行去重。 [调度](../../src/scheduler/global.ts)
+- **媒体与安全守卫**：L1 被动缓冲保留近期轻量图片引用（剥离内存字节），在引用回复或同发送者短窗口连发时最多自动召回 9 张图并复用统一媒体管线；图片通过魔数校验编码为纯 Base64（或走本地识图回调）；链接读取同时执行语法层 SSRF 拦截（含 IPv4/IPv6 全保留段与单标签主机名）与异步 DNS 解析校验（防 DNS Rebinding）。群回复凭据一次性签发并回收，回复端点拦截密钥、凭据、高置信度令牌与敏感路径前缀。 [被动缓冲](../../src/group/passive-buffer.ts) · [媒体管线](../../src/media/pipeline.ts) · [链接守卫](../../src/media/link-guard.ts) · [群回复端点](../../src/output/replies.ts)
 - **回合执行与恢复**：未确认提交的主人私聊暂存在 `active-turn.json`；重启恢复时先探测后端历史与队列，避免重复提交，若确需补发则使用完整主人预算。在线投递遇到 `UncertainSubmission` 时采用两阶段等待（先确认启动，确认后保留完整回合预算）。所有等待均响应外层关闭 `AbortSignal`。 [回合执行](../../src/agent/turn-execution.ts) · [回合监听](../../src/agent/turn-watch.ts) · [回合跟踪](../../src/agent/turn-tracker.ts)
 
 ## 直接 I/O 边界
@@ -115,7 +115,7 @@ flowchart LR
 
 | 职责 | 纯函数范围 |
 | --- | --- |
-| QQ 解码、会话标识与准入 | `decodeMessage()`、`decodeMessageBody()`、`acceptMessage()`、`classifyPlatformMessage()`、`makeConversationRef()`、`parseConversationKey()`。 [OneBot 编解码](../../src/platform/onebot-codec.ts) · [输入过滤](../../src/input/normalize.ts) · [会话标识](../../src/core/conversation.ts) |
+| QQ 解码、会话标识与准入 | `decodeMessage()`、`decodeMessageBody()`、`classifyPlatformMessage()`、`makeConversationRef()`、`parseConversationKey()`。 [OneBot 编解码](../../src/platform/onebot-codec.ts) · [输入过滤](../../src/input/normalize.ts) · [会话标识](../../src/core/conversation.ts) |
 | 配置与地址判断 | `validId()`、`presetFor()`、`isLoopbackBaseUrl()`、`isPrivateIp()`、`isPublicHttpUrl()`、`isDomainAllowed()`、`canReadLink()`。 [配置](../../src/config.ts) · [宿主探测](../../src/agent/discovery.ts) · [链接守卫](../../src/media/link-guard.ts) |
 | 文本、图片与敏感判断 | `mdToPlain()`、`splitForQQ()`、`detectImageMediaType()`、`encodeDshImage()`、`detectSensitiveCategory()`、`isRecord()`、`hasCode()`。 [文本转换](../../src/output/markdown.ts) · [图片编码](../../src/media/image.ts) · [敏感文本规则](../../src/sensitive.ts) · [对象判断](../../src/record.ts) |
 | 群聊特征与守卫 | `extractWakeFeatures()`、`scoreWakeFeatures()`、`isJunkMessage()`、`isSpamOrCommand()`、`isQuietHours()`、`isFishBurst()`、`resolveEffectiveMode()`。 [特征打分](../../src/group/features.ts) · [群聊守卫](../../src/group/guards.ts) · [OCO](../../src/group/oco.ts) |
