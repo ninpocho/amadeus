@@ -25,8 +25,10 @@ import {
   matchesAlias,
 } from '../src/group/guards.js';
 import { GroupOcoController, resolveEffectiveMode } from '../src/group/oco.js';
-import { PassiveGroupBuffer } from '../src/group/passive-buffer.js';
+import { hasRecentImageReference, PassiveGroupBuffer } from '../src/group/passive-buffer.js';
 import { applyGroupRoutingContext } from '../src/group/prompt-routing.js';
+import { classifyPlatformMessage } from '../src/input/normalize.js';
+import { coalesceGroupMessages } from '../src/scheduler/global.js';
 import {
   cosineSimilarity,
   createHttpEmbeddingClient,
@@ -738,8 +740,129 @@ describe('GroupAttentionCoordinator integration & offline calibration', () => {
       const attached2 = delivered[1]!.parts.filter((p): p is Extract<ChatMessage['parts'][number], {type: 'image'}> => p.type === 'image');
       assert.equal(attached2.length, 1);
       assert.equal(attached2[0]?.source.url, 'https://img.example/err.png');
+
+      // 4. Passthrough via replyTo.imageParts (historical message not in L1) -> Rule 1 still attaches it
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '30002', senderName: '小红', selfId: '10002', messageId: 'm-reply-hist', timestamp: clock + 1000,
+        mentioned: true,
+        replyTo: {
+          messageId: 'm-very-old-img',
+          senderId: '30003',
+          senderName: '老王',
+          excerpt: '[图片]',
+          isSelf: false,
+          imageParts: [{type: 'image', source: {url: 'https://img.example/very-old.png'}, name: 'very-old.png'}],
+        },
+        parts: [{type: 'text', text: '这张旧图是什么'}],
+        text: '这张旧图是什么',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 3);
+      assert.ok(delivered[2]?.text.includes('图1：老王（引用回复的图片）'));
+      const attached3 = delivered[2]!.parts.filter((p): p is Extract<ChatMessage['parts'][number], {type: 'image'}> => p.type === 'image');
+      assert.equal(attached3.length, 1);
+      assert.equal(attached3[0]?.source.url, 'https://img.example/very-old.png');
+
+      // 5. Rule 3 (weak): Alice posts 3 images without @, 20s later Bob asks about "上面那张图" -> recalls newest 2
+      clock += 30_000;
+      for (let i = 1; i <= 3; i++) {
+        coordinator.handlePlatformMessage({
+          conversation: conv, conversationId: 'group:20001',
+          senderId: '30001', senderName: '阿明', selfId: '10002', messageId: `m-r3-${i}`, timestamp: clock + i * 1000,
+          mentioned: false,
+          parts: [{type: 'image', source: {url: `https://img.example/r3-${i}.png`}, name: `r3-${i}.png`}],
+          text: '',
+        });
+      }
+      clock += 20_000;
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '30002', senderName: '小红', selfId: '10002', messageId: 'm-r3-ask', timestamp: clock,
+        mentioned: true,
+        parts: [{type: 'text', text: '帮我看看上面那张图里的报错'}],
+        text: '帮我看看上面那张图里的报错',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 4);
+      assert.ok(delivered[3]?.text.includes('图1：阿明（群里刚刚发送的图片）'));
+      assert.ok(delivered[3]?.text.includes('图2：阿明（群里刚刚发送的图片）'));
+      const attached4 = delivered[3]!.parts.filter((p): p is Extract<ChatMessage['parts'][number], {type: 'image'}> => p.type === 'image');
+      assert.deepEqual(attached4.map(p => p.name), ['r3-2.png', 'r3-3.png']);
+
+      // Rule 3 does NOT fire when text has no image reference
+      coordinator.handlePlatformMessage({
+        conversation: conv, conversationId: 'group:20001',
+        senderId: '30002', senderName: '小红', selfId: '10002', messageId: 'm-r3-unrelated', timestamp: clock + 1000,
+        mentioned: true,
+        parts: [{type: 'text', text: '今天去图书馆吗'}],
+        text: '今天去图书馆吗',
+      });
+      await coordinator.flushPending();
+      assert.equal(delivered.length, 5);
+      assert.equal(delivered[4]?.parts.some(p => p.type === 'image'), false);
     } finally {
       await coordinator.dispose();
     }
+  });
+
+  it('matches image references accurately, preserves batch replyTargets on coalesce, and strips blocked reply images', () => {
+    assert.equal(hasRecentImageReference('帮我看下上面那张图是什么'), true);
+    assert.equal(hasRecentImageReference('这图里报错怎么解决'), true);
+    assert.equal(hasRecentImageReference('看看这个表情包'), true);
+    assert.equal(hasRecentImageReference('刚才那张截图看不清'), true);
+    assert.equal(hasRecentImageReference('今天去图书馆吗'), false);
+    assert.equal(hasRecentImageReference('这个地图太大了'), false);
+    assert.equal(hasRecentImageReference('你什么意图'), false);
+
+    // Coalescing preserves earlier reply target (and its passthrough imageParts) in groupMeta.batchReplyTargets
+    const merged = coalesceGroupMessages([
+      {
+        conversationId: 'group:20001', audience: 'group', senderId: '30001', senderName: '阿明', messageId: 'b1',
+        replyTo: {
+          messageId: 'hist-1',
+          senderName: '老王',
+          excerpt: '[图片]',
+          imageParts: [{type: 'image', source: {url: 'https://img.example/h1.png'}, name: 'h1.png'}],
+        },
+        parts: [{type: 'text', text: '你看这个'}], text: '你看这个',
+      },
+      {
+        conversationId: 'group:20001', audience: 'group', senderId: '30001', senderName: '阿明', messageId: 'b2',
+        mentioned: true,
+        parts: [{type: 'text', text: '帮我解释一下'}], text: '帮我解释一下',
+      },
+    ]);
+    assert.equal(merged.groupMeta?.batchReplyTargets?.length, 1);
+    assert.equal(merged.groupMeta?.batchReplyTargets?.[0]?.messageId, 'hist-1');
+    assert.equal(merged.groupMeta?.batchReplyTargets?.[0]?.imageParts?.[0]?.name, 'h1.png');
+
+    // Blocked user's replyTo.imageParts are stripped during inbound normalization
+    const classified = classifyPlatformMessage({
+      conversation: makeConversationRef('group', '20001'),
+      conversationId: 'group:20001',
+      senderId: '30001',
+      senderName: '阿明',
+      selfId: '10002',
+      mentioned: true,
+      replyTo: {
+        messageId: 'blk-1',
+        senderId: '40001',
+        senderName: '黑名单',
+        excerpt: '[图片]',
+        isSelf: false,
+        imageParts: [{type: 'image', source: {url: 'https://img.example/blocked.png'}, name: 'blocked.png'}],
+      },
+      parts: [{type: 'text', text: '看这个'}],
+      text: '看这个',
+    }, {
+      owner: '10001',
+      ownerAllowed: true,
+      blockedUsers: new Set(['40001']),
+      groupAllowed: id => id === '20001',
+    });
+    assert.equal(classified?.kind, 'group');
+    assert.equal(classified?.message.replyTo?.imageParts, undefined);
+    assert.equal(classified?.message.replyTo?.senderName, undefined);
   });
 });

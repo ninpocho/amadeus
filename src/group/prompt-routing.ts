@@ -36,8 +36,13 @@ export function applyGroupRoutingContext(
     sections.push(`${GROUP_CONTEXT_HEADER}${options.recentContext.trim()}`);
   }
   if (options.recentImages?.length) {
+    const reasonLabel = (reason: RecalledGroupImage['reason']): string => {
+      if (reason === 'reply') return '引用回复的图片';
+      if (reason === 'sender_recent') return '刚刚发送的图片';
+      return '群里刚刚发送的图片';
+    };
     const mediaLines = options.recentImages.map((item, index) =>
-      `- 图${index + 1}：${item.displayName}（${item.reason === 'reply' ? '引用回复的图片' : '刚刚发送的图片'}）`,
+      `- 图${index + 1}：${item.displayName}（${reasonLabel(item.reason)}）`,
     );
     sections.push(`${RECENT_MEDIA_HEADER}${mediaLines.join('\n')}`);
   }

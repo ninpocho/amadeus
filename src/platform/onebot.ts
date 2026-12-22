@@ -4,7 +4,9 @@ import type { Config } from '../config.js';
 import { validId } from '../config.js';
 import type {
   DownloadedMedia,
+  ImageMessagePart,
   MediaSource,
+  MessagePart,
   PlatformMessage,
   PlatformPort,
   PlatformRun,
@@ -36,6 +38,7 @@ const MAX_FETCH_BYTES = 20 * 1024 * 1024;
 const MAX_MEDIA_REDIRECTS = 3;
 const REPLY_LOOKUP_TIMEOUT_MS = 2_000;
 const MAX_TRACKED_MESSAGES = 400;
+const MAX_REPLY_IMAGE_REFS = 9;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 interface CachedMessageSummary {
@@ -43,6 +46,28 @@ interface CachedMessageSummary {
   senderName?: string;
   excerpt?: string;
   isSelf: boolean;
+  imageParts?: readonly ImageMessagePart[];
+}
+
+function extractLightImageParts(parts: readonly MessagePart[]): ImageMessagePart[] {
+  const refs: ImageMessagePart[] = [];
+  for (const part of parts) {
+    if (part.type !== 'image') continue;
+    const {url, file, fileId, mediaType} = part.source;
+    if (!url && !file && !fileId) continue;
+    refs.push({
+      type: 'image',
+      source: {
+        ...(url ? {url} : {}),
+        ...(file ? {file} : {}),
+        ...(fileId ? {fileId} : {}),
+        ...(mediaType ? {mediaType} : {}),
+      },
+      ...(part.name ? {name: part.name} : {}),
+    });
+    if (refs.length >= MAX_REPLY_IMAGE_REFS) break;
+  }
+  return refs;
 }
 
 export class OneBotPlatform implements PlatformPort {
@@ -286,11 +311,13 @@ export class OneBotPlatform implements PlatformPort {
 
   private rememberMessage(message: PlatformMessage): void {
     if (!message.messageId) return;
+    const imageParts = extractLightImageParts(message.parts);
     this.cacheMessage(`${message.conversationId}:${message.messageId}`, {
       senderId: message.senderId,
       senderName: message.senderName,
       excerpt: clipExcerpt(message.text) ?? summarizeParts(message.parts),
       isSelf: message.senderId === message.selfId,
+      ...(imageParts.length > 0 ? {imageParts} : {}),
     });
   }
 
@@ -306,6 +333,7 @@ export class OneBotPlatform implements PlatformPort {
         senderId: message.selfId,
         ...(cached?.senderName ? {senderName: cached.senderName} : {}),
         ...(cached?.excerpt ? {excerpt: cached.excerpt} : {}),
+        ...(cached?.imageParts?.length ? {imageParts: cached.imageParts} : {}),
         isSelf: true,
       };
       return {...message, replyTo};
@@ -316,6 +344,7 @@ export class OneBotPlatform implements PlatformPort {
         senderId: cached.senderId,
         ...(cached.senderName ? {senderName: cached.senderName} : {}),
         ...(cached.excerpt ? {excerpt: cached.excerpt} : {}),
+        ...(cached.imageParts?.length ? {imageParts: cached.imageParts} : {}),
         isSelf: cached.isSelf,
       };
       return {...message, replyTo};
@@ -331,15 +360,23 @@ export class OneBotPlatform implements PlatformPort {
         : undefined;
       const decoded = decodeMessageBody(data.message ?? data.raw_message, message.selfId);
       const excerpt = clipExcerpt(decoded.text) ?? summarizeParts(decoded.parts);
+      const imageParts = extractLightImageParts(decoded.parts);
       const isSelf = senderId !== undefined ? senderId === message.selfId : undefined;
       if (senderId) {
-        this.cacheMessage(cacheKey, {senderId, senderName, excerpt, isSelf: Boolean(isSelf)});
+        this.cacheMessage(cacheKey, {
+          senderId,
+          senderName,
+          excerpt,
+          isSelf: Boolean(isSelf),
+          ...(imageParts.length > 0 ? {imageParts} : {}),
+        });
       }
       const replyTo: ReplyTarget = {
         messageId: replyToId,
         ...(senderId ? {senderId} : {}),
         ...(senderName ? {senderName} : {}),
         ...(excerpt ? {excerpt} : {}),
+        ...(imageParts.length > 0 ? {imageParts} : {}),
         ...(isSelf !== undefined ? {isSelf} : {}),
       };
       return {...message, replyTo};
