@@ -211,18 +211,35 @@ export class GroupAttentionCoordinator {
         for (const extra of charges.slice(0, -1)) void this.oco.rollbackWake(extra);
       }
     }
-    if (!this.deps.config.chatting.passiveListen) return message;
+    const replyTargets = meta?.batchReplyTargets ?? (message.replyTo ? [message.replyTo] : undefined);
+    const allowImageRecall = this.deps.config.media?.imageMode !== 'off' && meta?.promptRoute !== 'proactive';
+    if (!this.deps.config.chatting.passiveListen) {
+      if (!allowImageRecall || !replyTargets?.length) return message;
+      const recalledReplyImages = this.passiveBuffer.recallRecentImages(message.conversationId, {
+        replyTargets,
+        includeSenderRecent: false,
+        includeGroupRecent: false,
+      });
+      if (!recalledReplyImages.length) return message;
+      return applyGroupRoutingContext(message, {
+        recentImages: recalledReplyImages,
+        route: meta?.promptRoute,
+      });
+    }
     const excludeMessageIds = meta?.batchMessageIds ? new Set(meta.batchMessageIds) : undefined;
     const excludeSeqs = meta?.batchPassiveSeqs ? new Set(meta.batchPassiveSeqs) : undefined;
     const recentContext = this.passiveBuffer.formatContext(message.conversationId, {
       excludeMessageIds,
       excludeSeqs,
     });
-    const recentImages = this.deps.config.media?.imageMode !== 'off' && meta?.promptRoute !== 'proactive'
+    const hasOwnImage = message.parts.some(part => part.type === 'image');
+    const recentImages = allowImageRecall
       ? this.passiveBuffer.recallRecentImages(message.conversationId, {
-        replyToMessageId: message.replyTo?.messageId,
+        replyTargets,
         senderId: message.senderId,
-        includeSenderRecent: !message.parts.some(part => part.type === 'image'),
+        text: message.text,
+        includeSenderRecent: !hasOwnImage,
+        includeGroupRecent: !hasOwnImage,
         excludeMessageIds,
         excludeSeqs,
       })

@@ -17,6 +17,8 @@ export type MessagePart =
   | {type: 'file'; source: MediaSource; name: string; size?: number; mime?: string}
   | {type: 'link'; url: string};
 
+export type ImageMessagePart = Extract<MessagePart, {type: 'image'}>;
+
 export type AgentContentPart =
   | {type: 'text'; text: string}
   | {type: 'image'; mediaType: SupportedImageMediaType; data: string; name?: string};
@@ -29,6 +31,7 @@ export interface ReplyTarget {
   senderName?: string;
   excerpt?: string;
   isSelf?: boolean;
+  imageParts?: readonly ImageMessagePart[];
 }
 
 export interface MessageBase {
@@ -61,6 +64,7 @@ export interface GroupRunMeta {
   memberRoster?: string;
   batchMessageIds?: string[];
   batchPassiveSeqs?: number[];
+  batchReplyTargets?: readonly ReplyTarget[];
   softWakeChargeIds?: string[];
 }
 

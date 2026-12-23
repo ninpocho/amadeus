@@ -1,6 +1,6 @@
-import type { ChatMessage, MediaSource, MessagePart, ReplyTarget } from '../core/contracts.js';
+import type { ChatMessage, ImageMessagePart, MediaSource, MessagePart, ReplyTarget } from '../core/contracts.js';
 
-export type PassiveImagePart = Extract<MessagePart, {type: 'image'}>;
+export type PassiveImagePart = ImageMessagePart;
 
 export interface PassiveEntry {
   seq: number;
@@ -32,12 +32,17 @@ export interface ContextFormatOptions {
 }
 
 export interface RecentImageRecallOptions {
+  replyTargets?: readonly ReplyTarget[];
   replyToMessageId?: string;
   senderId?: string;
+  text?: string;
   includeSenderRecent?: boolean;
+  includeGroupRecent?: boolean;
   maxImages?: number;
   senderWindowMs?: number;
+  groupWindowMs?: number;
   maxSenderGapEntries?: number;
+  maxGroupRecentImages?: number;
   excludeMessageIds?: ReadonlySet<string>;
   excludeSeqs?: ReadonlySet<number>;
 }
@@ -46,7 +51,7 @@ export interface RecalledGroupImage {
   entrySeq: number;
   messageId?: string;
   displayName: string;
-  reason: 'reply' | 'sender_recent';
+  reason: 'reply' | 'sender_recent' | 'group_recent';
   part: PassiveImagePart;
 }
 
@@ -57,7 +62,18 @@ const MAX_ACTIVITY_TIMESTAMPS = 2_000;
 const MAX_IMAGE_REFS_PER_ENTRY = 9;
 export const DEFAULT_MAX_RECALLED_IMAGES = 9;
 export const DEFAULT_SENDER_IMAGE_WINDOW_MS = 90_000;
+export const DEFAULT_GROUP_IMAGE_WINDOW_MS = 60_000;
 export const DEFAULT_MAX_SENDER_IMAGE_GAP = 10;
+export const DEFAULT_MAX_GROUP_RECENT_IMAGES = 2;
+
+const RECENT_IMAGE_DIRECT_REF = /(?:这|那|上面|上边|刚才|刚刚|前面|楼上|发|贴|截|传|看|帮看|瞅|瞧)[^\n，。！？,!?]{0,4}(?:张|幅|个|几张)?(?:图片|截图|照片|表情包?|梗图|动图|原图|海报|二维码|报错图|界面|(?<![地意试拼蓝构视企妄贪])图(?![书馆片形纸表标示]))/u;
+const RECENT_IMAGE_STANDALONE_REF = /(?:^|[\s，。！？,!?、：:])(?:这图|那图|上图|此图|图里|图中|图上|看图|截图|表情包|梗图|原图|上面那张|刚才那张|刚刚那张|这张|那张)(?=$|[\s，。！？,!?、：:呢吗呀啊吧的里中上是啥])/u;
+
+export function hasRecentImageReference(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return RECENT_IMAGE_DIRECT_REF.test(trimmed) || RECENT_IMAGE_STANDALONE_REF.test(trimmed);
+}
 
 function sanitizeDisplay(value: string): string {
   return value.replace(/[\r\n]+/gu, ' ').trim();
@@ -209,7 +225,6 @@ export class PassiveGroupBuffer {
 
   recallRecentImages(conversationId: string, options: RecentImageRecallOptions = {}): RecalledGroupImage[] {
     const entries = this.prune(conversationId);
-    if (!entries.length) return [];
     const maxImages = Math.max(0, options.maxImages ?? DEFAULT_MAX_RECALLED_IMAGES);
     if (maxImages === 0) return [];
 
@@ -220,37 +235,81 @@ export class PassiveGroupBuffer {
 
     const recalled: RecalledGroupImage[] = [];
     const pickedSeqs = new Set<number>();
+    const pickedMessageIds = new Set<string>();
 
-    // Rule 1 (strong): explicitly replying to a recent message that carried image(s).
-    if (options.replyToMessageId) {
+    // Rule 1 (strong): explicitly replying to message(s) carrying image(s), via L1 or get_msg passthrough.
+    const replyTargets: ReplyTarget[] = [];
+    const seenReplyIds = new Set<string>();
+    for (const target of options.replyTargets ?? []) {
+      if (seenReplyIds.has(target.messageId)) continue;
+      seenReplyIds.add(target.messageId);
+      replyTargets.push(target);
+    }
+    if (options.replyToMessageId && !seenReplyIds.has(options.replyToMessageId)) {
+      seenReplyIds.add(options.replyToMessageId);
+      replyTargets.push({messageId: options.replyToMessageId});
+    }
+
+    for (const target of replyTargets) {
+      if (recalled.length >= maxImages) break;
+      if (excluded?.has(target.messageId) || pickedMessageIds.has(target.messageId)) continue;
+
+      let matchedEntry: PassiveEntry | undefined;
       for (let i = entries.length - 1; i >= 0; i--) {
         const entry = entries[i]!;
-        if (entry.messageId !== options.replyToMessageId) continue;
-        if (isExcluded(entry) || !entry.mediaParts?.length) break;
-        pickedSeqs.add(entry.seq);
-        for (const part of entry.mediaParts) {
+        if (entry.messageId !== target.messageId) continue;
+        if (!isExcluded(entry) && entry.mediaParts?.length) {
+          matchedEntry = entry;
+        }
+        break;
+      }
+
+      if (matchedEntry?.mediaParts?.length) {
+        pickedSeqs.add(matchedEntry.seq);
+        pickedMessageIds.add(target.messageId);
+        for (const part of matchedEntry.mediaParts) {
           if (recalled.length >= maxImages) break;
           recalled.push({
-            entrySeq: entry.seq,
-            ...(entry.messageId ? {messageId: entry.messageId} : {}),
-            displayName: entry.displayName,
+            entrySeq: matchedEntry.seq,
+            messageId: target.messageId,
+            displayName: matchedEntry.displayName,
             reason: 'reply',
             part,
           });
         }
-        break;
+        continue;
+      }
+
+      if (target.imageParts?.length) {
+        const lightParts = extractImageRefs(target.imageParts);
+        if (lightParts.length > 0) {
+          pickedMessageIds.add(target.messageId);
+          const displayName = target.isSelf
+            ? '我'
+            : sanitizeDisplay(target.senderName || '') || '群友';
+          for (const part of lightParts) {
+            if (recalled.length >= maxImages) break;
+            recalled.push({
+              entrySeq: 0,
+              messageId: target.messageId,
+              displayName,
+              reason: 'reply',
+              part,
+            });
+          }
+        }
       }
     }
 
     // Rule 2 (medium): same sender posted image(s) shortly before following up with text.
-    const remaining = maxImages - recalled.length;
-    if (options.includeSenderRecent !== false && options.senderId && remaining > 0) {
+    const remainingAfterReply = maxImages - recalled.length;
+    if (entries.length > 0 && options.includeSenderRecent !== false && options.senderId && remainingAfterReply > 0) {
       const cutoff = this.now() - (options.senderWindowMs ?? DEFAULT_SENDER_IMAGE_WINDOW_MS);
       const maxGap = options.maxSenderGapEntries ?? DEFAULT_MAX_SENDER_IMAGE_GAP;
       const senderPicked: RecalledGroupImage[] = [];
       let gap = 0;
 
-      for (let i = entries.length - 1; i >= 0 && senderPicked.length < remaining; i--) {
+      for (let i = entries.length - 1; i >= 0 && senderPicked.length < remainingAfterReply; i--) {
         const entry = entries[i]!;
         if (isExcluded(entry)) continue;
         if (entry.timestamp < cutoff) break;
@@ -262,7 +321,7 @@ export class PassiveGroupBuffer {
         if (pickedSeqs.has(entry.seq) || !entry.mediaParts?.length) continue;
         pickedSeqs.add(entry.seq);
         // Take newest images first when hitting the cap, then restore chronological order.
-        const takeCount = Math.min(entry.mediaParts.length, remaining - senderPicked.length);
+        const takeCount = Math.min(entry.mediaParts.length, remainingAfterReply - senderPicked.length);
         const startIdx = entry.mediaParts.length - takeCount;
         for (let j = entry.mediaParts.length - 1; j >= startIdx; j--) {
           senderPicked.push({
@@ -277,6 +336,43 @@ export class PassiveGroupBuffer {
 
       senderPicked.reverse();
       recalled.push(...senderPicked);
+    }
+
+    // Rule 3 (weak): someone else recently posted image(s) and the current text explicitly references an image.
+    const groupCap = Math.min(
+      maxImages - recalled.length,
+      Math.max(0, options.maxGroupRecentImages ?? DEFAULT_MAX_GROUP_RECENT_IMAGES),
+    );
+    if (
+      entries.length > 0 &&
+      recalled.length === 0 &&
+      options.includeGroupRecent !== false &&
+      groupCap > 0 &&
+      options.text &&
+      hasRecentImageReference(options.text)
+    ) {
+      const cutoff = this.now() - (options.groupWindowMs ?? DEFAULT_GROUP_IMAGE_WINDOW_MS);
+      const groupPicked: RecalledGroupImage[] = [];
+      for (let i = entries.length - 1; i >= 0 && groupPicked.length < groupCap; i--) {
+        const entry = entries[i]!;
+        if (isExcluded(entry) || pickedSeqs.has(entry.seq)) continue;
+        if (entry.timestamp < cutoff) break;
+        if (!entry.mediaParts?.length) continue;
+        pickedSeqs.add(entry.seq);
+        const takeCount = Math.min(entry.mediaParts.length, groupCap - groupPicked.length);
+        const startIdx = entry.mediaParts.length - takeCount;
+        for (let j = entry.mediaParts.length - 1; j >= startIdx; j--) {
+          groupPicked.push({
+            entrySeq: entry.seq,
+            ...(entry.messageId ? {messageId: entry.messageId} : {}),
+            displayName: entry.displayName,
+            reason: 'group_recent',
+            part: entry.mediaParts[j]!,
+          });
+        }
+      }
+      groupPicked.reverse();
+      recalled.push(...groupPicked);
     }
 
     return recalled;

@@ -1,4 +1,4 @@
-import type { ChatMessage, GroupRunMeta, MessagePart } from '../core/contracts.js';
+import type { ChatMessage, GroupRunMeta, MessagePart, ReplyTarget } from '../core/contracts.js';
 import { logEvent, logFailure } from '../log.js';
 
 export const DEFAULT_GROUP_TTL_MS = 180_000;
@@ -27,7 +27,7 @@ function sanitizeHeaderText(text: string): string {
 }
 
 function hasReplyDetails(reply: ChatMessage['replyTo']): boolean {
-  return Boolean(reply && (reply.isSelf !== undefined || reply.senderName || reply.excerpt));
+  return Boolean(reply && (reply.isSelf !== undefined || reply.senderName || reply.excerpt || reply.imageParts?.length));
 }
 
 function replyLabel(message: ChatMessage): string {
@@ -63,12 +63,27 @@ function mergeContextBlocks(values: readonly (string | undefined)[]): string | u
   return lines.length ? lines.join('\n') : undefined;
 }
 
+function mergeReplyTargets(messages: readonly ChatMessage[]): ReplyTarget[] {
+  const byId = new Map<string, ReplyTarget>();
+  for (const msg of messages) {
+    const candidates = msg.groupMeta?.batchReplyTargets ?? (msg.replyTo ? [msg.replyTo] : []);
+    for (const target of candidates) {
+      const existing = byId.get(target.messageId);
+      if (!existing || (!existing.imageParts?.length && target.imageParts?.length)) {
+        byId.set(target.messageId, target);
+      }
+    }
+  }
+  return [...byId.values()];
+}
+
 function mergeGroupMeta(messages: readonly ChatMessage[]): GroupRunMeta {
   const latest = messages[messages.length - 1]!;
   const batchMessageIds = [...new Set(messages.flatMap(m =>
     m.groupMeta?.batchMessageIds ?? (m.messageId ? [m.messageId] : []),
   ))];
   const batchPassiveSeqs = [...new Set(messages.flatMap(m => m.groupMeta?.batchPassiveSeqs ?? []))];
+  const batchReplyTargets = mergeReplyTargets(messages);
   const softWakeChargeIds = [...new Set(messages.flatMap(m => m.groupMeta?.softWakeChargeIds ?? []))];
   const ttls = messages.map(m => m.groupMeta?.ttlMs).filter((ttl): ttl is number => ttl !== undefined);
   const ttlMs = ttls.length > 0 ? Math.max(...ttls) : undefined;
@@ -89,6 +104,7 @@ function mergeGroupMeta(messages: readonly ChatMessage[]): GroupRunMeta {
     ...(memberRoster ? {memberRoster} : {}),
     ...(batchMessageIds.length ? {batchMessageIds} : {}),
     ...(batchPassiveSeqs.length ? {batchPassiveSeqs} : {}),
+    ...(batchReplyTargets.length ? {batchReplyTargets} : {}),
     ...(softWakeChargeIds.length ? {softWakeChargeIds} : {}),
   };
 }

@@ -292,7 +292,7 @@ describe('OneBotPlatform reply attribution cache & get_msg fallback', () => {
               retcode: 0,
               data: {
                 sender: {user_id: 30002, card: '老王'},
-                message: '历史消息内容',
+                message: '历史消息内容[CQ:image,file=hist.png,url=https://img.example/hist.png]',
               },
             }), {status: 200});
           }
@@ -362,6 +362,9 @@ describe('OneBotPlatform reply attribution cache & get_msg fallback', () => {
       assert.equal(received[2]?.replyTo?.isSelf, false);
       assert.equal(received[2]?.replyTo?.senderName, '老王');
       assert.equal(received[2]?.replyTo?.excerpt, '历史消息内容');
+      assert.deepEqual(received[2]?.replyTo?.imageParts, [
+        {type: 'image', source: {file: 'hist.png', url: 'https://img.example/hist.png'}, name: 'hist.png'},
+      ]);
     } finally {
       controller.abort();
       await runPromise.catch(() => {});
